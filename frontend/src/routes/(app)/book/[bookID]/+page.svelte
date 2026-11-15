@@ -27,7 +27,7 @@
 		stagePendingCoverFile,
 		stagePendingCoverReset
 	} from '$lib/utils/cover-upload';
-	import { bookHasCoverProgress } from '$lib/utils/cover-progress';
+	import { bookHasCoverProgress, bookHasCoverProgressChip } from '$lib/utils/cover-progress';
 	import {
 		getBookDetailContextUrl,
 		getInlineMetadataEditUrl,
@@ -2080,14 +2080,14 @@
 													{#if formatOnCover && similar.format}
 														{@const formatColor = getFormatColor(similar.format)}
 														<div
-															class="absolute left-2 top-2 z-10 rounded border border-black/20 px-1.5 py-0.5 text-[10px] font-medium uppercase shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
+															class="cover-format-badge cover-badge-outline absolute left-2 top-2 z-10 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
 															style="background-color: {formatColor.bg}; color: {formatColor.text};"
 														>
 															{similar.format}
 														</div>
 													{/if}
 												</a>
-												{#if progressChipOnCover && bookHasCoverProgress(similar)}
+												{#if progressChipOnCover && bookHasCoverProgressChip(similar)}
 													<BookCoverProgressChip
 												href={getBookReaderHref(similar.id, similar.format, getCurrentBookDetailUrl(), similar.resume_file_id)}
 														percent={similar.percent}

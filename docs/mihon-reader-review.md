@@ -13,6 +13,10 @@ The checkout contains both traditional Android viewers and an optional newer
 GPU viewer. Findings below distinguish those paths; they are observations about
 this checkout, not claims about every Mihon release.
 
+Implementation follow-up: the first reader improvements are described in
+[the comic reader audit](../COMIC_READER_AUDIT.md#mihon-inspired-reader-improvements).
+The findings below remain the record of the initial source review.
+
 ## Where the biggest gains are
 
 | Order | Opportunity | Benefit | Relative effort |

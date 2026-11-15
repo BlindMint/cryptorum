@@ -1,4 +1,7 @@
 <script lang="ts">
+	import ReaderSwitch from '$lib/components/ReaderSwitch.svelte';
+	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
+	import ReaderClock from '$lib/components/ReaderClock.svelte';
 	import { requireReadableFile, fileResponseError } from '$lib/utils/file-availability';
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { page } from '$app/stores';
@@ -35,6 +38,7 @@
 	let showControls = $state(true);
 	let showSettings = $state(false);
 	let showWpmMenu = $state(false);
+	const readerSettingsTabs = [{ id: 'reading', label: 'Reading' }, { id: 'typography', label: 'Typography' }, { id: 'focus', label: 'Focus' }] as const;
 	let activeSettingsTab = $state<'reading' | 'typography' | 'focus'>('reading');
 	let controlsTimeout: ReturnType<typeof setTimeout> | null = null;
 	let containerEl: HTMLDivElement;
@@ -893,6 +897,7 @@
 			</div>
 
 		<div class="nav-right">
+			<ReaderClock />
 				<button
 					type="button"
 					onclick={(e) => { e.stopPropagation(); showSettings = !showSettings; }}
@@ -1356,30 +1361,9 @@
 			"
 		>
 			<div class="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
-				<div class="grid grid-cols-3 gap-2 rounded-xl border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-1">
-					<button
-						type="button"
-						onclick={() => activeSettingsTab = 'reading'}
-						class="rounded-lg px-3 py-2 text-sm font-medium transition-colors {activeSettingsTab === 'reading' ? 'bg-[var(--speed-reader-accent-strong)] text-[var(--speed-reader-chrome)] ring-1 ring-inset ring-[var(--speed-reader-accent-border)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-					>
-						Reading
-					</button>
-					<button
-						type="button"
-						onclick={() => activeSettingsTab = 'typography'}
-						class="rounded-lg px-3 py-2 text-sm font-medium transition-colors {activeSettingsTab === 'typography' ? 'bg-[var(--speed-reader-accent-strong)] text-[var(--speed-reader-chrome)] ring-1 ring-inset ring-[var(--speed-reader-accent-border)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-					>
-						Typography
-					</button>
-					<button
-						type="button"
-						onclick={() => activeSettingsTab = 'focus'}
-						class="rounded-lg px-3 py-2 text-sm font-medium transition-colors {activeSettingsTab === 'focus' ? 'bg-[var(--speed-reader-accent-strong)] text-[var(--speed-reader-chrome)] ring-1 ring-inset ring-[var(--speed-reader-accent-border)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-					>
-						Focus
-					</button>
-				</div>
+				<ReaderTabs tabs={readerSettingsTabs} value={activeSettingsTab} idPrefix="speed" label="Speed reader settings tabs" onchange={(value) => activeSettingsTab = value} />
 
+				<div id={`speed-panel-${activeSettingsTab}`} role="tabpanel" aria-labelledby={`speed-tab-${activeSettingsTab}`} tabindex="0" class="space-y-6">
 				{#if activeSettingsTab === 'typography'}
 					<!-- Theme -->
 					<div>
@@ -1497,23 +1481,7 @@
 				</div>
 
 					<!-- Center Word Toggle -->
-						<div class="flex items-center justify-between">
-						<div>
-							<div class="text-sm font-medium block" style="color: var(--color-surface-text);">Center Word</div>
-							<p class="text-xs" style="color: var(--color-surface-text-muted);">Center entire word instead of focal point</p>
-						</div>
-						<button
-							type="button"
-							onclick={() => updateSetting('centerWord', !settings.centerWord)}
-							class="relative w-12 h-6 rounded-full transition-colors {settings.centerWord ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-700)]'}"
-							aria-label={settings.centerWord ? 'Disable center word' : 'Enable center word'}
-							title={settings.centerWord ? 'Disable center word' : 'Enable center word'}
-						>
-						<span
-							class="absolute top-1 w-4 h-4 bg-white rounded-full transition-transform {settings.centerWord ? 'left-7' : 'left-1'}"
-						></span>
-					</button>
-				</div>
+					<ReaderSwitch label="Center Word" description="Center entire word instead of focal point" checked={settings.centerWord} onchange={(value) => updateSetting('centerWord', value)} />
 
 					<!-- Accent Color -->
 					<div>
@@ -1536,23 +1504,7 @@
 				</div>
 
 					<!-- Accent Toggle -->
-						<div class="flex items-center justify-between">
-						<div>
-							<div class="text-sm font-medium block" style="color: var(--color-surface-text);">Accent Character</div>
-							<p class="text-xs" style="color: var(--color-surface-text-muted);">Highlight the focal character</p>
-						</div>
-						<button
-							type="button"
-							onclick={() => updateSetting('accentEnabled', !settings.accentEnabled)}
-							class="relative w-12 h-6 rounded-full transition-colors {settings.accentEnabled ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-700)]'}"
-							aria-label={settings.accentEnabled ? 'Disable accent character' : 'Enable accent character'}
-							title={settings.accentEnabled ? 'Disable accent character' : 'Enable accent character'}
-						>
-						<span
-							class="absolute top-1 w-4 h-4 bg-white rounded-full transition-transform {settings.accentEnabled ? 'left-7' : 'left-1'}"
-						></span>
-					</button>
-				</div>
+					<ReaderSwitch label="Accent Character" description="Highlight the focal character" checked={settings.accentEnabled} onchange={(value) => updateSetting('accentEnabled', value)} />
 
 					<!-- Focus Indicator -->
 					<div>
@@ -1608,23 +1560,7 @@
 				</div>
 
 					<!-- Horizontal Bars Toggle -->
-						<div class="flex items-center justify-between">
-						<div>
-							<div class="text-sm font-medium block" style="color: var(--color-surface-text);">Horizontal Bars</div>
-							<p class="text-xs" style="color: var(--color-surface-text-muted);">Show focus guide lines</p>
-						</div>
-						<button
-							type="button"
-							onclick={() => updateSetting('horizontalBars', !settings.horizontalBars)}
-							class="relative w-12 h-6 rounded-full transition-colors {settings.horizontalBars ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-700)]'}"
-							aria-label={settings.horizontalBars ? 'Hide horizontal bars' : 'Show horizontal bars'}
-							title={settings.horizontalBars ? 'Hide horizontal bars' : 'Show horizontal bars'}
-						>
-						<span
-							class="absolute top-1 w-4 h-4 bg-white rounded-full transition-transform {settings.horizontalBars ? 'left-7' : 'left-1'}"
-						></span>
-					</button>
-				</div>
+					<ReaderSwitch label="Horizontal Bars" description="Show focus guide lines" checked={settings.horizontalBars} onchange={(value) => updateSetting('horizontalBars', value)} />
 
 				{:else}
 					<!-- Reading Speed -->
@@ -1646,42 +1582,10 @@
 					</div>
 
 					<!-- Word Count Toggle -->
-					<div class="flex items-center justify-between">
-						<div>
-							<div class="text-sm font-medium block" style="color: var(--color-surface-text);">Show Word Count</div>
-							<p class="text-xs" style="color: var(--color-surface-text-muted);">Show current word and total words beside progress</p>
-						</div>
-						<button
-							type="button"
-							onclick={() => updateSetting('showWordCount', !settings.showWordCount)}
-							class="relative w-12 h-6 rounded-full transition-colors {settings.showWordCount ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-700)]'}"
-							aria-label={settings.showWordCount ? 'Hide word count' : 'Show word count'}
-							title={settings.showWordCount ? 'Hide word count' : 'Show word count'}
-						>
-							<span
-								class="absolute top-1 w-4 h-4 bg-white rounded-full transition-transform {settings.showWordCount ? 'left-7' : 'left-1'}"
-							></span>
-						</button>
-					</div>
+					<ReaderSwitch label="Show Word Count" description="Show current word and total words beside progress" checked={settings.showWordCount} onchange={(value) => updateSetting('showWordCount', value)} />
 
 					<!-- Automatic Sentence Pause -->
-						<div class="flex items-center justify-between">
-						<div>
-							<div class="text-sm font-medium block" style="color: var(--color-surface-text);">Auto Sentence Pause</div>
-							<p class="text-xs" style="color: var(--color-surface-text-muted);">Calculate pause based on WPM</p>
-						</div>
-						<button
-							type="button"
-							onclick={() => updateSetting('autoSentencePause', !settings.autoSentencePause)}
-							class="relative w-12 h-6 rounded-full transition-colors {settings.autoSentencePause ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-700)]'}"
-							aria-label={settings.autoSentencePause ? 'Disable automatic sentence pause' : 'Enable automatic sentence pause'}
-							title={settings.autoSentencePause ? 'Disable automatic sentence pause' : 'Enable automatic sentence pause'}
-						>
-						<span
-							class="absolute top-1 w-4 h-4 bg-white rounded-full transition-transform {settings.autoSentencePause ? 'left-7' : 'left-1'}"
-						></span>
-					</button>
-				</div>
+					<ReaderSwitch label="Auto Sentence Pause" description="Calculate pause based on WPM" checked={settings.autoSentencePause} onchange={(value) => updateSetting('autoSentencePause', value)} />
 
 					<!-- Manual Sentence Pause (disabled when auto is on) -->
 					<div class:opacity-50={settings.autoSentencePause}>
@@ -1721,6 +1625,7 @@
 				</div>
 
 				{/if}
+				</div>
 
 				<!-- Reset -->
 				<div class="pt-4 border-t" style="border-color: var(--color-surface-border);">

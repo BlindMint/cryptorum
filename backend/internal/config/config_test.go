@@ -86,3 +86,12 @@ func TestLoadScanWorkerDefaultAndOverride(t *testing.T) {
 		})
 	}
 }
+
+func TestFolderRootsRequireExplicitAbsoluteContentPaths(t *testing.T) {
+	for _, path := range []string{"/", "relative/books", ""} {
+		cfg := &Config{Auth: AuthConfig{Mode: "none"}, Logging: LoggingConfig{Level: "info"}, Folders: FoldersConfig{Roots: []FolderRoot{{Name: "Books", Path: path}}}}
+		if err := validate(cfg); err == nil {
+			t.Fatalf("accepted root %q", path)
+		}
+	}
+}

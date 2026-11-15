@@ -1,4 +1,8 @@
 <script lang="ts">
+	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
+	import ReaderClock from '$lib/components/ReaderClock.svelte';
+	import { readerBottomBarHeight } from '$lib/stores/readerBottomBar';
+	import { isComicDoubleTap, isComicShortTap } from '$lib/utils/comic-taps';
 	import { requireReadableFile, fileResponseError } from '$lib/utils/file-availability';
 	import { clampComicZoom, comicZoomScrollDelta } from '$lib/utils/comic-zoom';
 	import { isComicScrollEnd, comicProgressPageAtX } from '$lib/utils/comic-progress';
@@ -7,11 +11,15 @@
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { browser } from '$app/environment';
-	import { readerSettings, cbxFitModes, cbxScrollModes, type CbxReaderSetting } from '$lib/stores/readerSettings';
+	import { readerSettings, defaultComicInteraction, cbxFitModes, cbxScrollModes, type CbxReaderSetting } from '$lib/stores/readerSettings';
+	import ComicSeriesContinuation from '$lib/components/ComicSeriesContinuation.svelte';
+	import ComicPageImage from '$lib/components/ComicPageImage.svelte';
+	import ReaderSwitch from '$lib/components/ReaderSwitch.svelte';
+	import ComicReadingOptions from '$lib/components/ComicReadingOptions.svelte';
+	import { comicTapZones, comicTapAction, comicPanTarget } from '$lib/utils/comic-navigation';
 	import ComicPager from '$lib/components/ComicPager.svelte';
 	import { comicPageGroups, comicGroupIndex } from '$lib/utils/comic-pages';
 	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
-	import ReaderSizingControls from '$lib/components/ReaderSizingControls.svelte';
 	import ReaderProgressTrack from '$lib/components/ReaderProgressTrack.svelte';
 	import { normalizeBookFormat } from '$lib/utils/book-formats';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
@@ -37,6 +45,7 @@
 	let savedProgress = $state<any>(null);
 
 	let settings = $state<CbxReaderSetting>({
+		...defaultComicInteraction,
 		pageSpread: 'off',
 		pageLayout: 'single',
 		openingFitMode: 'fit-page',
@@ -60,9 +69,66 @@
 	let sessionFitMode = $state<CbxReaderSetting['fitMode']>('fit-page');
 	let zoom = $state(1);
 	let viewerEl = $state<HTMLDivElement>();
-	let comicPager = $state<{ prepareZoom: () => void }>();
+	let comicPager = $state<{ prepareZoom: () => void; resetView: () => void; isBusy: () => boolean }>();
 	let pagerTransition = $state<ScrollBehavior>('auto');
-	const pagerGroups = $derived(comicPageGroups(numPages, settings.pageSpread));
+	let comicViewportSize = $state({ width: 0, height: 0 });
+	let spreadRatios = $state<Record<number, number>>({});
+	const effectiveSpread = $derived(settings.landscapeSpreads ? (comicViewportSize.width > comicViewportSize.height ? (settings.pageSpread === 'off' ? 'even' : settings.pageSpread) : 'off') : settings.pageSpread);
+	const widePages = $derived(new Set(settings.widePagesAlone ? Object.keys(spreadRatios).map(Number).filter(page => spreadRatios[page] > 1.2) : []));
+	const pagerGroups = $derived(comicPageGroups(numPages, effectiveSpread, widePages));
+	const imageFilter = $derived(`saturate(${settings.saturation}%) brightness(${settings.vibrance / 100}) grayscale(${settings.grayscale ? 1 : 0}) invert(${settings.invertColors ? 1 : 0})`);
+	let imageStates = $state<Record<number, 'loading' | 'ready' | 'error'>>({});
+	let tapGuide = $state(false);
+	const tapZones = $derived(comicTapZones(settings.tapLayout, settings.readingDirection === 'rtl'));
+	let singleTapTimer: ReturnType<typeof setTimeout> | null = null;
+	let lastTap: { time: number; x: number; y: number; pointerType: string } | null = null;
+	let lastStripScrollAt = 0;
+	let tapStopsScroll = false;
+	let panTarget: { node: HTMLElement; left: number } | null = null;
+	function clearTap() {
+		if (singleTapTimer) clearTimeout(singleTapTimer);
+		singleTapTimer = null; lastTap = null;
+	}
+	function commitSpreadRatios() {
+		if (comicPager?.isBusy()) return;
+		const wide = Object.fromEntries(Object.entries(pageAspectRatios).filter(([, ratio]) => ratio > 1.2));
+		if (JSON.stringify(wide) !== JSON.stringify(spreadRatios)) spreadRatios = wide;
+	}
+	function imageState(page: number, state: 'loading' | 'ready' | 'error') {
+		imageStates[page] = state;
+		if (state === 'ready') void tick().then(() => saveProgress());
+	}
+	function panBeforeTurn(direction: -1 | 1): boolean {
+		if (!settings.navigateToPan || !viewerEl || isStripMode()) return false;
+		const node = viewerEl.parentElement;
+		if (!node) return false;
+		const rtl = getComputedStyle(node).direction === 'rtl';
+		const origin = panTarget?.node === node && Math.abs(node.scrollLeft - panTarget.left) > 2 ? panTarget.left : node.scrollLeft;
+		const target = comicPanTarget(Math.abs(origin), node.scrollWidth, node.clientWidth, (direction * (rtl ? -1 : 1)) as -1 | 1);
+		if (target === null) { panTarget = null; return false; }
+		const left = target * (rtl ? -1 : 1);
+		panTarget = { node, left };
+		node.scrollTo({ left, behavior: settings.animatePageTurns && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' });
+		return true;
+	}
+	function tapAction(x: number, y: number) {
+		const rect = comicViewportEl?.getBoundingClientRect();
+		if (!rect) return;
+		const action = comicTapAction(settings.tapLayout, settings.readingDirection === 'rtl', (x - rect.left) / rect.width, (y - rect.top) / rect.height);
+		if (action === 'menu') toggleTopBarFromCenterTap();
+		else stepPage((action === 'forward' ? 1 : -1) * (settings.readingDirection === 'rtl' ? -1 : 1) as -1 | 1);
+	}
+	function queueTap(x: number, y: number, now: number, pointerType: string) {
+		if (settings.doubleTapZoom && isComicDoubleTap(lastTap, { time: now, x, y, pointerType })) {
+			clearTap(); changeZoom(zoom === 1 ? 2 : 1, { x, y }); return;
+		}
+		const pending = lastTap;
+		clearTap();
+		if (pending) tapAction(pending.x, pending.y);
+		if (!settings.doubleTapZoom) { tapAction(x, y); return; }
+		lastTap = { time: now, x, y, pointerType };
+		singleTapTimer = setTimeout(() => { clearTap(); tapAction(x, y); }, 280);
+	}
 	const pagerIndex = $derived(comicGroupIndex(pagerGroups, currentPage));
 	const canNavigateLeft = $derived(settings.readingDirection === 'rtl' ? pagerIndex < pagerGroups.length - 1 : pagerIndex > 0);
 	const canNavigateRight = $derived(settings.readingDirection === 'rtl' ? pagerIndex > 0 : pagerIndex < pagerGroups.length - 1);
@@ -70,7 +136,6 @@
 	let pinchDistance = 0;
 	let gestureWasPinch = false;
 	let comicViewportEl = $state<HTMLDivElement>();
-	let comicViewportSize = $state({ width: 0, height: 0 });
 	let stripContentEl = $state<HTMLDivElement>();
 	$effect(() => {
 		const viewport = isStripMode() ? stripScrollEl : comicViewportEl;
@@ -108,7 +173,7 @@
 		let distance = 0;
 		function touchesInside(event: TouchEvent) {
 			return Array.from(event.touches).filter(touch => touch.target instanceof Element &&
-				node.contains(touch.target) && touch.target.closest('.page-viewer, .long-strip'));
+				node.contains(touch.target) && touch.target.closest('.page-viewer, .comic-page-pan, .comic-pager, .long-strip'));
 		}
 		function start(event: TouchEvent) {
 			const touches = touchesInside(event);
@@ -153,6 +218,25 @@
 			touchPinchActive = false;
 		} };
 	}
+	async function resetView() {
+		resetInterruptedGestureState();
+		const pageNum = currentPage;
+		const loadToken = activeComicLoadToken;
+		const token = ++zoomUpdateToken;
+		if (isStripMode()) holdStripSeek(pageNum);
+		zoom = 1;
+		sessionFitMode = settings.fitMode;
+		await tick();
+		if (token !== zoomUpdateToken || loadToken !== activeComicLoadToken) return;
+		if (isStripMode() && stripScrollEl) {
+			stripScrollEl.scrollTo({ left: 0, top: 0, behavior: 'instant' });
+			scrollToStripPage(pageNum, 'instant');
+		} else {
+			comicPager?.resetView();
+		}
+		showTopBar();
+	}
+
 	function setFitMode(value: CbxReaderSetting['fitMode']) {
 		const anchor = stripScrollEl?.querySelector<HTMLElement>(`.strip-page[data-page="${currentPage}"]`);
 		const horizontal = settings.scrollMode === 'long-strip';
@@ -172,10 +256,15 @@
 			});
 		}
 		if (!isStripMode()) void tick().then(() => viewerEl?.parentElement?.scrollTo({ left: 0, top: 0 }));
-		readerSettings.updateComic(comicBookId, { fitMode: value, ...(value === 'fit-width' ? { stripMaxWidthPercent: 100 } : {}) });
+		saveComicSettings({ fitMode: value, ...(value === 'fit-width' ? { stripMaxWidthPercent: 100 } : {}) });
 	}
 	let leftSidebarOpen = $state(false);
 	let rightSidebarOpen = $state(false);
+	type SettingsTab = 'reading' | 'display' | 'controls';
+	const settingsTabs: { id: SettingsTab; label: string }[] = [
+		{ id: 'reading', label: 'Reading' }, { id: 'display', label: 'Display' }, { id: 'controls', label: 'Controls' }
+	];
+	let settingsTab = $state<SettingsTab>('reading');
 	let isDraggingProgress = $state(false);
 	let stripSeekPage = $state<number | null>(null);
 	let stripSeekTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -231,15 +320,17 @@
 	let stripRestoreScrollTimeout: ReturnType<typeof setTimeout> | null = null;
 	let isRestoringCbxProgress = false;
 	let closeTasksStarted = false;
-	let readerPointerStart: { id: number; x: number; y: number } | null = null;
+	let readerPointerStart: { id: number; x: number; y: number; time: number } | null = null;
 	let readerPointerMoved = false;
-	let showCurrentSection = $state(true);
 	let activeComicLoadToken = 0;
 	let loadedComicKey = '';
 
-	const hasComicOverride = $derived(!!$readerSettings.comicOverrides?.[comicBookId]);
+	const seriesName = $derived(typeof book?.series === 'string' ? book.series.trim() : '');
+	const hasSeriesOverride = $derived(!!seriesName && !!Object.keys($readerSettings.comicSeriesOverrides?.[seriesName] ?? {}).length);
+	let updateGlobalDefaults = $state(false);
+	let sessionSettings = $state<Partial<CbxReaderSetting>>({});
 	$effect(() => {
-		const resolved = resolveComicSettings($readerSettings.cbx, $readerSettings.comicOverrides?.[comicBookId]);
+		const resolved = resolveComicSettings($readerSettings.cbx, { ...$readerSettings.comicSeriesOverrides?.[seriesName], ...sessionSettings });
 		settings = resolved;
 		sessionFitMode = resolved.fitMode;
 	});
@@ -247,9 +338,9 @@
 	const TOP_BAR_HIDE_DELAY_MS = 2800;
 	const TOP_BAR_SCROLL_DELTA = 12;
 	const SEEK_SCROLL_SUPPRESS_MS = 1400;
-	const TOP_BAR_REVEAL_EDGE_PX = 72;
 	const STRIP_PADDING_PX = 16;
 
+	const currentPagesReady = $derived((isStripMode() ? [currentPage] : (pagerGroups[pagerIndex] ?? [currentPage])).every(page => imageStates[page] === 'ready'));
 	const readingPage = $derived(!isStripMode() && currentSpreadPages?.includes(numPages) ? numPages : currentPage);
 	const displayedPage = $derived(pendingProgressPage ?? stripSeekPage ?? readingPage);
 	const progress = $derived(numPages > 1 ? ((displayedPage - 1) / (numPages - 1)) * 100 : (numPages === 1 ? 100 : 0));
@@ -274,6 +365,8 @@
 		loadedComicKey = nextKey;
 		loading = true;
 		book = null;
+		updateGlobalDefaults = false;
+		sessionSettings = {};
 		numPages = 0;
 		currentPage = 1;
 		currentSpreadPages = null;
@@ -286,7 +379,11 @@
 			readerError = '';
 			requestedFormat = nextFormat;
 			readerFiles = [];
+			clearTap();
 			pageAspectRatios = {};
+			spreadRatios = {};
+			imageStates = {};
+			panTarget = null;
 
 			try {
 				const [res, filesRes] = await Promise.all([
@@ -297,6 +394,7 @@
 				if (!res.ok) throw new Error(await fileResponseError(res));
 				if (res.ok) {
 					book = await res.json();
+					void readerSettings.migrateComicOverrides();
 					if (!filesRes.ok) throw new Error(await fileResponseError(filesRes));
 					if (filesRes.ok) {
 						readerFiles = await filesRes.json();
@@ -354,8 +452,7 @@
 		const unsubscribeSettings = readerSettings.subscribe(s => {
 			const previousScrollMode = settings.scrollMode;
 			const previousStripWidth = settings.stripMaxWidthPercent;
-			showCurrentSection = s.showCurrentSection ?? true;
-			settings = resolveComicSettings(s.cbx, s.comicOverrides?.[comicBookId]);
+			settings = resolveComicSettings(s.cbx, { ...s.comicSeriesOverrides?.[seriesName], ...sessionSettings });
 			sessionFitMode = settings.fitMode;
 			if (!settings.autoHideControls) {
 				showTopBar();
@@ -402,6 +499,7 @@
 
 	async function saveProgress(_keepalive = false) {
 		if (!book || !progressController || readerError || numPages <= 0) return;
+		if (!currentPagesReady) return;
 		const percent = numPages > 1 ? ((readingPage - 1) / (numPages - 1)) * 100 : (numPages === 1 ? 100 : 0);
 		await progressController.checkpoint({
 			readerMode: 'comic',
@@ -416,6 +514,9 @@
 		currentSpreadPages = pages?.length === 2 ? [pages[0], pages[1]] : null;
 	}
 	function handlePagerPageChange(pageNum: number) {
+		zoomUpdateToken++;
+		zoom = 1;
+		clearTap();
 		currentPage = pageNum;
 		updateSpreadPages();
 		void saveProgress();
@@ -451,7 +552,7 @@
 			loading ||
 			leftSidebarOpen ||
 			rightSidebarOpen ||
-			isDraggingProgress ||
+			isDraggingProgress || tapGuide ||
 			!settings.autoHideControls
 		);
 	}
@@ -503,15 +604,6 @@
 		showTopBar(false);
 	}
 
-	function isReaderCenterTap(e: PointerEvent, surface: HTMLElement) {
-		const rect = surface.getBoundingClientRect();
-		if (rect.width <= 0 || rect.height <= 0) return false;
-
-		const xRatio = (e.clientX - rect.left) / rect.width;
-		const yRatio = (e.clientY - rect.top) / rect.height;
-
-		return xRatio > 0.28 && xRatio < 0.72 && yRatio > 0.12 && yRatio < 0.88;
-	}
 
 	function isStripMode() {
 		return settings.scrollMode === 'long-strip' || settings.scrollMode === 'infinite';
@@ -559,13 +651,13 @@
 			}
 		}
 
-		const images = pages as HTMLImageElement[];
+		const loaded = (page: HTMLElement) => imageStates[Number(page.dataset.page)] === 'ready';
 		if (isComicScrollEnd(
 			horizontal ? stripScrollEl.scrollLeft : stripScrollEl.scrollTop,
 			horizontal ? stripScrollEl.scrollWidth : stripScrollEl.scrollHeight,
 			horizontal ? stripScrollEl.clientWidth : stripScrollEl.clientHeight,
-			!!images.at(-1)?.complete && (images.at(-1)?.naturalWidth ?? 0) > 0,
-			images.every(image => image.complete && image.naturalWidth > 0)
+			!!pages.at(-1) && loaded(pages.at(-1)!),
+			pages.every(loaded)
 		)) activePage = numPages;
 
 		if (activePage !== currentPage) {
@@ -591,9 +683,6 @@
 		updateCurrentPageFromStrip();
 	}
 
-	function getStripPageLoading(pageNum: number): 'eager' | 'lazy' {
-		return Math.abs(pageNum - (stripSeekPage ?? currentPage)) <= 2 ? 'eager' : 'lazy';
-	}
 
 	function handleStripPageLoad(pageNum: number, event: Event) {
 		rememberPageAspect(pageNum, event);
@@ -623,28 +712,28 @@
 	}
 
 	function handleReaderPointerDown(e: PointerEvent) {
+		if (e.button !== 0) return;
 		if (e.target instanceof Element && e.target.closest('.long-strip')) cancelStripSeek();
-		if (!(e.target instanceof Element) || !e.target.closest('.page-viewer, .long-strip')) return;
+		if (e.target instanceof Element && e.target.closest('button, a, input')) return;
+		if (!(e.target instanceof Element) || !e.target.closest('.page-viewer, .comic-page-pan, .comic-pager, .long-strip')) return;
+		panTarget = null;
+		tapStopsScroll = isStripMode() && performance.now() - lastStripScrollAt < 160;
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pointers.size > 1) {
+			clearTap();
 			gestureWasPinch = true;
 			const [a, b] = [...pointers.values()];
 			pinchDistance = Math.hypot(a.x - b.x, a.y - b.y);
 			return;
 		}
 		gestureWasPinch = false;
-		readerPointerStart = { id: e.pointerId, x: e.clientX, y: e.clientY };
+		readerPointerStart = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
 		readerPointerMoved = false;
 	}
 
 	function resetReaderPointerTracking() {
 		readerPointerStart = null;
 		readerPointerMoved = false;
-	}
-
-	function isTouchLikePointer(e?: PointerEvent) {
-		if (e?.pointerType === 'touch') return true;
-		return typeof window !== 'undefined' && window.matchMedia('(hover: none), (pointer: coarse)').matches;
 	}
 
 	function handleReaderPointerMove(e: PointerEvent) {
@@ -659,32 +748,24 @@
 			return;
 		}
 		if (!isStripMode() && previous && viewerEl && (zoom !== 1 || e.pointerType !== 'touch')) {
-			let dx = e.clientX - previous.x;
 			let dy = e.clientY - previous.y;
 			const viewport = viewerEl.parentElement;
 			if (viewport) {
-				const left = viewport.scrollLeft;
 				const top = viewport.scrollTop;
-				viewport.scrollLeft -= dx;
+				// Horizontal movement is owned by ComicPager.
 				viewport.scrollTop -= dy;
-				dx -= left - viewport.scrollLeft;
 				dy -= top - viewport.scrollTop;
 			}
 			viewerEl.scrollTop -= dy / zoom;
-			if (zoom !== 1 || sessionFitMode === 'actual-size') viewerEl.scrollLeft -= dx / zoom;
 		}
 		if (readerPointerStart) {
 			const dx = e.clientX - readerPointerStart.x;
 			const dy = e.clientY - readerPointerStart.y;
 			if (Math.hypot(dx, dy) > 10) {
-				readerPointerMoved = true;
+				readerPointerMoved = true; clearTap();
 			}
 		}
 
-		if (!settings.autoHideControls || controlsNeedToStayVisible() || isTouchLikePointer(e)) return;
-		if (e.clientY <= TOP_BAR_REVEAL_EDGE_PX) {
-			showTopBar(settings.scrollMode !== 'long-strip' && settings.scrollMode !== 'infinite');
-		}
 	}
 
 	function handleReaderPointerUp(e: PointerEvent) {
@@ -696,27 +777,23 @@
 
 		if (controlsNeedToStayVisible()) return;
 		const target = e.target as Element | null;
-		if (target?.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .floating-nav')) {
+		if (target?.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .floating-nav, button, a')) {
 			return;
 		}
 		if (!pointerStart || pointerStart.id !== e.pointerId) return;
-		if (pointerMoved) return;
-		if (isReaderCenterTap(e, e.currentTarget as HTMLElement)) {
-			toggleTopBarFromCenterTap();
-		} else if (!isStripMode() && zoom === 1) {
-			const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-			const x = (e.clientX - rect.left) / rect.width;
-			if (x < 0.28) prevPage();
-			else if (x > 0.72) nextPage();
-		}
+		if (!isComicShortTap(pointerStart.time, e.timeStamp, pointerMoved)) { clearTap(); return; }
+		if (tapStopsScroll) return;
+		queueTap(e.clientX, e.clientY, e.timeStamp, e.pointerType);
 	}
 
 	function handleReaderPointerCancel() {
+		clearTap();
 		pointers.clear();
 		resetReaderPointerTracking();
 	}
 
 	onDestroy(() => {
+		clearTap();
 		cancelStripSeek();
 		if (stripProgressFrame !== null) cancelAnimationFrame(stripProgressFrame);
 		if (handlePageExit) {
@@ -740,7 +817,7 @@
 
 	function updateSetting(key: string, value: any) {
 		settings = { ...settings, [key]: value };
-		readerSettings.updateComic(comicBookId, { [key]: value });
+		saveComicSettings({ [key]: value });
 
 		if (key === 'pageSpread') {
 			updateSpreadPages();
@@ -757,9 +834,14 @@
 	}
 
 	function stepPage(visualDirection: -1 | 1) {
+		clearTap();
+		if (Math.abs(zoom - 1) < 0.001 && panBeforeTurn(visualDirection)) return;
 		const forward = visualDirection * (settings.readingDirection === 'rtl' ? -1 : 1);
 		if (isStripMode()) {
-			goToPage(Math.max(1, Math.min(numPages, currentPage + forward)));
+			if (!stripScrollEl) return;
+			const horizontal = settings.scrollMode === 'long-strip';
+			const distance = (horizontal ? stripScrollEl.clientWidth : stripScrollEl.clientHeight) * settings.stripStep / 100;
+			stripScrollEl.scrollBy({ left: horizontal ? visualDirection * distance : 0, top: horizontal ? 0 : forward * distance, behavior: settings.animatePageTurns && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant' });
 		} else {
 			const index = Math.max(0, Math.min(pagerGroups.length - 1, pagerIndex + forward));
 			if (pagerGroups[index]) goToPage(pagerGroups[index][0], 'smooth');
@@ -769,11 +851,12 @@
 	function nextPage() { stepPage(1); }
 
 	function goToPage(pageNum: number, behavior: ScrollBehavior = 'auto') {
+		clearTap();
 		zoomUpdateToken++;
 		zoom = 1;
 		if (pageNum >= 1 && pageNum <= numPages) {
-			pagerTransition = behavior;
-			resetTopBarBehavior();
+			pagerTransition = settings.animatePageTurns ? behavior : 'auto';
+			panTarget = null;
 			currentPage = pageNum;
 			updateSpreadPages();
 			if (isStripMode()) {
@@ -785,6 +868,7 @@
 	}
 
 	function toggleLeftSidebar() {
+		clearTap();
 		if (rightSidebarOpen) {
 			rightSidebarOpen = false;
 		}
@@ -793,6 +877,7 @@
 	}
 
 	function toggleRightSidebar() {
+		clearTap();
 		if (leftSidebarOpen) {
 			leftSidebarOpen = false;
 		}
@@ -907,6 +992,8 @@
 	}
 
 	function resetInterruptedGestureState() {
+		clearTap();
+		panTarget = null;
 		touchPinchActive = false;
 		pointers.clear();
 		cancelProgressPointer();
@@ -962,6 +1049,7 @@
 	}
 
 	function handleCloseControl() {
+		if (tapGuide) { tapGuide = false; return; }
 		if (leftSidebarOpen || rightSidebarOpen) {
 			leftSidebarOpen = false;
 			rightSidebarOpen = false;
@@ -983,23 +1071,26 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.defaultPrevented || shouldIgnoreWheelNavigation(e.target)) return;
+		if (e.defaultPrevented || (e.key !== 'Escape' && shouldIgnoreWheelNavigation(e.target))) return;
+		if (e.key === ' ' && e.target instanceof Element && e.target.closest('button, a, summary')) return;
+		if (tapGuide && e.key !== 'Escape') return;
 		if (e.key === 'Escape') {
+			if (tapGuide) { tapGuide = false; return; }
 			if (rightSidebarOpen) {
 				rightSidebarOpen = false;
+				resetTopBarBehavior();
+				document.querySelector<HTMLButtonElement>('.top-nav button[title="Settings"]')?.focus();
 			} else if (leftSidebarOpen) {
 				leftSidebarOpen = false;
 			} else {
 				void closeReader();
 			}
-		} else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+		} else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(e.key)) {
 			e.preventDefault();
-			resetTopBarBehavior();
-			prevPage();
-		} else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ') {
-			e.preventDefault();
-			resetTopBarBehavior();
-			nextPage();
+			const rtl = settings.readingDirection === 'rtl';
+			const direction = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1
+				: (e.key === 'ArrowUp' ? -1 : 1) * (rtl ? -1 : 1);
+			stepPage(direction as -1 | 1);
 		} else if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
 			e.preventDefault();
 			resetTopBarBehavior();
@@ -1016,7 +1107,7 @@
 		if (e.target instanceof Element && e.target.closest('.long-strip')) cancelStripSeek();
 		if (shouldIgnoreWheelNavigation(e.target)) return;
 		if (e.ctrlKey || e.metaKey) {
-			if (e.target instanceof Element && e.target.closest('.page-viewer, .long-strip')) {
+			if (e.target instanceof Element && e.target.closest('.page-viewer, .comic-page-pan, .comic-pager, .long-strip')) {
 				e.preventDefault();
 				changeZoom(zoom * Math.exp(-e.deltaY * 0.005), { x: e.clientX, y: e.clientY });
 			}
@@ -1031,7 +1122,7 @@
 			return;
 		}
 		if (!isStripMode() && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-		if (zoom !== 1 || sessionFitMode === 'fit-width' || sessionFitMode === 'actual-size' || sessionFitMode === 'fit-height') return;
+		if (zoom > 1.001 || sessionFitMode === 'fit-width' || sessionFitMode === 'actual-size' || sessionFitMode === 'fit-height') return;
 		if (
 			settings.scrollMode === 'long-strip' ||
 			settings.scrollMode === 'infinite' ||
@@ -1051,18 +1142,14 @@
 
 		e.preventDefault();
 		lastWheelNavigationAt = now;
-		resetTopBarBehavior();
 
-		if (dominantDelta > 0) {
-			nextPage();
-		} else {
-			prevPage();
-		}
+		stepPage(((dominantDelta > 0 ? 1 : -1) * (settings.readingDirection === 'rtl' ? -1 : 1)) as -1 | 1);
 	}
 
 	function handleLongStripScroll(e: Event) {
 		const container = e.currentTarget as HTMLElement | null;
 		if (!container) return;
+		lastStripScrollAt = performance.now();
 		const scrollTop = settings.scrollMode === 'long-strip' ? Math.abs(container.scrollLeft) : container.scrollTop;
 		scheduleStripPageUpdate();
 		if (performance.now() < preserveChromeAfterSeekUntil) {
@@ -1092,13 +1179,21 @@
 		const image = event.currentTarget;
 		if (image instanceof HTMLImageElement && image.naturalHeight > 0) {
 			pageAspectRatios[pageNumber] = image.naturalWidth / image.naturalHeight;
+			commitSpreadRatios();
 		}
 	}
 
 
-	function resetToDefaults() {
-		sessionFitMode = 'fit-page';
-		readerSettings.resetToDefaults('cbx');
+	function saveComicSettings(patch: Partial<CbxReaderSetting>) {
+		if (!updateGlobalDefaults && !seriesName) {
+			sessionSettings = { ...sessionSettings, ...patch };
+		} else {
+			readerSettings.updateComic(patch, seriesName, updateGlobalDefaults);
+			// Earlier temporary changes must not mask an explicitly saved value.
+			const remaining = { ...sessionSettings };
+			for (const key of Object.keys(patch)) delete remaining[key as keyof CbxReaderSetting];
+			sessionSettings = remaining;
+		}
 	}
 
 	$effect(() => {
@@ -1169,14 +1264,16 @@
 
 			<div class="nav-center">
 				<span class="book-title">{readerTitle}</span>
-			{#if showCurrentSection}
-				<span class="chapter-title">Page {currentPage} / {Math.max(numPages, currentPage)}</span>
-			{/if}
 		</div>
 
 		<div class="nav-right">
-				<ReaderSizingControls currentMode={sessionFitMode} onfit={(mode) => { setFitMode(mode); showTopBar(); }}
-					showMenu={false} />
+			<ReaderClock />
+			<button type="button" class="nav-btn" onclick={resetView} disabled={loading || numPages === 0 || !!readerError} title="Reset view" aria-label="Reset view">
+				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<path d="M3 10a9 9 0 1 1 2.6 8.4M3 4v6h6" />
+					<rect x="9" y="8" width="6" height="9" rx="1" />
+				</svg>
+			</button>
 			<button onclick={toggleRightSidebar} class="nav-btn" class:active={rightSidebarOpen} title="Settings">
 				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 					<circle cx="12" cy="12" r="3"></circle>
@@ -1244,7 +1341,7 @@
 							class="thumbnail-item"
 							class:active={currentPage === i + 1}
 						>
-							<img src={getPageUrl(i + 1)} alt="Page {i + 1}" class="thumbnail-image" loading="lazy" decoding="async" />
+							<img src={leftSidebarOpen ? getPageUrl(i + 1) : undefined} alt="Page {i + 1}" class="thumbnail-image" loading="lazy" decoding="async" />
 							<span class="thumbnail-number">{i + 1}</span>
 						</button>
 					{/each}
@@ -1268,33 +1365,26 @@
 				</div>
 			{:else if numPages > 0 && !readerError}
 				{#if settings.scrollMode === 'long-strip' || settings.scrollMode === 'infinite'}
-					<div class="long-strip" class:horizontal-strip={settings.scrollMode === 'long-strip'} style:direction={settings.scrollMode === 'long-strip' && settings.readingDirection === 'rtl' ? 'rtl' : 'ltr'} bind:this={stripScrollEl} onscroll={handleLongStripScroll}>
-						<div class="strip-content" bind:this={stripContentEl} style:zoom={zoom} style:width={comicViewportSize.width ? `${comicViewportSize.width}px` : undefined} style:height={settings.scrollMode === 'long-strip' && comicViewportSize.height ? `${comicViewportSize.height / zoom}px` : undefined} class:strip-fit-page={sessionFitMode === 'fit-page' || sessionFitMode === 'automatic'} class:strip-fit-height={sessionFitMode === 'fit-height'}>
+					<div class="long-strip" style:padding-block={settings.stripGap === 0 ? '0' : undefined} class:horizontal-strip={settings.scrollMode === 'long-strip'} style:direction={settings.scrollMode === 'long-strip' && settings.readingDirection === 'rtl' ? 'rtl' : 'ltr'} bind:this={stripScrollEl} onscroll={handleLongStripScroll}>
+						<div class="strip-content" style:gap={`${settings.stripGap}px`} bind:this={stripContentEl} style:zoom={zoom} style:width={comicViewportSize.width ? `${comicViewportSize.width}px` : undefined} style:height={settings.scrollMode === 'long-strip' && comicViewportSize.height ? `${comicViewportSize.height / zoom}px` : undefined} class:strip-fit-page={sessionFitMode === 'fit-page' || sessionFitMode === 'automatic'} class:strip-fit-height={sessionFitMode === 'fit-height'}>
 							{#each Array(numPages) as _, i (i)}
 								{@const pageNum = i + 1}
-								<img
-									src={getPageUrl(pageNum)}
-								onerror={() => { readerError = 'A comic page could not be loaded. The file may have become unavailable or the archive may be damaged. Try again after checking your library storage.'; }}
-									alt="Page {pageNum}"
-									class="strip-page"
-									data-page={pageNum}
-									loading={getStripPageLoading(pageNum)}
-									decoding="async"
-									onload={(event) => handleStripPageLoad(pageNum, event)}
-									style:aspect-ratio={pageAspectRatios[pageNum] ?? 2 / 3}
-									style="width: {sessionFitMode === 'fit-width' ? settings.stripMaxWidthPercent + '%' : sessionFitMode === 'fit-page' || sessionFitMode === 'automatic' ? `min(100%, calc((100dvh - 32px) * ${pageAspectRatios[pageNum] ?? 2 / 3}))` : 'auto'}; filter: saturate({settings.saturation}%) brightness({settings.vibrance / 100});"
-								/>
+								<ComicPageImage src={getPageUrl(pageNum)} page={pageNum} observe
+									eager={Math.abs(pageNum - (stripSeekPage ?? currentPage)) <= 2}
+									ratio={pageAspectRatios[pageNum] ?? 2 / 3} class="strip-page" filter={imageFilter}
+									onload={(event) => handleStripPageLoad(pageNum, event)} onstate={(state) => imageState(pageNum, state)}
+									style={`width: ${sessionFitMode === 'fit-width' ? settings.stripMaxWidthPercent + '%' : sessionFitMode === 'fit-page' || sessionFitMode === 'automatic' ? `min(100%, calc((100dvh - 32px) * ${pageAspectRatios[pageNum] ?? 2 / 3}))` : sessionFitMode === 'actual-size' ? 'var(--natural-width)' : 'auto'};`} />
 							{/each}
 						</div>
 					</div>
 				{:else}
-					<ComicPager bind:this={comicPager} total={numPages} {currentPage} spread={settings.pageSpread}
+					<ComicPager {imageFilter} groups={pagerGroups} animate={settings.animatePageTurns} onidle={commitSpreadRatios} bind:this={comicPager} {currentPage}
 						fitMode={sessionFitMode} rtl={settings.readingDirection === 'rtl'} {zoom}
 						width={comicViewportSize.width} height={comicViewportSize.height} aspectRatios={pageAspectRatios}
-						saturation={settings.saturation} brightness={settings.vibrance} {getPageUrl} transition={pagerTransition}
+						{getPageUrl} transition={pagerTransition}
 						onpagechange={handlePagerPageChange} oncontentchange={(node) => viewerEl = node}
 						onimageload={rememberPageAspect}
-						onimageerror={() => readerError = 'A comic page could not be loaded. Check your library storage and try again.'} />
+						onimagestate={imageState} />
 
 				{/if}
 			{:else}
@@ -1336,98 +1426,118 @@
 			</button>
 		{/if}
 
+		{#if settings.showPageNumber && !topBarVisible && !loading}
+			<div class="floating-page-number" aria-live="off">{currentPage} / {numPages}</div>
+		{/if}
+		{#if tapGuide}
+			<button type="button" class="tap-guide" class:one-handed-guide={settings.tapLayout === 'one-handed'} aria-label="Dismiss tap zone guide" onclick={(e) => { e.stopPropagation(); tapGuide = false; clearTap(); }}>
+				{#each tapZones as zone}
+					<span class="tap-zone {zone.action}" style:left={`${zone.left * 100}%`} style:top={`${zone.top * 100}%`} style:width={`${zone.width * 100}%`} style:height={`${zone.height * 100}%`}><span>{zone.action === 'menu' ? 'Menu' : zone.action === 'forward' ? 'Next' : 'Previous'}</span></span>
+				{/each}
+				<span class="guide-caption">Tap anywhere to close</span>
+			</button>
+		{/if}
+
+		{#if book?.series && numPages > 0}
+			<ComicSeriesContinuation bookId={book.id} series={book.series} libraryId={book.library_id}
+				nearEnd={readingPage >= numPages - 3} reachedEnd={readingPage === numPages && currentPagesReady}
+				oncontinue={async (id) => { await saveProgress(); await readerSettings.flushPendingSave(); await goto(`/reader/cbx/${id}`); }} />
+		{/if}
+
 		<!-- Right Sidebar - Settings -->
-		<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="Comic settings">
-			<div class="settings-content">
-				<div class="settings-section">
-					<label class="toggle-option">
-						<span>Remember reading settings for this comic</span>
-						<input type="checkbox" checked={hasComicOverride} onchange={(e) => readerSettings.setComicOverride(comicBookId, e.currentTarget.checked)} />
-					</label>
-					<p class="settings-help">{hasComicOverride ? 'Reading choices apply to this comic. Appearance and behavior stay global.' : 'Changes update your global defaults for all comics.'}</p>
-					{#if hasComicOverride}
-						<button type="button" class="option-btn" onclick={() => readerSettings.setComicOverride(comicBookId, false)}>Use global defaults</button>
+		<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="Comic settings" inert={!rightSidebarOpen} style:bottom={`${$readerBottomBarHeight}px`}>
+			<ReaderTabs tabs={settingsTabs} value={settingsTab} idPrefix="comic" label="Comic settings tabs" onchange={(value) => settingsTab = value} />
+			{#key settingsTab}
+				<div class="settings-content" id={`comic-panel-${settingsTab}`} role="tabpanel" aria-labelledby={`comic-tab-${settingsTab}`} tabindex="0">
+					<div class="settings-defaults settings-section">
+						<ReaderSwitch label="Update global defaults" checked={updateGlobalDefaults} onchange={(value) => updateGlobalDefaults = value} />
+						<p class="settings-help">Changes apply to: <strong>{updateGlobalDefaults ? 'Global defaults' : seriesName || 'This reading session'}</strong></p>
+						{#if !seriesName && !updateGlobalDefaults}
+							<p class="settings-help">Assign a series to remember these settings. Enable global defaults to save changes for all comics.</p>
+						{/if}
+						{#if seriesName && hasSeriesOverride}
+							<button type="button" class="option-btn" onclick={() => readerSettings.resetComicSeries(seriesName)}>Reset series to defaults</button>
+						{/if}
+					</div>
+					{#if settingsTab === 'reading'}
+						<div class="settings-section">
+							<div class="settings-label">Page size</div>
+							<ChoiceChips label="Page size" value={sessionFitMode} options={cbxFitModes.filter(mode => mode.id !== 'automatic')}
+								onchange={(value) => setFitMode(value as CbxReaderSetting['fitMode'])} />
+						</div>
+						<div class="settings-section">
+							<div class="settings-label">Scroll mode</div>
+							<ChoiceChips label="Scroll mode" value={settings.scrollMode} options={cbxScrollModes}
+								onchange={(value) => updateSetting('scrollMode', value)} />
+						</div>
+						{#if isStripMode()}
+							<div class="settings-section">
+								<label class="settings-label" for="comic-strip-width">Strip width: {settings.stripMaxWidthPercent}%</label>
+								<input id="comic-strip-width" type="range" min="50" max="150" value={settings.stripMaxWidthPercent}
+									oninput={(e) => { setFitMode('fit-width'); updateSetting('stripMaxWidthPercent', parseInt(e.currentTarget.value)); }} class="range-input-full" />
+							</div>
+						{/if}
+						<div class="settings-section">
+							<div class="settings-label">Reading direction</div>
+							<ChoiceChips label="Reading direction" value={settings.readingDirection}
+								options={[{ id: 'ltr', name: 'Left to right' }, { id: 'rtl', name: 'Right to left' }]}
+								onchange={(value) => updateSetting('readingDirection', value)} />
+						</div>
+						{#if !isStripMode()}
+							<div class="settings-section">
+								<div class="settings-label">Page spread</div>
+								<ChoiceChips label="Page spread" value={settings.pageSpread}
+									options={[{ id: 'off', name: 'Off' }, { id: 'even', name: 'Even' }, { id: 'odd', name: 'Odd' }]}
+									onchange={(value) => updateSetting('pageSpread', value)} />
+							</div>
+						{/if}
+						<ComicReadingOptions {settings} section="reading" onchange={updateSetting} />
+					{:else if settingsTab === 'display'}
+						<p class="settings-help tab-help">Image adjustments apply to all comics.</p>
+						<div class="settings-section">
+							<label class="settings-label" for="comic-background">Background</label>
+							<div class="color-picker">
+								<input id="comic-background" type="color" value={settings.backgroundColor} oninput={(e) => updateSetting('backgroundColor', e.currentTarget.value)} class="color-input" />
+								<span class="color-value">{settings.backgroundColor}</span>
+							</div>
+						</div>
+						<div class="settings-section">
+							<label class="settings-label" for="comic-brightness">Brightness: {settings.vibrance}%</label>
+							<input id="comic-brightness" type="range" min="0" max="200" value={settings.vibrance} oninput={(e) => updateSetting('vibrance', parseInt(e.currentTarget.value))} class="range-input-full" />
+						</div>
+						<div class="settings-section">
+							<label class="settings-label" for="comic-saturation">Saturation: {settings.saturation}%</label>
+							<input id="comic-saturation" type="range" min="0" max="200" value={settings.saturation} oninput={(e) => updateSetting('saturation', parseInt(e.currentTarget.value))} class="range-input-full" />
+						</div>
+						<ComicReadingOptions {settings} section="display" onchange={updateSetting} />
+					{:else}
+						<p class="settings-help tab-help">Controls apply to all comics.</p>
+						<div class="settings-section">
+							<ComicReadingOptions {settings} section="controls" onchange={updateSetting} onpreview={() => { rightSidebarOpen = false; tapGuide = true; clearTap(); }} />
+						</div>
+						<ReaderSwitch label="Show page arrows on desktop" checked={settings.showNavigationArrowsDesktop} onchange={(value) => updateSetting('showNavigationArrowsDesktop', value)} />
+						<ReaderSwitch label="Show page arrows on mobile" checked={settings.showNavigationArrowsMobile} onchange={(value) => updateSetting('showNavigationArrowsMobile', value)} />
+						<p class="settings-help">Mobile uses screens up to 768px wide.</p>
+						<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updateSetting('autoHideControls', value)} />
+						<ReaderSwitch label="Use standard fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updateSetting('useStandardFullscreen', value)} />
 					{/if}
 				</div>
-				<div class="settings-section">
-					<div class="settings-label">Page size</div>
-					<ChoiceChips label="Page size" value={sessionFitMode} options={cbxFitModes.filter(mode => mode.id !== 'automatic')}
-						onchange={(value) => setFitMode(value as CbxReaderSetting['fitMode'])} />
-				</div>
-				<div class="settings-section">
-					<div class="settings-label">Scroll mode</div>
-					<ChoiceChips label="Scroll mode" value={settings.scrollMode} options={cbxScrollModes}
-						onchange={(value) => updateSetting('scrollMode', value)} />
-				</div>
-				{#if isStripMode()}
-					<div class="settings-section">
-						<label class="settings-label" for="comic-strip-width">Strip width: {settings.stripMaxWidthPercent}%</label>
-						<input id="comic-strip-width" type="range" min="50" max="150" value={settings.stripMaxWidthPercent}
-							oninput={(e) => { setFitMode('fit-width'); updateSetting('stripMaxWidthPercent', parseInt(e.currentTarget.value)); }}
-							class="range-input-full" />
-					</div>
-				{/if}
-				<div class="settings-section">
-					<div class="settings-label">Reading direction</div>
-					<ChoiceChips label="Reading direction" value={settings.readingDirection}
-						options={[{ id: 'ltr', name: 'Left to right' }, { id: 'rtl', name: 'Right to left' }]}
-						onchange={(value) => updateSetting('readingDirection', value)} />
-				</div>
-				{#if !isStripMode()}
-					<div class="settings-section">
-						<div class="settings-label">Page spread</div>
-						<ChoiceChips label="Page spread" value={settings.pageSpread}
-							options={[{ id: 'off', name: 'Off' }, { id: 'even', name: 'Even' }, { id: 'odd', name: 'Odd' }]}
-							onchange={(value) => updateSetting('pageSpread', value)} />
-					</div>
-				{/if}
-				<div class="settings-section">
-					<label class="settings-label" for="comic-background">Background</label>
-					<div class="color-picker">
-						<input id="comic-background" type="color" value={settings.backgroundColor}
-							oninput={(e) => updateSetting('backgroundColor', e.currentTarget.value)} class="color-input" />
-						<span class="color-value">{settings.backgroundColor}</span>
-					</div>
-				</div>
-				<div class="settings-section">
-					<label class="settings-label" for="comic-brightness">Brightness: {settings.vibrance}%</label>
-					<input id="comic-brightness" type="range" min="0" max="200" value={settings.vibrance}
-						oninput={(e) => updateSetting('vibrance', parseInt(e.currentTarget.value))} class="range-input-full" />
-				</div>
-				<div class="settings-section">
-					<label class="settings-label" for="comic-saturation">Saturation: {settings.saturation}%</label>
-					<input id="comic-saturation" type="range" min="0" max="200" value={settings.saturation}
-						oninput={(e) => updateSetting('saturation', parseInt(e.currentTarget.value))} class="range-input-full" />
-				</div>
-				<div class="settings-section">
-					<label class="toggle-option">
-						<input type="checkbox" checked={settings.showNavigationArrowsDesktop} onchange={(e) => updateSetting('showNavigationArrowsDesktop', e.currentTarget.checked)} />
-						<span>Show page arrows on desktop</span>
-					</label>
-				</div>
-				<div class="settings-section">
-					<label class="toggle-option">
-						<input type="checkbox" checked={settings.showNavigationArrowsMobile} onchange={(e) => updateSetting('showNavigationArrowsMobile', e.currentTarget.checked)} />
-						<span>Show page arrows on mobile</span>
-					</label>
-				</div>
-				<p class="settings-help">Arrow visibility applies to all comics. Mobile uses screens up to 768px wide.</p>
-				<div class="settings-section">
-					<label class="toggle-option"><span>Auto-hide controls</span>
-						<input type="checkbox" checked={settings.autoHideControls} onchange={(e) => updateSetting('autoHideControls', e.currentTarget.checked)} />
-					</label>
-				</div>
-				<div class="settings-section">
-					<label class="toggle-option"><span>Use standard fullscreen</span>
-						<input type="checkbox" checked={settings.useStandardFullscreen} onchange={(e) => updateSetting('useStandardFullscreen', e.currentTarget.checked)} />
-					</label>
-				</div>
-			</div>
+			{/key}
 		</aside>
 	</div>
 </div>
 
 <style>
+	.cbx-container, .long-strip, .page-viewer { scrollbar-width: none; }
+	.cbx-container::-webkit-scrollbar, .long-strip::-webkit-scrollbar, .page-viewer::-webkit-scrollbar { display: none; }
+	.tap-guide { position: absolute; inset: 0; z-index: 60; border: 0; cursor: pointer; color: white; }
+	.tap-zone { position: absolute; display: flex; align-items: center; justify-content: center; background: #384454dd; border: 1px solid white; font-size: 20px; }
+	.one-handed-guide .tap-zone.menu > span { position: absolute; top: 12%; }
+	.tap-zone.forward { background: #1b6344dd; }
+	.tap-zone.backward { background: #75422cdd; }
+	.guide-caption { position: absolute; bottom: 20px; left: 20%; right: 20%; border-radius: 8px; padding: 8px; background: #111; color: white; }
+	.floating-page-number { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); pointer-events: none; color: white; padding: 4px 10px; font-size: 12px; font-weight: 600; -webkit-text-stroke: 2px #111; paint-order: stroke fill; text-shadow: -1px -1px 1px #111, 1px -1px 1px #111, -1px 1px 1px #111, 1px 1px 1px #111; }
+
 	.cbx-reader {
 		touch-action: pan-x pan-y;
 		--reader-top-bar-height: 64px;
@@ -1458,7 +1568,7 @@
 		z-index: 120;
 		isolation: isolate;
 		transform: translateY(0);
-		transition: opacity 0.15s ease;
+		transition: opacity 0.22s ease, transform 0.22s ease;
 		will-change: transform, opacity;
 	}
 
@@ -1512,12 +1622,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-
-	.chapter-title {
-		color: var(--color-surface-text-muted, #94a3b8);
-		font-size: 11px;
-		font-weight: 500;
 	}
 
 	.icon { width: 20px; height: 20px; }
@@ -1645,15 +1749,15 @@
 		align-items: safe center;
 	}
 
-	.strip-fit-page .strip-page {
+	.strip-fit-page :global(.strip-page) {
 		max-width: 100%;
 		max-height: calc(100dvh - 32px);
 	}
-	.strip-fit-height .strip-page {
+	.strip-content.strip-fit-height :global(.strip-page) {
 		height: calc(100dvh - 32px);
 	}
 
-	.strip-page {
+	.strip-content :global(.strip-page) {
 		display: block;
 		height: auto;
 		max-width: none;
@@ -1732,6 +1836,8 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--color-surface-base, #0f172a);
+		border-radius: 16px 0 0 16px;
+		box-shadow: -12px 0 40px rgb(0 0 0 / 0.18);
 		border-left: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
 		transform: translateX(100%);
 		transition: transform 0.25s ease-in-out;
@@ -1742,11 +1848,16 @@
 
 	.settings-content {
 		flex: 1;
+		min-height: 0;
 		overflow-y: auto;
 		padding: 16px;
 	}
 
 	.settings-section { margin-bottom: 20px; }
+	.settings-content:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -3px; }
+	.settings-defaults { padding: 12px; border: 1px solid var(--color-surface-border); border-radius: 12px; background: var(--color-surface-overlay); }
+	.settings-defaults strong { color: var(--color-surface-text); font-weight: 600; }
+	.settings-help.tab-help { margin: 0 0 16px; }
 
 	.settings-label {
 		display: block;
@@ -1809,20 +1920,7 @@
 
 	.option-btn:hover { border-color: var(--color-primary-500, #22c55e); }
 
-	.toggle-option {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		font-size: 13px;
-		color: var(--color-surface-text, #e2e8f0);
-		cursor: pointer;
-	}
-
-	.toggle-option input[type="checkbox"] {
-		width: 18px;
-		height: 18px;
-		accent-color: var(--color-primary-500, #22c55e);
-	}
+	@media (prefers-reduced-motion: reduce) { .top-nav, .right-sidebar { transition: none; } }
 
 	@media (min-width: 769px) {
 		.floating-nav.hide-desktop-arrows { display: none; }
@@ -1874,6 +1972,7 @@
 
 		.right-sidebar {
 			border-left: none;
+			border-radius: 0;
 		}
 
 		.long-strip {

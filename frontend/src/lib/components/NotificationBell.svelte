@@ -149,6 +149,7 @@
 			class={`relative rounded-md text-[var(--color-surface-text-muted)] transition-colors hover:text-[var(--color-surface-text)] ${hasActiveJobs ? '' : 'hover:bg-[var(--color-surface-overlay)]'} ${mobileMenu ? 'flex w-full items-center justify-between gap-3 px-0 py-0' : 'inline-flex h-9 w-9 items-center justify-center p-0'}`}
 			title="Notifications"
 			aria-label="Notifications"
+			aria-expanded={open}
 		>
 			{#if mobileMenu}
 				<span class="flex items-center gap-3">
@@ -190,7 +191,7 @@
 				? 'w-full overflow-hidden'
 				: mobileMenu
 					? 'floating-surface fixed left-3 right-3 top-[calc(var(--app-topbar-height)+0.75rem)] max-h-[calc(100dvh-var(--app-topbar-height)-1.5rem)] rounded-xl border overflow-hidden z-[95]'
-					: 'floating-surface absolute right-0 mt-3 w-[28rem] max-w-[calc(100vw-2rem)] rounded-xl border overflow-hidden z-[80]'}
+					: 'floating-surface fixed left-3 right-3 top-[calc(var(--app-topbar-height)+0.75rem)] max-h-[calc(100dvh-var(--app-topbar-height)-1.5rem)] rounded-xl border overflow-hidden z-[95] lg:absolute lg:left-auto lg:top-auto lg:right-0 lg:mt-3 lg:w-[28rem] lg:max-w-[calc(100vw-2rem)] lg:max-h-none lg:z-[80]'}
 		>
 			{#if !hideHeader}
 				<div class="px-4 py-3 border-b border-[var(--color-surface-border)] flex items-center justify-between">
@@ -220,7 +221,7 @@
 					</div>
 				</div>
 			{/if}
-			<div class="{panelOnly ? '' : mobileMenu ? 'max-h-[calc(100dvh-13rem)]' : 'max-h-[32rem]'} overflow-auto">
+			<div class="{panelOnly ? '' : mobileMenu ? 'max-h-[calc(100dvh-13rem)]' : 'max-h-[calc(100dvh-var(--app-topbar-height)-7rem)] lg:max-h-[32rem]'} overflow-auto">
 				{#if activeJobs.length > 0}
 					<div class="border-b border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/50 px-4 py-3">
 						<div class="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-primary-300)]">

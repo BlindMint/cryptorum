@@ -541,7 +541,7 @@
 										{#if book.format}
 											{@const formatColor = getFormatColor(book.format)}
 											<span
-												class="rounded border border-black/20 px-1.5 py-0.5 text-[10px] font-medium uppercase"
+												class="cover-format-badge cover-badge-outline rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
 												style="background-color: {formatColor.bg}; color: {formatColor.text};"
 											>
 												{book.format}

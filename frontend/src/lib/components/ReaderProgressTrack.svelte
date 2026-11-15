@@ -310,4 +310,5 @@
 			padding: 10px 14px calc(32px + env(safe-area-inset-bottom));
 		}
 	}
+	@media (prefers-reduced-motion: reduce) { .reader-progress { transition: none; } }
 </style>

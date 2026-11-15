@@ -6,7 +6,7 @@
 	import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	import { createDebouncedSearchInput } from '$lib/utils/debounced-search-input';
 	import { getCoverThumbUrl, getLibraryCoverThumbSize } from '$lib/utils/covers';
-	import { bookHasCoverProgress } from '$lib/utils/cover-progress';
+	import { bookHasCoverProgress, bookHasCoverProgressChip } from '$lib/utils/cover-progress';
 	import { getBookReaderHref } from '$lib/utils/book-formats';
 	import { DEFAULT_GRID_SCALE, getResponsiveGridLayout, getResponsiveGridStyle, GRID_SCALE_STEP, MAX_GRID_SCALE, MIN_GRID_SCALE } from '$lib/utils/responsive-grid';
 	import {
@@ -1535,22 +1535,20 @@
 								</div>
 							{/if}
 							<button
+								role="switch" aria-checked={formatOnCover}
 								onclick={toggleFormatOnCover}
 								class="w-full text-left px-4 py-2 hover:bg-[var(--color-surface-700)] text-[var(--color-surface-text)] flex items-center justify-between"
 							>
 								<span>Show Format on Cover</span>
-								<span class="w-10 h-6 rounded-full transition-colors {formatOnCover ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-600)]'} relative">
-									<span class="absolute top-1 w-4 h-4 bg-white rounded-full transition-transform {formatOnCover ? 'left-5' : 'left-1'}"></span>
-								</span>
+								<span class="settings-switch-track" data-checked={formatOnCover} aria-hidden="true"></span>
 							</button>
 							<button
+								role="switch" aria-checked={progressChipOnCover}
 								onclick={toggleProgressChipOnCover}
 								class="w-full text-left px-4 py-2 hover:bg-[var(--color-surface-700)] text-[var(--color-surface-text)] flex items-center justify-between"
 							>
 								<span>Show Progress Chip</span>
-								<span class="w-10 h-6 rounded-full transition-colors {progressChipOnCover ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-600)]'} relative">
-									<span class="absolute top-1 w-4 h-4 bg-white rounded-full transition-transform {progressChipOnCover ? 'left-5' : 'left-1'}"></span>
-								</span>
+								<span class="settings-switch-track" data-checked={progressChipOnCover} aria-hidden="true"></span>
 							</button>
 							<div class="border-t border-[var(--color-surface-border)] mt-1 pt-1">
 								<button
@@ -1807,17 +1805,17 @@
 									{#if formatOnCover && book.format}
 										{@const formatColor = getFormatColor(book.format)}
 										<div
-											class="absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase border border-black/20 shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
+											class="cover-format-badge cover-badge-outline absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase"
 											style="background-color: {formatColor.bg}; color: {formatColor.text};"
 										>
 											{book.format}
 										</div>
 									{/if}
 									{#if book.status === 'reading' || book.status === 'finished'}
-										<span class="absolute bottom-2 right-2 z-20 h-3 w-3 rounded-full border border-black/30 {statusDot(book.status)} shadow-[0_1px_2px_rgba(0,0,0,0.35)]"></span>
+										<span class="cover-badge-outline cover-status-indicator absolute bottom-2 right-2 z-20 h-3 w-3 rounded-full {statusDot(book.status)}"></span>
 									{/if}
 								</a>
-								{#if progressChipOnCover && bookHasCoverProgress(book)}
+								{#if progressChipOnCover && bookHasCoverProgressChip(book)}
 									<BookCoverProgressChip
 										href={getReaderUrl(book)}
 										percent={book.percent}
@@ -1879,7 +1877,7 @@
 									<div class="flex items-center space-x-2 mb-1">
 										<h3 class="text-lg font-medium text-[var(--color-surface-text)] truncate">{book.title || 'Untitled'}</h3>
 										{#if book.status === 'reading' || book.status === 'finished'}
-											<span class="w-2.5 h-2.5 rounded-full {statusDot(book.status)} flex-shrink-0"></span>
+											<span class="cover-badge-outline cover-status-indicator w-2.5 h-2.5 rounded-full {statusDot(book.status)} flex-shrink-0"></span>
 										{/if}
 									</div>
 									{#if book.authors && book.authors !== '[]'}

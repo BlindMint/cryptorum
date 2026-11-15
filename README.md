@@ -148,6 +148,69 @@ speed reader settings also include a "keep screen on" option for long mobile rea
 | `/books` | Your book library files |
 | `/bookdrop` | Auto-import folder |
 
+## Folders
+
+Open **Folders** beside All Books in the sidebar to browse source directories.
+The default roots are `/books`, the configured absolute Bookdrop path, and library
+paths. Library roots use the final directory name, with underscores displayed as
+spaces. Nested default roots are combined into their parent tree. To expose other
+mounted content directories or use friendly labels, configure an explicit list:
+
+```yaml
+folders:
+  roots:
+    - name: Books
+      path: /books
+    - name: Comics
+      path: /comics
+    - name: Bookdrop
+      path: /bookdrop
+```
+
+Paths are absolute **container paths**, so add the corresponding mounts to Docker
+Compose first. An explicit list replaces the default roots. System directories,
+application data, and symlinks escaping a root are excluded. The directory picker
+also uses these approved roots. Changing this configuration requires a restart.
+
+The filename-first list and optional cover grid show live folders, including empty
+folders and unindexed files. Filter the current folder, enable **Include subfolders**
+for recursive results, or use **Find anywhere** to search indexed filenames, paths,
+and metadata titles across all roots. Breadcrumbs and URLs preserve the location.
+Large live walks stop at 50,000 entries and report that the results are incomplete;
+choose a narrower folder to browse or select everything reliably.
+
+Opening an indexed file selects that exact format. Metadata actions use the existing
+individual and bulk editors. Selecting multiple formats of one book edits its
+metadata once; the selection displays separate file and book counts. **Select all
+indexed files in this scope** includes matching files beyond the loaded page.
+
+Select supported unindexed files and choose a covering library to index them, or
+scan the current folder and its subfolders. If no library covers the folder, use
+**Add this folder as a library**. These actions use the existing background jobs;
+partial indexing does not mark files elsewhere in the library as missing. Source
+files are not renamed or moved by the browser, and read-only content mounts work.
+
+
+## Bulk metadata editing
+
+Bulk metadata fields start blank and are immediately editable. Blank fields leave
+existing values unchanged; erasing a draft cancels that field's change. Use **Clear**
+to explicitly erase existing metadata, or **Reset** to discard a field's draft.
+
+Entered authors replace existing authors unless **Add to existing authors** is
+checked. Publisher, language, and series replace existing values, with **Only fill
+missing** available beside each field. Series numbers stay unchanged unless edited
+or **Number sequentially** is enabled; sequential numbering supports custom starting
+numbers, increments, and book ordering.
+
+**Add tags** and **Remove tags** can be used together. Removal happens before addition,
+so a tag listed in both is kept. **Clear existing tags before adding** replaces all
+tags with the entered additions, or clears them if no additions are entered.
+Status and rating remain unchanged until selected. Review the pending changes and
+optional before/after preview, then use **Save** to continue editing or **Save & Close**.
+Updates retain the existing background-job reporting and metadata revision history.
+
+
 ## Authentication
 
 Cryptorum is explicitly single-user. Authentication protects that one library owner account; it does not provide additional accounts, roles, or per-user libraries.

@@ -8,7 +8,7 @@
 	import NotificationBell from './NotificationBell.svelte';
 	import AudioPlayerToggle from './AudioPlayerToggle.svelte';
 
-	type MobileActionsView = 'menu' | 'notifications' | 'theme';
+	type MobileActionsView = 'menu' | 'theme';
 
 	let searchQuery = $state('');
 	let showMobileActions = $state(false);
@@ -36,10 +36,6 @@
 		closeMobileActions();
 	}
 
-	function openMobileNotifications() {
-		mobileActionsView = 'notifications';
-	}
-
 	function openMobileTheme() {
 		mobileActionsView = 'theme';
 	}
@@ -65,8 +61,6 @@
 
 	function getMobileActionsTitle() {
 		switch (mobileActionsView) {
-			case 'notifications':
-				return 'Notifications';
 			case 'theme':
 				return 'Theme';
 			default:
@@ -137,10 +131,12 @@
 			</div>
 		</form>
 
-		<div class="hidden items-center gap-1.5 lg:flex">
+		<div class="flex shrink-0 items-center gap-1.5">
 			<FullscreenToggle />
 			<AudioPlayerToggle />
 			<NotificationBell />
+		</div>
+		<div class="hidden items-center gap-1.5 lg:flex">
 			<ThemeSelector />
 
 			<a
@@ -175,13 +171,6 @@
 			</a>
 		</div>
 
-		<div class="lg:hidden">
-			<FullscreenToggle />
-		</div>
-		<div class="lg:hidden">
-			<AudioPlayerToggle />
-		</div>
-
 		<button
 			type="button"
 			class="lg:hidden shrink-0 rounded-md p-2 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
@@ -207,14 +196,6 @@
 	<div class="mobile-actions-panel {mobileActionsView === 'menu' ? 'mobile-actions-panel-menu' : 'mobile-actions-panel-detail'}">
 		{#if mobileActionsView === 'menu'}
 			<div class="grid gap-2 p-3">
-				<button type="button" class="mobile-action-row w-full" onclick={openMobileNotifications}>
-					<span class="flex items-center gap-2.5">
-						<svg class="h-4 w-4 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C8.67 6.165 7 8.388 7 11v3.159c0 .538-.214 1.055-.595 1.436L5 17h5m5 0a3 3 0 11-6 0m6 0H9"></path>
-						</svg>
-						<span class="text-sm font-medium text-[var(--color-surface-text)]">Notifications</span>
-					</span>
-				</button>
 				<button type="button" class="mobile-action-row w-full" onclick={openMobileTheme}>
 					<span class="flex items-center gap-2.5">
 						<svg class="h-4 w-4 text-[var(--color-surface-text-muted)]" viewBox="0 -960 960 960" fill="currentColor">
@@ -271,9 +252,7 @@
 				</button>
 			</div>
 			<div class="mobile-actions-content">
-				{#if mobileActionsView === 'notifications'}
-					<NotificationBell mobileMenu panelOnly hideHeader onClose={closeMobileActions} />
-				{:else if mobileActionsView === 'theme'}
+				{#if mobileActionsView === 'theme'}
 					<ThemeSelector mobileMenu panelOnly />
 				{/if}
 			</div>

@@ -237,48 +237,51 @@ label.settings-toggle-row { cursor: pointer; }
 	outline-offset: 2px;
 }
 
-.settings-switch {
+/* Shared track and theme-aware thumb for native and button-based switches. */
+.settings-switch,
+.settings-switch-track {
 	position: relative;
-	width: 3rem;
-	height: 1.5rem;
+	display: inline-block;
+	width: 44px;
+	height: 26px;
+	padding: 0;
 	flex: 0 0 auto;
-	cursor: pointer;
 	appearance: none;
-	border: 1px solid var(--color-surface-border);
-	border-radius: 9999px;
-	background: var(--color-surface-border);
-	transition:
-		background-color 170ms cubic-bezier(0.2, 0, 0, 1),
-		border-color 170ms cubic-bezier(0.2, 0, 0, 1),
-		opacity 170ms ease;
+	border: 2px solid var(--color-surface-text-muted);
+	border-radius: 999px;
+	background: var(--color-surface-overlay);
+	vertical-align: middle;
+	transition: background-color 180ms ease, border-color 180ms ease, opacity 180ms ease;
 }
 
-.settings-switch::after {
+.settings-switch { cursor: pointer; }
+
+.settings-switch::after,
+.settings-switch-track::after {
 	content: '';
 	position: absolute;
-	top: 0.1875rem;
-	left: 0.1875rem;
-	width: 1rem;
-	height: 1rem;
-	border-radius: 9999px;
-	background: var(--color-surface-text);
-	box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+	top: 2px;
+	left: 2px;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	background: var(--color-surface-text-muted);
 	transform: translateX(0);
-	transition:
-		transform 170ms cubic-bezier(0.2, 0, 0, 1),
-		background-color 170ms cubic-bezier(0.2, 0, 0, 1),
-		box-shadow 170ms ease;
-	will-change: transform;
+	transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), background-color 180ms ease;
 }
 
-.settings-switch:checked {
+.settings-switch:checked,
+.settings-switch[aria-checked='true'],
+.settings-switch-track[data-checked='true'] {
 	border-color: var(--color-primary-500);
 	background: var(--color-primary-500);
 }
 
-.settings-switch:checked::after {
-	transform: translateX(1.5rem);
-	background: white;
+.settings-switch:checked::after,
+.settings-switch[aria-checked='true']::after,
+.settings-switch-track[data-checked='true']::after {
+	transform: translateX(18px);
+	background: var(--speed-reader-bg, var(--color-surface-base));
 }
 
 .settings-switch:indeterminate {
@@ -287,24 +290,25 @@ label.settings-toggle-row { cursor: pointer; }
 }
 
 .settings-switch:indeterminate::after {
-	transform: translateX(0.75rem);
+	transform: translateX(9px);
+	background: var(--speed-reader-bg, var(--color-surface-base));
 }
 
 .settings-switch:focus-visible {
-	outline: 2px solid var(--color-primary-400);
+	outline: 2px solid var(--color-primary-500);
 	outline-offset: 2px;
 }
 
 .settings-switch:disabled {
 	cursor: not-allowed;
-	opacity: 0.5;
+	opacity: 0.45;
 }
 
 @media (prefers-reduced-motion: reduce) {
 	.settings-switch,
-	.settings-switch::after {
-		transition-duration: 0.01ms;
-	}
+	.settings-switch::after,
+	.settings-switch-track,
+	.settings-switch-track::after { transition: none; }
 }
 
 /* Menus and popovers sit above content without adding a modal scrim. */
@@ -722,4 +726,18 @@ input[type="range"]:focus::-moz-range-thumb {
 
 *::-webkit-scrollbar-thumb:hover {
 	background: var(--color-primary-500);
+}
+
+/* A dark edge separates badges from cover art in every theme. */
+.cover-badge-outline {
+	border: 1px solid #000;
+	box-shadow: 0 1px 4px rgb(0 0 0 / 0.65);
+}
+
+.cover-format-badge {
+	font-weight: 650;
+}
+
+.cover-status-indicator {
+	box-sizing: border-box;
 }

@@ -1,5 +1,5 @@
-import { pickComicReading, resolveComicSettings, type ComicReadingSettings } from '$lib/utils/comic-settings';
-import { writable, derived } from 'svelte/store';
+import { comicSettingsPatch, comicReadingKeys, type ComicReadingSettings, type ComicSeriesSettings } from '$lib/utils/comic-settings';
+import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { isAudioFormat, SUPPORTED_AUDIO_FORMATS } from '$lib/utils/book-formats';
 
@@ -56,7 +56,27 @@ export interface PdfReaderSetting {
 	useStandardFullscreen: boolean;
 }
 
-export interface CbxReaderSetting {
+export interface ComicInteractionSettings {
+	doubleTapZoom: boolean;
+	navigateToPan: boolean;
+	tapLayout: 'default' | 'edge' | 'one-handed' | 'disabled';
+	stripGap: number;
+	stripStep: number;
+	widePagesAlone: boolean;
+	landscapeSpreads: boolean;
+	grayscale: boolean;
+	invertColors: boolean;
+	animatePageTurns: boolean;
+	showPageNumber: boolean;
+}
+
+export const defaultComicInteraction: ComicInteractionSettings = {
+	doubleTapZoom: true, navigateToPan: true, tapLayout: 'default', stripGap: 8,
+	stripStep: 75, widePagesAlone: true, landscapeSpreads: false,
+	grayscale: false, invertColors: false, animatePageTurns: true, showPageNumber: false
+};
+
+export interface CbxReaderSetting extends ComicInteractionSettings {
 	openingFitMode: OpeningFitMode;
 	pageSpread: 'off' | 'even' | 'odd' | 'auto';
 	pageLayout: 'single' | 'double';
@@ -125,12 +145,15 @@ export interface SpeedReaderSetting {
 }
 
 export interface ReaderSettings {
+	comicSeriesOverrides?: Record<string, ComicSeriesSettings>;
+	comicScopeVersion?: number;
 	comicOverrides?: Record<string, ComicReadingSettings>;
 	comicPreferencesVersion?: number;
 	keepScreenOnWhileReading: boolean;
 	keepScreenOnWhileAppOpen: boolean;
 	readerTheme: string;
 	showCurrentSection: boolean;
+	showReaderClock?: boolean;
 	settingsUpdatedAt: number;
 	epub: EpubReaderSetting;
 	pdf: PdfReaderSetting;
@@ -144,6 +167,7 @@ export const defaultReaderSettings: ReaderSettings = {
 	keepScreenOnWhileAppOpen: false,
 	readerTheme: DEFAULT_READER_THEME,
 	showCurrentSection: true,
+	showReaderClock: false,
 	settingsUpdatedAt: 0,
 	epub: {
 		fontFamily: 'serif',
@@ -189,6 +213,7 @@ export const defaultReaderSettings: ReaderSettings = {
 		useStandardFullscreen: false
 	},
 	cbx: {
+		...defaultComicInteraction,
 		openingFitMode: 'fit-page',
 		pageSpread: 'off',
 		pageLayout: 'single',
@@ -282,6 +307,7 @@ function migrateSettings(settings: ReaderSettings): ReaderSettings {
 			...settings,
 			readerTheme,
 			showCurrentSection: settings.showCurrentSection ?? true,
+			showReaderClock: settings.showReaderClock ?? false,
 			settingsUpdatedAt: settings.settingsUpdatedAt ?? 0,
 			epub: { ...settings.epub, theme: readerTheme },
 			pdf: normalizePdfSettings(settings.pdf),
@@ -296,6 +322,7 @@ function migrateSettings(settings: ReaderSettings): ReaderSettings {
 		keepScreenOnWhileAppOpen: settings.keepScreenOnWhileAppOpen ?? false,
 		readerTheme,
 		showCurrentSection: settings.showCurrentSection ?? true,
+		showReaderClock: settings.showReaderClock ?? false,
 		settingsUpdatedAt: settings.settingsUpdatedAt ?? 0,
 		epub: {
 			...settings.epub,
@@ -313,7 +340,7 @@ function migrateSettings(settings: ReaderSettings): ReaderSettings {
 }
 
 function normalizeComicPreferences(value: ReaderSettings): ReaderSettings {
-	const legacy = value.comicPreferencesVersion !== 1;
+	const legacy = !value.comicPreferencesVersion;
 	const cbx = { ...value.cbx };
 	if (legacy) {
 		if (cbx.openingFitMode === 'fit-width' && cbx.fitMode === 'fit-page') cbx.fitMode = 'fit-width';
@@ -326,7 +353,9 @@ function normalizeComicPreferences(value: ReaderSettings): ReaderSettings {
 	if (cbx.pageSpread === 'auto') cbx.pageSpread = 'off';
 	if (cbx.fitMode === 'automatic') cbx.fitMode = 'fit-page';
 	cbx.mangaMode = false;
-	return { ...value, cbx, comicPreferencesVersion: 1 };
+	const comicSeriesOverrides = value.comicScopeVersion === 1 ? value.comicSeriesOverrides :
+		Object.fromEntries(Object.entries(value.comicSeriesOverrides ?? {}).map(([series, snapshot]) => [series, comicSettingsPatch(cbx, snapshot)]));
+	return { ...value, cbx, comicSeriesOverrides, comicPreferencesVersion: 1, comicScopeVersion: 1 };
 }
 
 function normalizePdfSettings(settings: (Partial<PdfReaderSetting> & Record<string, any>) | undefined): PdfReaderSetting {
@@ -354,6 +383,8 @@ function createReaderSettingsStore() {
 	const { subscribe, set, update } = writable<ReaderSettings>(loadSettings());
 	let saveTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingBackendSave: ReaderSettings | null = null;
+	let comicMigration: Promise<void> | null = null;
+	const editedComicSeries = new Set<string>();
 
 	function normalizeSettings(value: ReaderSettings): ReaderSettings {
 		value = normalizeComicPreferences(value);
@@ -362,6 +393,7 @@ function createReaderSettingsStore() {
 			...value,
 			readerTheme,
 			showCurrentSection: value.showCurrentSection ?? true,
+			showReaderClock: value.showReaderClock ?? false,
 			settingsUpdatedAt: value.settingsUpdatedAt ?? 0,
 			epub: { ...value.epub, theme: readerTheme },
 			pdf: normalizePdfSettings(value.pdf),
@@ -410,6 +442,47 @@ function createReaderSettingsStore() {
 				console.error('Failed to save reader settings:', e);
 			}
 		}, 700);
+	}
+
+	// Legacy book IDs need metadata before they can be grouped safely into series.
+	// Failed requests leave the archive intact for a later retry; it never affects reading.
+	function migrateComicOverrides(): Promise<void> {
+		if (comicMigration) return comicMigration;
+		const legacy = get({ subscribe }).comicOverrides;
+		if (!legacy || !Object.keys(legacy).length) return Promise.resolve();
+		comicMigration = (async () => {
+			const groups = new Map<string, ComicReadingSettings[]>();
+			const ids = Object.keys(legacy);
+			for (let offset = 0; offset < ids.length; offset += 5) {
+				const books = await Promise.all(ids.slice(offset, offset + 5).map(async id => {
+					const response = await fetch(`/api/books/${encodeURIComponent(id)}`);
+					if (response.status === 404) return { id, series: '' };
+					if (!response.ok) throw new Error('Unable to resolve legacy comic series');
+					const book = await response.json();
+					return { id, series: typeof book.series === 'string' ? book.series.trim() : '' };
+				}));
+				for (const { id, series } of books) {
+					if (series) groups.set(series, [...(groups.get(series) ?? []), legacy[id]]);
+				}
+			}
+			update(s => {
+				if (s.comicOverrides !== legacy) return s;
+				const overrides = { ...s.comicSeriesOverrides };
+				for (const [series, snapshots] of groups) {
+					if (Object.hasOwn(overrides, series) || editedComicSeries.has(series)) continue;
+					const first = snapshots[0];
+					if (snapshots.every(snapshot => comicReadingKeys.every(key => snapshot[key] === first[key]))) {
+						overrides[series] = comicSettingsPatch(s.cbx, first);
+					}
+				}
+				const { comicOverrides: retired, ...rest } = s;
+				const next = touchSettings({ ...rest, comicSeriesOverrides: overrides });
+				persistLocal(next);
+				scheduleSaveToBackend(next);
+				return next;
+			});
+		})().catch(error => console.error('Could not migrate comic preferences:', error)).finally(() => { comicMigration = null; });
+		return comicMigration;
 	}
 
 	return {
@@ -463,27 +536,36 @@ function createReaderSettingsStore() {
 				return newSettings;
 			});
 		},
-		setComicOverride: (bookId: string, enabled: boolean) => {
+		migrateComicOverrides,
+		resetComicSeries: (series: string) => {
+			if (!series) return;
+			editedComicSeries.add(series);
 			update(s => {
-				const overrides = { ...s.comicOverrides };
-				if (enabled) overrides[bookId] = pickComicReading(resolveComicSettings(s.cbx, overrides[bookId]));
-				else delete overrides[bookId];
-				const next = touchSettings({ ...s, comicOverrides: overrides });
+				const overrides = { ...s.comicSeriesOverrides };
+				delete overrides[series];
+				const next = touchSettings({ ...s, comicSeriesOverrides: overrides });
 				persistLocal(next);
 				scheduleSaveToBackend(next);
 				return next;
 			});
 		},
-		updateComic: (bookId: string, patch: Partial<CbxReaderSetting>) => {
+		updateComic: (patch: Partial<CbxReaderSetting>, series: string, global = false) => {
+			if (!global && !series) return;
+			if (series) editedComicSeries.add(series);
 			update(s => {
-				const override = s.comicOverrides?.[bookId];
-				const reading = Object.keys(pickComicReading(s.cbx));
-				const globalPatch = Object.fromEntries(Object.entries(patch).filter(([key]) => !override || !reading.includes(key)));
-				const next = touchSettings({
-					...s,
-					cbx: { ...s.cbx, ...globalPatch },
-					...(override ? { comicOverrides: { ...s.comicOverrides, [bookId]: pickComicReading({ ...resolveComicSettings(s.cbx, override), ...patch }) } } : {})
-				});
+				const overrides = { ...s.comicSeriesOverrides };
+				if (global && series) {
+					// The changed value must also take effect in the currently open series.
+					const current = { ...overrides[series] };
+					for (const key of Object.keys(patch)) delete current[key as keyof CbxReaderSetting];
+					if (Object.keys(current).length) overrides[series] = current;
+					else delete overrides[series];
+				} else if (!global) {
+					const scoped = comicSettingsPatch(s.cbx, { ...overrides[series], ...patch });
+					if (Object.keys(scoped).length) overrides[series] = scoped;
+					else delete overrides[series];
+				}
+				const next = touchSettings({ ...s, cbx: global ? { ...s.cbx, ...patch } : s.cbx, comicSeriesOverrides: overrides });
 				persistLocal(next);
 				scheduleSaveToBackend(next);
 				return next;
@@ -535,6 +617,7 @@ function createReaderSettingsStore() {
 			} catch (e) {
 				console.error('Failed to sync reader settings with backend:', e);
 			}
+			await migrateComicOverrides();
 		},
 		saveToBackend: async () => {
 			try {
@@ -577,6 +660,7 @@ function createReaderSettingsStore() {
 						keepScreenOnWhileAppOpen: defaultReaderSettings.keepScreenOnWhileAppOpen,
 						readerTheme: defaultReaderSettings.readerTheme,
 						showCurrentSection: defaultReaderSettings.showCurrentSection,
+						showReaderClock: defaultReaderSettings.showReaderClock,
 						settingsUpdatedAt: defaultReaderSettings.settingsUpdatedAt,
 						epub: { ...defaultReaderSettings.epub },
 						pdf: { ...defaultReaderSettings.pdf },

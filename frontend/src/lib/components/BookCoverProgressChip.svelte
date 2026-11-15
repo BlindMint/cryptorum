@@ -18,7 +18,7 @@
 
 {#if disabled}
 	<span
-		class="cover-progress-chip cover-progress-chip--disabled"
+		class="cover-progress-chip cover-progress-chip--disabled cover-badge-outline"
 		aria-hidden="true"
 	>
 		{rounded}%
@@ -26,7 +26,7 @@
 {:else}
 	<a
 		{href}
-		class="cover-progress-chip"
+		class="cover-progress-chip cover-badge-outline"
 		aria-label={ariaLabel}
 		onclick={(event) => event.stopPropagation()}
 	>
@@ -47,22 +47,19 @@
 		min-height: 1.35rem;
 		padding: 0.15rem 0.45rem;
 		border-radius: 9999px;
-		border: 1px solid rgba(255, 255, 255, 0.18);
-		background: color-mix(in srgb, #0f172a 62%, transparent);
+		background: color-mix(in srgb, #0f172a 88%, transparent);
 		color: #f8fafc;
 		font-size: 10px;
 		font-weight: 650;
 		line-height: 1;
 		letter-spacing: 0.01em;
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 		backdrop-filter: blur(6px);
 		text-decoration: none;
 		transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
 	}
 
 	a.cover-progress-chip:hover {
-		background: color-mix(in srgb, #0f172a 78%, transparent);
-		border-color: rgba(255, 255, 255, 0.28);
+		background: color-mix(in srgb, #0f172a 94%, transparent);
 		transform: scale(1.04);
 	}
 
@@ -72,7 +69,6 @@
 	}
 
 	.cover-progress-chip--disabled {
-		opacity: 0.72;
 		pointer-events: none;
 	}
 </style>

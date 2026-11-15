@@ -1,83 +1,121 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { resolveComicSettings } from '$lib/utils/comic-settings';
-
 vi.mock('$app/environment', () => ({ browser: true }));
-
 beforeEach(() => {
-	vi.resetModules();
-	vi.useFakeTimers();
+	vi.resetModules(); vi.useFakeTimers();
 	const data = new Map<string, string>();
-	vi.stubGlobal('localStorage', {
-		getItem: (key: string) => data.get(key) ?? null,
-		setItem: (key: string, value: string) => data.set(key, value)
-	});
+	vi.stubGlobal('localStorage', { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value) });
 	vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
-
-describe('comic reading preferences', () => {
-	it('updates global defaults until an override is enabled, then isolates reading choices', async () => {
-		const { readerSettings } = await import('./readerSettings');
-		readerSettings.updateComic('12', { fitMode: 'fit-width', scrollMode: 'infinite' });
-		expect(get(readerSettings).cbx.fitMode).toBe('fit-width');
-		readerSettings.setComicOverride('12', true);
-		readerSettings.updateComic('12', { fitMode: 'actual-size', readingDirection: 'rtl', backgroundColor: '#ffffff', autoHideControls: false });
-		let value = get(readerSettings);
-		expect(value.cbx.fitMode).toBe('fit-width');
+describe('comic series preferences', () => {
+	it('saves only changed values and inherits future global changes', async () => {
+		const { readerSettings: store } = await import('./readerSettings');
+		store.updateComic({ readingDirection: 'rtl', grayscale: true }, 'A');
+		store.updateCbx({ fitMode: 'fit-height' });
+		const value = get(store);
 		expect(value.cbx.readingDirection).toBe('ltr');
-		expect(value.cbx.backgroundColor).toBe('#ffffff');
-		expect(value.cbx.autoHideControls).toBe(false);
-		expect(resolveComicSettings(value.cbx, value.comicOverrides?.['12']).fitMode).toBe('actual-size');
-		expect(resolveComicSettings(value.cbx, value.comicOverrides?.['13']).fitMode).toBe('fit-width');
-		// Global changes leave the saved reading choices intact.
-		readerSettings.updateCbx({ scrollMode: 'paginated' });
-		value = get(readerSettings);
-		expect(resolveComicSettings(value.cbx, value.comicOverrides?.['12']).scrollMode).toBe('infinite');
-		readerSettings.setComicOverride('12', false);
-		value = get(readerSettings);
-		expect(value.comicOverrides?.['12']).toBeUndefined();
-		expect(resolveComicSettings(value.cbx).scrollMode).toBe('paginated');
+		expect(value.cbx.grayscale).toBe(false);
+		expect(value.comicSeriesOverrides?.A).toEqual({ readingDirection: 'rtl', grayscale: true });
+		expect(resolveComicSettings(value.cbx, value.comicSeriesOverrides?.A).fitMode).toBe('fit-height');
+		expect(resolveComicSettings(value.cbx, value.comicSeriesOverrides?.B).readingDirection).toBe('ltr');
 	});
-
-	it('persists overrides locally and through the existing backend settings endpoint', async () => {
-		const { readerSettings } = await import('./readerSettings');
-		readerSettings.setComicOverride('12', true);
-		readerSettings.updateComic('12', { fitMode: 'fit-height', pageSpread: 'odd' });
-		await readerSettings.flushPendingSave();
-		expect(JSON.parse(localStorage.getItem('readerSettings')!).comicOverrides['12'].fitMode).toBe('fit-height');
-		expect(JSON.parse(vi.mocked(fetch).mock.calls.at(-1)![1]!.body as string).reader.comicOverrides['12'].pageSpread).toBe('odd');
+	it('persists locally and to the backend across reloads', async () => {
+		const { readerSettings: store } = await import('./readerSettings');
+		store.updateComic({ fitMode: 'fit-height', pageSpread: 'odd' }, 'A');
+		await store.flushPendingSave();
+		expect(JSON.parse(localStorage.getItem('readerSettings')!).comicSeriesOverrides.A.fitMode).toBe('fit-height');
+		expect(JSON.parse(vi.mocked(fetch).mock.calls.at(-1)![1]!.body as string).reader.comicSeriesOverrides.A.pageSpread).toBe('odd');
 		vi.resetModules();
 		const reloaded = await import('./readerSettings');
-		expect(get(reloaded.readerSettings).comicOverrides?.['12'].fitMode).toBe('fit-height');
+		expect(get(reloaded.readerSettings).comicSeriesOverrides?.A.fitMode).toBe('fit-height');
 	});
-
-	it('defaults arrows by screen size and keeps visibility global across comic overrides', async () => {
-		localStorage.setItem('readerSettings', JSON.stringify({ cbx: { fitMode: 'fit-width' } }));
-		const { readerSettings } = await import('./readerSettings');
-		expect(get(readerSettings).cbx.showNavigationArrowsDesktop).toBe(true);
-		expect(get(readerSettings).cbx.showNavigationArrowsMobile).toBe(false);
-		readerSettings.setComicOverride('12', true);
-		readerSettings.updateComic('12', { showNavigationArrowsDesktop: false, showNavigationArrowsMobile: true });
-		const value = get(readerSettings);
-		for (const bookId of ['12', '13']) {
-			const settings = resolveComicSettings(value.cbx, value.comicOverrides?.[bookId]);
-			expect(settings.showNavigationArrowsDesktop).toBe(false);
-			expect(settings.showNavigationArrowsMobile).toBe(true);
-		}
-		await readerSettings.flushPendingSave();
+	it('saves globals explicitly and clears current conflicts without changing other series', async () => {
+		const { readerSettings: store } = await import('./readerSettings');
+		store.updateComic({ fitMode: 'actual-size', readingDirection: 'rtl' }, 'A');
+		store.updateComic({ fitMode: 'fit-height' }, 'B');
+		store.updateComic({ fitMode: 'fit-width' }, 'A', true);
+		expect(get(store).cbx.fitMode).toBe('fit-width');
+		expect(get(store).comicSeriesOverrides?.A).toEqual({ readingDirection: 'rtl' });
+		expect(get(store).comicSeriesOverrides?.B).toEqual({ fitMode: 'fit-height' });
+	});
+	it('does not save unassigned comics implicitly', async () => {
+		const { readerSettings: store } = await import('./readerSettings');
+		store.updateComic({ fitMode: 'actual-size' }, '');
+		expect(get(store).cbx.fitMode).toBe('fit-page');
+		store.updateComic({ fitMode: 'fit-width' }, '', true);
+		expect(get(store).cbx.fitMode).toBe('fit-width');
+	});
+	it('resets a series independently and removes values changed back to defaults', async () => {
+		const { readerSettings: store } = await import('./readerSettings');
+		store.update(value => ({ ...value, showReaderClock: true }));
+		store.updateComic({ readingDirection: 'rtl', fitMode: 'fit-width' }, 'A');
+		store.updateComic({ fitMode: 'fit-height' }, 'B');
+		store.updateComic({ fitMode: 'fit-page' }, 'A');
+		expect(get(store).comicSeriesOverrides?.A).toEqual({ readingDirection: 'rtl' });
+		store.resetComicSeries('A');
+		expect(get(store).comicSeriesOverrides?.A).toBeUndefined();
+		expect(get(store).comicSeriesOverrides?.B.fitMode).toBe('fit-height');
+		expect(get(store).showReaderClock).toBe(true);
+		store.resetToDefaults();
+		expect(get(store).showReaderClock).toBe(false);
+	});
+	it('migrates agreeing legacy comics, discards conflicts, and preserves series preferences', async () => {
+		localStorage.setItem('readerSettings', JSON.stringify({ comicPreferencesVersion: 1,
+			comicOverrides: { '1': { readingDirection: 'rtl' }, '2': { readingDirection: 'rtl' }, '3': { fitMode: 'fit-width' }, '4': { fitMode: 'actual-size' }, '5': { readingDirection: 'ltr' }, '6': { readingDirection: 'rtl' } },
+			comicSeriesOverrides: { Existing: { readingDirection: 'rtl' } }
+		}));
+		vi.mocked(fetch).mockImplementation(async input => ({ ok: true, json: async () => ({ series: ({ '1': 'Agree', '2': 'Agree', '3': 'Conflict', '4': 'Conflict', '5': 'Existing', '6': '' } as Record<string, string>)[String(input).split('/').at(-1)!] }) }) as Response);
+		const { readerSettings: store } = await import('./readerSettings');
+		expect(resolveComicSettings(get(store).cbx).readingDirection).toBe('ltr');
+		await store.migrateComicOverrides();
+		expect(get(store).comicOverrides).toBeUndefined();
+		expect(get(store).comicSeriesOverrides?.Agree).toEqual({ readingDirection: 'rtl' });
+		expect(get(store).comicSeriesOverrides?.Conflict).toBeUndefined();
+		expect(get(store).comicSeriesOverrides?.Existing).toEqual({ readingDirection: 'rtl' });
+	});
+	it('retains legacy preferences for retry when metadata cannot be fetched', async () => {
+		localStorage.setItem('readerSettings', JSON.stringify({ comicPreferencesVersion: 1, comicOverrides: { '1': { readingDirection: 'rtl' } } }));
+		vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503 } as Response);
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { readerSettings: store } = await import('./readerSettings');
+		await store.migrateComicOverrides();
+		expect(get(store).comicOverrides?.['1']).toEqual({ readingDirection: 'rtl' });
+		vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => ({ series: 'Recovered' }) } as Response);
+		await store.migrateComicOverrides();
+		expect(get(store).comicSeriesOverrides?.Recovered).toEqual({ readingDirection: 'rtl' });
+		error.mockRestore();
+	});
+	it('does not resurrect a series reset while legacy metadata is loading', async () => {
+		localStorage.setItem('readerSettings', JSON.stringify({ comicPreferencesVersion: 1, comicOverrides: { '1': { readingDirection: 'rtl' } } }));
+		let finish!: (value: Response) => void;
+		vi.mocked(fetch).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+		const { readerSettings: store } = await import('./readerSettings');
+		const migration = store.migrateComicOverrides();
+		store.resetComicSeries('A');
+		finish({ ok: true, json: async () => ({ series: 'A' }) } as Response);
+		await migration;
+		expect(get(store).comicSeriesOverrides?.A).toBeUndefined();
+		expect(get(store).comicOverrides).toBeUndefined();
+	});
+	it('converts legacy series snapshots to sparse preferences without freezing untouched defaults', async () => {
+		localStorage.setItem('readerSettings', JSON.stringify({ comicPreferencesVersion: 1, comicSeriesOverrides: { A: { fitMode: 'fit-page', scrollMode: 'paginated', readingDirection: 'rtl' } } }));
+		const { readerSettings: store } = await import('./readerSettings');
+		expect(get(store).comicSeriesOverrides?.A).toEqual({ readingDirection: 'rtl' });
+		store.updateCbx({ fitMode: 'fit-width' });
 		vi.resetModules();
 		const reloaded = await import('./readerSettings');
-		expect(get(reloaded.readerSettings).cbx.showNavigationArrowsDesktop).toBe(false);
-		expect(get(reloaded.readerSettings).cbx.showNavigationArrowsMobile).toBe(true);
+		const value = get(reloaded.readerSettings);
+		expect(resolveComicSettings(value.cbx, value.comicSeriesOverrides?.A).fitMode).toBe('fit-width');
+		expect(resolveComicSettings(value.cbx, value.comicSeriesOverrides?.A).readingDirection).toBe('rtl');
 	});
-
 	it('migrates manga mode and opening size once without undoing later selections', async () => {
 		localStorage.setItem('readerSettings', JSON.stringify({ cbx: { mangaMode: true, openingFitMode: 'fit-width', fitMode: 'fit-page' } }));
-		const { readerSettings } = await import('./readerSettings');
-		expect(get(readerSettings).cbx.readingDirection).toBe('rtl');
-		expect(get(readerSettings).cbx.fitMode).toBe('fit-width');
-		readerSettings.updateCbx({ readingDirection: 'ltr', fitMode: 'fit-height' });
+		const { readerSettings: store } = await import('./readerSettings');
+		expect(get(store).cbx.readingDirection).toBe('rtl');
+		expect(get(store).cbx.fitMode).toBe('fit-width');
+		store.updateCbx({ readingDirection: 'ltr', fitMode: 'fit-height' });
 		vi.resetModules();
 		const reloaded = await import('./readerSettings');
 		expect(get(reloaded.readerSettings).cbx.readingDirection).toBe('ltr');

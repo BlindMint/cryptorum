@@ -1,12 +1,24 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import ReadNextSection from '$lib/components/ReadNextSection.svelte';
 	import { flip } from 'svelte/animate';
 	import { cubicOut } from 'svelte/easing';
 	import BookCoverFrame from '$lib/components/BookCoverFrame.svelte';
 	import BookCoverProgressChip from '$lib/components/BookCoverProgressChip.svelte';
 	import { showFormatOnCover, showProgressChipOnCover, getFormatColor } from '$lib/stores';
-	import { bookHasCoverProgress } from '$lib/utils/cover-progress';
+	import { bookHasCoverProgress, bookHasCoverProgressChip } from '$lib/utils/cover-progress';
 	import { getBookReaderHref } from '$lib/utils/book-formats';
+
+	let readNextSection = $state<ReadNextSection>();
+	let dismissedReadNextCount = $state(0);
+	let restoringReadNext = $state(false);
+	let readNextMessage = $state('');
+	async function restoreReadNext() {
+		restoringReadNext = true; readNextMessage = '';
+		try { await readNextSection?.restore(); }
+		catch { readNextMessage = 'Could not restore suggestions. Try again.'; }
+		finally { restoringReadNext = false; }
+	}
 
  	let stats = $state({
  		books: 0,
@@ -39,6 +51,7 @@
  	// Dashboard configuration
  	let dashboardConfig = $state({
  		showContinueReading: true,
+		showReadNext: true,
  		showRecentlyAdded: true,
  		showDiscover: true,
  		continueReadingLimit: 12,
@@ -348,7 +361,7 @@
 											retryCount={2}
 										/>
 										{#if book.status === 'reading'}
-											<div class="absolute bottom-2 right-2 z-10 h-3 w-3 rounded-full border border-black/30 bg-blue-500 shadow-[0_1px_2px_rgba(0,0,0,0.35)]"></div>
+											<div class="cover-badge-outline cover-status-indicator absolute bottom-2 right-2 z-10 h-3 w-3 rounded-full bg-blue-500"></div>
 										{/if}
 										{#if bookHasCoverProgress(book)}
 											<div class="absolute bottom-0 left-0 right-0 z-10 h-1 bg-slate-700">
@@ -358,14 +371,14 @@
 										{#if formatOnCover && book.format}
 											{@const formatColor = getFormatColor(book.format)}
 											<div
-												class="absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase border border-black/20 shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
+												class="cover-format-badge cover-badge-outline absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase"
 												style="background-color: {formatColor.bg}; color: {formatColor.text};"
 											>
 												{book.format}
 											</div>
 										{/if}
 									</a>
-									{#if progressChipOnCover && bookHasCoverProgress(book)}
+									{#if progressChipOnCover && bookHasCoverProgressChip(book)}
 										<BookCoverProgressChip
 											href={readerUrl}
 											percent={book.percent}
@@ -398,6 +411,8 @@
 			{/if}
 		</div>
 	{/if}
+
+	<ReadNextSection bind:this={readNextSection} bind:dismissedCount={dismissedReadNextCount} enabled={dashboardConfig.showReadNext} cardWidth={dashboardBookCardWidth} gap={dashboardBookRowGap} {formatOnCover} onwheel={handleDashboardRowWheel} />
 
 	<!-- Recently Added Section -->
 	{#if dashboardConfig.showRecentlyAdded}
@@ -436,14 +451,14 @@
 									{#if formatOnCover && book.format}
 										{@const formatColor = getFormatColor(book.format)}
 										<div
-											class="absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase border border-black/20 shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
+											class="cover-format-badge cover-badge-outline absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase"
 											style="background-color: {formatColor.bg}; color: {formatColor.text};"
 										>
 											{book.format}
 										</div>
 									{/if}
 								</a>
-								{#if progressChipOnCover && bookHasCoverProgress(book)}
+								{#if progressChipOnCover && bookHasCoverProgressChip(book)}
 									<BookCoverProgressChip
 										href={readerUrl}
 										percent={book.percent}
@@ -522,14 +537,14 @@
 									{#if formatOnCover && book.format}
 										{@const formatColor = getFormatColor(book.format)}
 										<div
-											class="absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase border border-black/20 shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
+											class="cover-format-badge cover-badge-outline absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase"
 											style="background-color: {formatColor.bg}; color: {formatColor.text};"
 										>
 											{book.format}
 										</div>
 									{/if}
 								</a>
-								{#if progressChipOnCover && bookHasCoverProgress(book)}
+								{#if progressChipOnCover && bookHasCoverProgressChip(book)}
 									<BookCoverProgressChip
 										href={readerUrl}
 										percent={book.percent}
@@ -576,6 +591,14 @@
 							<label class="text-sm font-medium text-[var(--color-surface-text)]" for="dashboard-show-continue">Show Continue Reading</label>
 							<input id="dashboard-show-continue" type="checkbox" bind:checked={dashboardConfig.showContinueReading} class="rounded">
 						</div>
+						<div class="flex items-center justify-between">
+							<label class="text-sm font-medium text-[var(--color-surface-text)]" for="dashboard-show-read-next">Show Read Next</label>
+							<input id="dashboard-show-read-next" type="checkbox" bind:checked={dashboardConfig.showReadNext} class="rounded">
+						</div>
+						{#if dismissedReadNextCount > 0}
+							<button type="button" disabled={restoringReadNext} onclick={restoreReadNext} class="rounded-md border border-[var(--color-surface-border)] px-3 py-2 text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] focus-visible:outline-2 disabled:opacity-50">{restoringReadNext ? 'Restoring…' : 'Restore dismissed Read Next suggestions'}</button>
+						{/if}
+						{#if readNextMessage}<p role="alert" class="text-sm text-[var(--color-surface-text)]">{readNextMessage}</p>{/if}
 						<div class="flex items-center justify-between">
 							<label class="text-sm font-medium text-[var(--color-surface-text)]" for="dashboard-show-recent">Show Recently Added</label>
 							<input id="dashboard-show-recent" type="checkbox" bind:checked={dashboardConfig.showRecentlyAdded} class="rounded">

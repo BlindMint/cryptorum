@@ -1,4 +1,7 @@
 <script lang="ts">
+	import ReaderSwitch from '$lib/components/ReaderSwitch.svelte';
+	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
+	import ReaderClock from '$lib/components/ReaderClock.svelte';
 	import { requireReadableFile, fileResponseError } from '$lib/utils/file-availability';
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { page } from '$app/stores';
@@ -107,6 +110,12 @@
 	let leftSidebarOpen = $state(false);
 	let rightSidebarOpen = $state(false);
 	let activeSidebarTab = $state<SidebarTab>('toc');
+	const readerNavigationTabs = [
+		{ id: 'toc', label: 'Table of Contents', iconOnly: true, iconPath: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01' },
+		{ id: 'bookmarks', label: 'Bookmarks', iconOnly: true, iconPath: 'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z' },
+		{ id: 'search', label: 'Search', iconOnly: true, iconPath: 'M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0M21 21l-4.35-4.35' }
+	] as const;
+	const readerSettingsTabs = [{ id: 'typography', label: 'Typography' }, { id: 'display', label: 'Display' }] as const;
 	let activeSettingsTab = $state<'typography' | 'display'>('typography');
 	let searchQuery = $state('');
 	let searchResults = $state<any[]>([]);
@@ -148,7 +157,6 @@
 	const TOP_BAR_HIDE_DELAY_MS = 2800;
 	const TOP_BAR_SCROLL_DELTA = 12;
 	const SEEK_SCROLL_SUPPRESS_MS = 1400;
-	const TOP_BAR_REVEAL_EDGE_PX = 72;
 	let topBarVisible = $state(true);
 
 	const unsubTheme = currentTheme.subscribe(theme => {
@@ -445,10 +453,6 @@
 		return xRatio > 0.28 && xRatio < 0.72 && yRatio > 0.12 && yRatio < 0.88;
 	}
 
-	function isTouchLikePointer(e?: PointerEvent) {
-		return e?.pointerType === 'touch' || (typeof window !== 'undefined' && window.matchMedia('(hover: none), (pointer: coarse)').matches);
-	}
-
 	function handleReaderPointerDown(e: PointerEvent) {
 		if (!e.isPrimary) return;
 		readerPointerStart = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -469,10 +473,6 @@
 			}
 		}
 
-		if (!settings.autoHideControls || controlsNeedToStayVisible() || isTouchLikePointer(e)) return;
-		if (e.clientY <= TOP_BAR_REVEAL_EDGE_PX) {
-			showTopBar(!settings.continuousMode);
-		}
 	}
 
 	function handleReaderPointerUp(e: PointerEvent) {
@@ -533,6 +533,15 @@
 		const theme = getReaderTheme(settings.theme);
 		rendition.themes.override("background-color", theme.background);
 		rendition.themes.override("color", theme.foreground);
+	}
+
+	function hideBookScrollbars(contents: { document: Document }) {
+		const doc = contents.document;
+		if (doc.getElementById('reader-scrollbars')) return;
+		const style = doc.createElement('style');
+		style.id = 'reader-scrollbars';
+		style.textContent = 'html,body { scrollbar-width:none !important; } html::-webkit-scrollbar,body::-webkit-scrollbar { display:none !important; }';
+		doc.head.appendChild(style);
 	}
 
 	function injectCssOverride() {
@@ -929,7 +938,6 @@
 
 	async function goNext() {
 		if (rendition) {
-			resetTopBarBehavior();
 			await rendition.next();
 			updateNavState();
 		}
@@ -937,7 +945,6 @@
 
 	async function goPrev() {
 		if (rendition) {
-			resetTopBarBehavior();
 			await rendition.prev();
 			updateNavState();
 		}
@@ -1156,11 +1163,9 @@
 			}
 		} else if (e.key === 'ArrowRight' || e.key === ' ') {
 			e.preventDefault();
-			resetTopBarBehavior();
 			goNext();
 		} else if (e.key === 'ArrowLeft') {
 			e.preventDefault();
-			resetTopBarBehavior();
 			goPrev();
 		} else if (e.key === 'b' || e.key === 'B') {
 			toggleBookmark();
@@ -1300,6 +1305,7 @@
 			minSpreadWidth: isScrolled ? 0 : 800,
 			gap: isScrolled ? '20px' : '0'
 		});
+		rendition.hooks.content.register(hideBookScrollbars);
 		rendition.on('relocated', (location: any) => {
 			currentLocation = location.start.href;
 			const cfi = location.start.cfi;
@@ -1399,6 +1405,7 @@
 				minSpreadWidth: isScrolled ? 0 : 800,
 				gap: isScrolled ? '20px' : '0'
 			});
+			rendition.hooks.content.register(hideBookScrollbars);
 
 			updateTypographyOverrides();
 			updateThemeOverrides();
@@ -1923,6 +1930,7 @@
 				</div>
 
 		<div class="nav-right">
+			<ReaderClock />
 			<button
 				onclick={toggleSearchSidebar}
 				class="nav-btn mobile-secondary"
@@ -1988,46 +1996,9 @@
 	<div class="main-content">
 		<!-- Left Sidebar -->
 		<aside class="left-sidebar" class:open={leftSidebarOpen}>
-			<div class="sidebar-tabs">
-				<button
-					class="sidebar-tab"
-					class:active={activeSidebarTab === 'toc'}
-					onclick={() => activeSidebarTab = 'toc'}
-					title="Table of Contents"
-				>
-					<svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-						<line x1="8" y1="6" x2="21" y2="6"></line>
-						<line x1="8" y1="12" x2="21" y2="12"></line>
-						<line x1="8" y1="18" x2="21" y2="18"></line>
-						<line x1="3" y1="6" x2="3.01" y2="6"></line>
-						<line x1="3" y1="12" x2="3.01" y2="12"></line>
-						<line x1="3" y1="18" x2="3.01" y2="18"></line>
-					</svg>
-				</button>
-				<button
-					class="sidebar-tab"
-					class:active={activeSidebarTab === 'bookmarks'}
-					onclick={() => activeSidebarTab = 'bookmarks'}
-					title="Bookmarks"
-				>
-					<svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-						<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
-					</svg>
-				</button>
-				<button
-					class="sidebar-tab"
-					class:active={activeSidebarTab === 'search'}
-					onclick={() => activeSidebarTab = 'search'}
-					title="Search"
-				>
-					<svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-						<circle cx="11" cy="11" r="8"></circle>
-						<line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-					</svg>
-				</button>
-			</div>
+			<ReaderTabs tabs={readerNavigationTabs} value={activeSidebarTab} idPrefix="epub-navigation" label="EPUB navigation tabs" onchange={(value) => activeSidebarTab = value} />
 
-			<div class="sidebar-content">
+			<div class="sidebar-content" id={`epub-navigation-panel-${activeSidebarTab}`} role="tabpanel" aria-labelledby={`epub-navigation-tab-${activeSidebarTab}`} tabindex="0">
 				{#if activeSidebarTab === 'toc'}
 					<div class="toc-panel">
 						{#snippet tocItems(items: any[], depth: number)}
@@ -2216,24 +2187,9 @@
 
 		<!-- Right Sidebar - Settings -->
 		<aside class="right-sidebar" class:open={rightSidebarOpen}>
-			<div class="settings-tabs">
-				<button
-					class="settings-tab"
-					class:active={activeSettingsTab === 'typography'}
-					onclick={() => activeSettingsTab = 'typography'}
-				>
-					Typography
-				</button>
-				<button
-					class="settings-tab"
-					class:active={activeSettingsTab === 'display'}
-					onclick={() => activeSettingsTab = 'display'}
-				>
-					Display
-				</button>
-			</div>
+			<ReaderTabs tabs={readerSettingsTabs} value={activeSettingsTab} idPrefix="epub" label="EPUB settings tabs" onchange={(value) => activeSettingsTab = value} />
 
-			<div class="settings-content">
+			<div class="settings-content" id={`epub-panel-${activeSettingsTab}`} role="tabpanel" aria-labelledby={`epub-tab-${activeSettingsTab}`} tabindex="0">
 				{#if activeSettingsTab === 'typography'}
 					<div class="settings-section">
 						<div class="settings-label">Font Family</div>
@@ -2492,25 +2448,11 @@
 					{/if}
 
 					<div class="settings-section">
-						<label class="toggle-option">
-							<span class="settings-label-text">Use Standard Fullscreen</span>
-							<input
-								type="checkbox"
-								checked={settings.useStandardFullscreen}
-								onchange={(e) => updateSetting('useStandardFullscreen', e.currentTarget.checked)}
-							/>
-						</label>
+						<ReaderSwitch label="Use Standard Fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updateSetting('useStandardFullscreen', value)} />
 					</div>
 
 					<div class="settings-section">
-						<label class="toggle-option">
-							<span class="settings-label-text">Show Current Section</span>
-							<input
-								type="checkbox"
-								checked={showCurrentSection}
-								onchange={(e) => readerSettings.update((s) => ({ ...s, showCurrentSection: e.currentTarget.checked }))}
-							/>
-						</label>
+						<ReaderSwitch label="Show Current Section" checked={showCurrentSection} onchange={(value) => readerSettings.update((s) => ({ ...s, showCurrentSection: value }))} />
 					</div>
 
 					<div class="settings-section">
@@ -2539,6 +2481,8 @@
 	</div>
 
 <style>
+	:global(#epub-container .epub-container) { scrollbar-width: none; }
+	:global(#epub-container .epub-container::-webkit-scrollbar) { display: none; }
 	.epub-reader {
 		--reader-top-bar-height: 64px;
 		position: fixed;
@@ -2680,29 +2624,7 @@
 
 	.left-sidebar.open { transform: translateX(0); }
 
-	.sidebar-tabs {
-		display: flex;
-		border-bottom: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-	}
-
-	.sidebar-tab {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		padding: 12px;
-		border: none;
-		background: transparent;
-		color: var(--color-surface-text-muted, #94a3b8);
-		cursor: pointer;
-		transition: all 0.15s;
-	}
-
-	.sidebar-tab:hover { color: var(--color-surface-text, #e2e8f0); }
-	.sidebar-tab.active {
-		color: var(--color-primary-500, #22c55e);
-		box-shadow: inset 0 -2px 0 var(--color-primary-500, #22c55e);
-	}
+	.sidebar-content:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -3px; }
 
 	.sidebar-content { flex: 1; overflow-y: auto; }
 
@@ -3008,47 +2930,7 @@
 
 	.right-sidebar.open { transform: translateX(0); }
 
-	.settings-tabs {
-		display: flex;
-		border-bottom: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-	}
-
-	.settings-tab {
-		position: relative;
-		flex: 1;
-		padding: 12px 8px;
-		border: none;
-		background: transparent;
-		color: var(--color-surface-text-muted, #94a3b8);
-		font-size: 12px;
-		font-weight: 500;
-		cursor: pointer;
-		transition: color 0.15s ease-out;
-	}
-
-	.settings-tab::after {
-		content: '';
-		position: absolute;
-		left: 12px;
-		right: 12px;
-		bottom: 0;
-		height: 2px;
-		border-radius: 999px;
-		background: var(--color-primary-500, #22c55e);
-		opacity: 0;
-		transform: scaleX(0.35);
-		transition: opacity 140ms ease-out, transform 160ms ease-out;
-	}
-
-	.settings-tab:hover { color: var(--color-surface-text, #e2e8f0); }
-	.settings-tab.active {
-		color: var(--color-primary-500, #22c55e);
-	}
-
-	.settings-tab.active::after {
-		opacity: 1;
-		transform: scaleX(1);
-	}
+	.settings-content:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -3px; }
 
 	.settings-content {
 		flex: 1;
@@ -3228,19 +3110,7 @@
 		font-size: 18px;
 	}
 
-	.toggle-option {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		color: var(--color-surface-text, #e2e8f0);
-	}
 
-	.settings-label-text {
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 12px;
-		font-weight: 500;
-	}
 
 	.max-width-control {
 		display: flex;

@@ -640,6 +640,12 @@
 			<span>All Books</span>
 		</a>
 
+		<a draggable="false" href="/folders" onclick={closeMobileNavigation}
+			class="order-2 flex items-center gap-2 rounded-md px-2.5 py-1.5 transition-all duration-200 {isActive('/folders') ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}" aria-current={isActive('/folders') ? 'page' : undefined}>
+			<svg class="h-[1.125rem] w-[1.125rem] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>
+			<span>Folders</span>
+		</a>
+
 		<a draggable="false"
 			href="/authors"
 			onclick={closeMobileNavigation}

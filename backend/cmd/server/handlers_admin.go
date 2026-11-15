@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"cryptorum/internal/db"
 	"cryptorum/internal/metaprotection"
 )
 
@@ -164,16 +165,14 @@ func scanOptionalInt(value sql.NullInt64) *int64 {
 }
 
 func loadAdminJob(jobID int64) (AdminJob, error) {
+	return loadAdminJobQuery(jobID, db.JobDetailsListSQL)
+}
+
+func loadAdminJobQuery(jobID int64, query string) (AdminJob, error) {
 	var job AdminJob
 	var payload, result sql.NullString
 	var startedAt, completedAt, cancelRequestedAt sql.NullInt64
-	err := appDB.QueryRow(`
-		SELECT id, job_type, title, status, payload_json, result_json,
-		       total_items, completed_items, failed_items, COALESCE(error, ''),
-		       created_at, started_at, completed_at, cancel_requested_at
-		FROM metadata_job
-		WHERE id = ?
-	`, jobID).Scan(
+	err := appDB.QueryRow(query+" WHERE id = ?", jobID).Scan(
 		&job.ID, &job.JobType, &job.Title, &job.Status, &payload, &result,
 		&job.TotalItems, &job.CompletedItems, &job.FailedItems, &job.Error,
 		&job.CreatedAt, &startedAt, &completedAt, &cancelRequestedAt,
@@ -728,7 +727,7 @@ func GetJobHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job, err := loadAdminJob(jobID)
+	job, err := loadAdminJobQuery(jobID, jobListQuery(r))
 	if err != nil {
 		errorResponse(w, http.StatusNotFound, "Job not found")
 		return
@@ -1030,6 +1029,15 @@ func processMetadataApplyJob(jobID int64, req MetadataApplyJobRequest, title str
 	})
 }
 
+// Summary polling omits potentially multi-megabyte per-file reports. Details
+// and exports retain the complete payload through the existing endpoints.
+func jobListQuery(r *http.Request) string {
+	if r.URL.Query().Get("summary") == "1" {
+		return db.JobSummarySQL
+	}
+	return db.JobDetailsListSQL
+}
+
 func ListJobsHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
 	if !requirePermission(current, PermissionViewAdmin) && !requirePermission(current, PermissionManageJobs) {
@@ -1046,12 +1054,7 @@ func ListJobsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	query := `
-		SELECT id, job_type, title, status, payload_json, result_json,
-		       total_items, completed_items, failed_items, COALESCE(error, ''),
-		       created_at, started_at, completed_at, cancel_requested_at
-		FROM metadata_job
-	`
+	query := jobListQuery(r)
 	args := []any{}
 	conditions := []string{}
 	if len(statusFilters) > 0 {
@@ -1365,12 +1368,7 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	jobQuery := `
-		SELECT id, job_type, title, status, payload_json, result_json,
-		       total_items, completed_items, failed_items, COALESCE(error, ''),
-		       created_at, started_at, completed_at, cancel_requested_at
-		FROM metadata_job
-	`
+	jobQuery := jobListQuery(r)
 	jobArgs := []any{}
 	jobConditions := []string{}
 	if statusFilter != "" {

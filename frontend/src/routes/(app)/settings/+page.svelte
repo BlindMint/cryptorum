@@ -1,7 +1,8 @@
 <script lang="ts">
+	import ComicReadingOptions from '$lib/components/ComicReadingOptions.svelte';
 	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { readerSettings, epubThemes, fontFamilies, fontWeightOptions, cbxFitModes, cbxScrollModes, skipIntervalOptions, type ReaderSettings } from '$lib/stores/readerSettings';
+	import { readerSettings, defaultComicInteraction, epubThemes, fontFamilies, fontWeightOptions, cbxFitModes, cbxScrollModes, skipIntervalOptions, type ReaderSettings } from '$lib/stores/readerSettings';
 	import { currentTheme, primaryColors, surfaceColors, addCustomTheme, updateCustomTheme, removeCustomTheme, resetPrimaryToDefault, resetSurfaceToDefault, generateId, updateGlowEnabled, updateGlowAutoMode, updateGlowColor, updateGlowIntensity, updateBgImageEnabled, updateBgImageTransparency, updateBgImageDisplay, updateSelectedBgImage, addBackgroundImage, removeBackgroundImage, DEFAULT_THEME_PRIMARY, DEFAULT_THEME_SURFACE } from '$lib/stores/theme';
 	import { appActivity } from '$lib/stores';
 	import type { BackgroundImageDisplay } from '$lib/stores/theme';
@@ -25,10 +26,11 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 		keepScreenOnWhileAppOpen: false,
 		readerTheme: 'catppuccin',
 		showCurrentSection: true,
+		showReaderClock: false,
 		settingsUpdatedAt: 0,
 		epub: { fontFamily: 'serif', fontSize: 18, fontWeight: 400, fontStyle: 'normal' as const, lineHeight: 1.6, letterSpacing: 0, paragraphSpacing: 0, paragraphIndent: 0, justify: true, hyphenate: false, hyphenationLanguage: 'en', maxColumnCount: 1, gap: 5, theme: 'catppuccin', isDark: true, flow: 'paginated' as const, maxInlineSize: 680, maxBlockSize: 1440, margin: 5, continuousMaxWidth: 720, brightness: 100, contrast: 100, pageAnimation: 'slide' as const, autoAdvance: false, autoAdvanceTimer: 0, fullscreenLock: false, useStandardFullscreen: false, autoHideControls: true, customCss: '', showTextLayer: true, originalLayout: false, continuousMode: true, showImages: true, imageSize: 'fit-width' as const, imageGrayscale: false },
 		pdf: { openingFitMode: 'fit-page', autoHideControls: true, viewMode: 'dark' as const, useStandardFullscreen: false },
-		cbx: { openingFitMode: 'fit-page', pageSpread: 'off' as const, pageLayout: 'single' as const, fitMode: 'fit-page' as const, scrollMode: 'paginated' as const, backgroundColor: '#111111', readingDirection: 'ltr' as const, stripMaxWidthPercent: 100, mangaMode: false, panelViewEnabled: false, spreadHandling: 'auto' as const, pageTransitionSound: false, showNavigationArrowsDesktop: true, showNavigationArrowsMobile: false, autoHideControls: true, useStandardFullscreen: false, vibrance: 100, saturation: 100 },
+		cbx: { ...defaultComicInteraction, openingFitMode: 'fit-page', pageSpread: 'off' as const, pageLayout: 'single' as const, fitMode: 'fit-page' as const, scrollMode: 'paginated' as const, backgroundColor: '#111111', readingDirection: 'ltr' as const, stripMaxWidthPercent: 100, mangaMode: false, panelViewEnabled: false, spreadHandling: 'auto' as const, pageTransitionSound: false, showNavigationArrowsDesktop: true, showNavigationArrowsMobile: false, autoHideControls: true, useStandardFullscreen: false, vibrance: 100, saturation: 100 },
 		audio: { playbackSpeed: 1.0, musicPlaybackSpeed: 1.0, volume: 1, muted: false, skipForward: 15, skipBackward: 15, autoAdvance: true, confirmQueueDuplicates: true, autoHideControls: true, gaplessPlayback: true, sleepTimer: 'off' as const, sleepTimerCustom: 30, theme: 'cover-focused' as const, waveformStyle: 'line' as const, backgroundStyle: 'cover-blur' as const, voiceBoost: false, equalizerLow: 50, equalizerMid: 50, equalizerHigh: 50 },
 		speedReader: { wpm: 300, wordSize: 48, fontFamily: 'serif', fontWeight: 400, focalPoint: 0.38, centerWord: false, accentEnabled: true, accentColor: '#ef4444', accentOpacity: 1.0, focusIndicator: 'lines' as const, focusIndicatorDistance: 20, horizontalBars: true, horizontalBarsColor: '#666666', horizontalBarsOpacity: 1.0, verticalIndicator: 'off' as const, sentencePause: 350, autoSentencePause: true, keepScreenOn: true, theme: 'catppuccin', letterSpacing: 0, focusIndicatorLength: 20, showWordCount: false }
 	});
@@ -210,13 +212,13 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	let bookdropPath = $state('');
 
 	$effect(() => {
-		readerSettings.subscribe(s => {
+		return readerSettings.subscribe(s => {
 			localReaderSettings = JSON.parse(JSON.stringify(s));
 		});
 	});
 
 	$effect(() => {
-		currentTheme.subscribe(t => {
+		return currentTheme.subscribe(t => {
 			themeState = { ...t };
 		});
 	});
@@ -412,6 +414,13 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 		} finally {
 			globalMetadataProtectionSaving = false;
 		}
+	}
+
+	function updateReaderClock(enabled: boolean) {
+		const draft = { ...localReaderSettings, showReaderClock: enabled };
+		readerSettings.update(current => ({ ...current, showReaderClock: enabled }));
+		// Updating the shared clock must not discard other unsaved form fields.
+		localReaderSettings = draft;
 	}
 
 	async function saveReaderSettings() {
@@ -697,7 +706,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 
 	async function loadActiveLibraryScanJobs() {
 		try {
-			const res = await fetch('/api/jobs?status=queued,running,cancelling,pausing,paused&type=library_scan&limit=100', { cache: 'no-store' });
+			const res = await fetch('/api/jobs?status=queued,running,cancelling,pausing,paused&type=library_scan&limit=100&summary=1', { cache: 'no-store' });
 			if (!res.ok) {
 				activeLibraryScanJobs = [];
 				return [];
@@ -1277,6 +1286,13 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 				</div>
 			</div>
 
+			<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<label for="show-reader-clock" class="settings-toggle-row">
+					<span><span class="text-sm font-medium text-[var(--color-surface-text)]">Show Clock in Readers</span><span class="mt-1 block text-xs text-[var(--color-surface-text-muted)]">Saved automatically for all readers.</span></span>
+					<input type="checkbox" id="show-reader-clock" checked={localReaderSettings.showReaderClock ?? false} onchange={(e) => updateReaderClock(e.currentTarget.checked)} class="settings-switch">
+				</label>
+			</div>
+
 			<!-- EPUB Reader Settings -->
 			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
 				<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)] flex items-center space-x-3">
@@ -1726,6 +1742,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 						</div>
 					{/if}
 
+					<ComicReadingOptions settings={localReaderSettings.cbx} onchange={updateCbxSetting} />
 					<label class="settings-toggle-row">
 						<span class="text-sm font-medium text-[var(--color-surface-text)]">Show page arrows on desktop</span>
 						<input type="checkbox" checked={localReaderSettings.cbx.showNavigationArrowsDesktop} onchange={(e) => updateCbxSetting('showNavigationArrowsDesktop', e.currentTarget.checked)} class="settings-switch">

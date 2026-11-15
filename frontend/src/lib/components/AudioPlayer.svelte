@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ReaderClock from './ReaderClock.svelte';
 	import { onMount, tick } from 'svelte';
 	import BookCoverFrame from '$lib/components/BookCoverFrame.svelte';
 	import { audioPlayer } from '$lib/stores/audioPlayer';
@@ -249,7 +250,8 @@
 							<a href={current.category === 'audiobook' || !current.category ? `/book/${current.book_id}` : `/audio?tab=${current.category}`} class="block truncate text-sm font-semibold text-[var(--color-surface-text)] hover:text-[var(--color-primary-400)] sm:text-base">{current.title}</a>
 							<p class="truncate text-xs text-[var(--color-surface-text-muted)] sm:text-sm">{trackSubtitle(current)}</p>
 						</div>
-						<div class="flex flex-none">
+						<div class="flex flex-none items-center text-[var(--color-surface-text)]">
+							<ReaderClock />
 							<button type="button" class="rounded-md p-2 text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-700)] hover:text-[var(--color-surface-text)]" class:panel-active={$audioPlayer.activePanel === 'queue' && $audioPlayer.queueOpen} title="Queue" aria-label="Toggle queue" aria-expanded={$audioPlayer.queueOpen} onclick={() => audioPlayer.toggleQueue()}>
 								<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h12M3 12h9M3 18h6"/><path d="m16 15 5 3-5 3v-6Z"/></svg>
 							</button>

@@ -1,3 +1,4 @@
+import { coverBadgeTextColor } from '$lib/utils/cover-badges';
 import { writable } from 'svelte/store';
 import { browser } from '$app/environment';
 import { clampGridScale, DEFAULT_GRID_SCALE } from '$lib/utils/responsive-grid';
@@ -369,6 +370,7 @@ type PendingActivityJob = {
 	token: string;
 	job: ActivityJob;
 	expectedJobIds: number[];
+	confirmationRevision: number;
 	expiresAt: number;
 };
 
@@ -386,6 +388,8 @@ function createAppActivityStore() {
 	let inFlight: Promise<void> | null = null;
 	let latestState = initialState;
 	let pendingCounter = 0;
+	let confirmationRevision = 0;
+	const terminalJobStatuses = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 	const pendingJobs = new Map<string, PendingActivityJob>();
 
 	subscribe((value) => {
@@ -397,12 +401,23 @@ function createAppActivityStore() {
 		return latestState.activeJobs.length > 0 ? 5000 : 15000;
 	}
 
-	function mergePendingJobs(activeJobs: ActivityJob[]): ActivityJob[] {
+	function mergePendingJobs(
+		activeJobs: ActivityJob[],
+		confirmedSnapshot = new Map<string, number>(),
+		finishedIds = new Set<number>()
+	): ActivityJob[] {
+		activeJobs = activeJobs.filter(job => !finishedIds.has(job.id) && !terminalJobStatuses.has(job.status));
 		const now = Date.now();
 		for (const [token, pending] of pendingJobs) {
 			const matchedExpectedJob = pending.expectedJobIds.length > 0 &&
 				pending.expectedJobIds.some((id) => activeJobs.some((job) => job.id === id));
-			if (matchedExpectedJob || pending.expiresAt <= now) {
+			// A successful poll begun after confirmation is authoritative even if
+			// the job finished too quickly to appear among active jobs.
+			const confirmedBeforePoll = pending.confirmationRevision > 0 &&
+				confirmedSnapshot.get(token) === pending.confirmationRevision;
+			const knownFinished = pending.expectedJobIds.length > 0 &&
+				(pending.expectedJobIds.every(id => finishedIds.has(id)) || terminalJobStatuses.has(pending.job.status));
+			if (matchedExpectedJob || confirmedBeforePoll || knownFinished || pending.expiresAt <= now) {
 				pendingJobs.delete(token);
 			}
 		}
@@ -463,24 +478,31 @@ function createAppActivityStore() {
 		if (!browser) return;
 		if (inFlight) return inFlight;
 
+		const confirmedSnapshot = new Map(Array.from(pendingJobs, ([token, pending]) => [token, pending.confirmationRevision]));
 		inFlight = (async () => {
 			update((state) => ({ ...state, loading: true, error: null }));
 			try {
 				const [notificationsRes, jobsRes] = await Promise.all([
-					fetch('/api/notifications?limit=20', { cache: 'no-store' }),
-					fetch('/api/jobs?status=queued,running,cancelling,pausing,paused&limit=100', { cache: 'no-store' })
+					fetch('/api/notifications?limit=20&summary=1', { cache: 'no-store' }),
+					fetch('/api/jobs?status=queued,running,cancelling,pausing,paused&limit=100&summary=1', { cache: 'no-store' })
 				]);
 
 				let notifications = latestState.notifications;
-				let activeJobs = latestState.activeJobs;
+				let activeJobs = latestState.activeJobs.filter(job => job.id > 0);
+				let items = latestState.notifications;
 				if (notificationsRes.ok) {
 					const data = await notificationsRes.json();
-					const items: ActivityNotification[] = data.items ?? [];
+					items = data.items ?? [];
 					notifications = items.filter(shouldShowNotification);
 				}
 				if (jobsRes.ok) {
-					activeJobs = mergePendingJobs(await jobsRes.json());
+					activeJobs = await jobsRes.json();
 				}
+				// Reconcile against raw job notifications before visibility preferences
+				// hide any of them. Completion must also win over an older jobs response.
+				const finishedIds = new Set(items.flatMap(item =>
+					item.job && terminalJobStatuses.has(item.job.status) ? [item.job.id] : []));
+				activeJobs = mergePendingJobs(activeJobs, jobsRes.ok ? confirmedSnapshot : undefined, finishedIds);
 
 				set({
 					notifications,
@@ -498,7 +520,9 @@ function createAppActivityStore() {
 				}));
 			} finally {
 				inFlight = null;
-				schedule();
+				const confirmedDuringPoll = Array.from(pendingJobs, ([token, pending]) =>
+					pending.expectedJobIds.length > 0 && pending.confirmationRevision !== confirmedSnapshot.get(token)).some(Boolean);
+				schedule(confirmedDuringPoll ? 250 : nextInterval());
 			}
 		})();
 
@@ -525,6 +549,7 @@ function createAppActivityStore() {
 			pendingJobs.set(token, {
 				token,
 				expectedJobIds: [],
+				confirmationRevision: 0,
 				expiresAt: pendingExpiry('starting'),
 				job: {
 					id: -pendingCounter,
@@ -557,6 +582,7 @@ function createAppActivityStore() {
 			} else {
 				pending.job = { ...pending.job, status: 'queued' };
 			}
+			pending.confirmationRevision = ++confirmationRevision;
 			pending.expiresAt = pendingExpiry(pending.job.status);
 			pendingJobs.set(token, pending);
 			refreshActiveJobsFromPending();
@@ -604,5 +630,6 @@ export const formatColors: Record<string, { bg: string; text: string }> = {
 };
 
 export function getFormatColor(format: string): { bg: string; text: string } {
-	return formatColors[format.toLowerCase()] || formatColors.default;
+	const color = formatColors[format.toLowerCase()] || formatColors.default;
+	return { bg: color.bg, text: coverBadgeTextColor(color.bg) };
 }

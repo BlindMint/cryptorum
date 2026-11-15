@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { lenientSearchMatch } from '$lib/utils/search';
 	import {
 		loadMetadataSuggestions,
@@ -127,6 +127,8 @@
 				}
 				break;
 			case 'Escape':
+				e.preventDefault();
+				e.stopPropagation();
 				showDropdown = false;
 				selectedIndex = -1;
 				break;
@@ -155,6 +157,15 @@
 		});
 		void loadMetadataSuggestions();
 		return unsubscribe;
+	});
+
+	$effect(() => {
+		suggestions;
+		untrack(() => {
+			if (inputElement && document.activeElement === inputElement) {
+				updateFilteredSuggestions();
+			}
+		});
 	});
 
 	onDestroy(() => {

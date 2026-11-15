@@ -1,9 +1,13 @@
-export function comicPageGroups(total: number, spread: 'off' | 'even' | 'odd' | 'auto'): number[][] {
+export function comicPageGroups(total: number, spread: 'off' | 'even' | 'odd' | 'auto', widePages: ReadonlySet<number> = new Set()): number[][] {
 	const groups: number[][] = [];
 	let page = 1;
 	if (spread === 'even' && total > 0) { groups.push([1]); page = 2; }
 	const size = spread === 'even' || spread === 'odd' ? 2 : 1;
-	for (; page <= total; page += size) groups.push(Array.from({ length: Math.min(size, total - page + 1) }, (_, index) => page + index));
+	for (; page <= total;) {
+		const pair = size === 2 && page < total && !widePages.has(page) && !widePages.has(page + 1);
+		groups.push(pair ? [page, page + 1] : [page]);
+		page += pair ? 2 : 1;
+	}
 	return groups;
 }
 

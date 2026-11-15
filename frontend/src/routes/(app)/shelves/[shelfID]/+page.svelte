@@ -10,7 +10,7 @@
 	import ShelfBookPickerModal from '$lib/components/ShelfBookPickerModal.svelte';
 	import { gridScale, showFormatOnCover, showProgressChipOnCover, getFormatColor } from '$lib/stores';
 	import { getCoverThumbUrl, getLibraryCoverThumbSize } from '$lib/utils/covers';
-	import { bookHasCoverProgress } from '$lib/utils/cover-progress';
+	import { bookHasCoverProgress, bookHasCoverProgressChip } from '$lib/utils/cover-progress';
 	import { getBookReaderHref } from '$lib/utils/book-formats';
 	import {
 		DEFAULT_GRID_SCALE,
@@ -726,23 +726,21 @@
 						{/if}
 						<button
 							type="button"
+							role="switch" aria-checked={formatOnCover}
 							onclick={toggleFormatOnCover}
 							class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-700)]"
 						>
 							<span>Show Format on Cover</span>
-							<span class="relative h-6 w-10 rounded-full transition-colors {formatOnCover ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-600)]'}">
-								<span class="absolute top-1 h-4 w-4 rounded-full bg-white transition-transform {formatOnCover ? 'left-5' : 'left-1'}"></span>
-							</span>
+							<span class="settings-switch-track" data-checked={formatOnCover} aria-hidden="true"></span>
 						</button>
 						<button
 							type="button"
+							role="switch" aria-checked={progressChipOnCover}
 							onclick={toggleProgressChipOnCover}
 							class="flex w-full items-center justify-between px-4 py-2 text-left text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-700)]"
 						>
 							<span>Show Progress Chip</span>
-							<span class="relative h-6 w-10 rounded-full transition-colors {progressChipOnCover ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-600)]'}">
-								<span class="absolute top-1 h-4 w-4 rounded-full bg-white transition-transform {progressChipOnCover ? 'left-5' : 'left-1'}"></span>
-							</span>
+							<span class="settings-switch-track" data-checked={progressChipOnCover} aria-hidden="true"></span>
 						</button>
 					</div>
 				{/if}
@@ -864,7 +862,7 @@
 									{#if getBookFormat(book)}
 										{@const formatColor = getFormatColor(getBookFormat(book))}
 										<span
-											class="rounded-md border border-black/20 px-2 py-0.5 text-xs font-medium uppercase"
+											class="cover-format-badge cover-badge-outline rounded-md px-2 py-0.5 text-xs font-medium uppercase"
 											style="background-color: {formatColor.bg}; color: {formatColor.text};"
 										>
 											{getBookFormat(book)}
@@ -927,17 +925,17 @@
 									{#if formatOnCover && getBookFormat(book)}
 										{@const formatColor = getFormatColor(getBookFormat(book))}
 										<div
-											class="absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase border border-black/20 shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
+											class="cover-format-badge cover-badge-outline absolute right-2 top-2 z-10 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase"
 											style="background-color: {formatColor.bg}; color: {formatColor.text};"
 										>
 											{getBookFormat(book)}
 										</div>
 									{/if}
 									{#if book.status === 'reading' || book.status === 'finished'}
-										<span class="absolute bottom-2 right-2 z-20 h-3 w-3 rounded-full border border-black/30 {book.status === 'reading' ? 'bg-blue-500' : 'bg-emerald-500'} shadow-[0_1px_2px_rgba(0,0,0,0.35)]"></span>
+										<span class="cover-badge-outline cover-status-indicator absolute bottom-2 right-2 z-20 h-3 w-3 rounded-full {book.status === 'reading' ? 'bg-blue-500' : 'bg-emerald-500'}"></span>
 									{/if}
 								</a>
-								{#if progressChipOnCover && bookHasCoverProgress(book)}
+								{#if progressChipOnCover && bookHasCoverProgressChip(book)}
 									<BookCoverProgressChip
 										href={getReaderUrl(book)}
 										percent={book.percent}

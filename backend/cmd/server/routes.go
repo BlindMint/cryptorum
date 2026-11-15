@@ -26,6 +26,7 @@ import (
 	"cryptorum/internal/config"
 	"cryptorum/internal/coverprefs"
 	"cryptorum/internal/db"
+	"cryptorum/internal/folderbrowse"
 	"cryptorum/internal/metaprotection"
 	"cryptorum/internal/scanner"
 	"cryptorum/internal/seriesnum"
@@ -346,6 +347,7 @@ func initRoutes(r *chi.Mux) {
 			r.Post("/bulk-delete", bulkDeleteBooksHandler)
 			r.Post("/bulk-delete-by-filter", bulkDeleteByFilterHandler)
 			r.Post("/bulk-metadata", bulkUpdateMetadataHandler)
+			r.Post("/bulk-metadata/preview", previewBulkMetadataHandler)
 			r.Post("/combine", combineBooksHandler)
 			r.Route("/{bookID}", func(r chi.Router) {
 				r.Get("/", getBookHandler)
@@ -472,7 +474,14 @@ func initRoutes(r *chi.Mux) {
 		r.Get("/metadata/suggestions", getMetadataSuggestionsHandler)
 
 		// Statistics
+		r.Get("/folders/roots", getFolderRootsHandler)
+		r.Get("/folders/entries", getFolderEntriesHandler)
+		r.Get("/folders/selection", getFolderSelectionHandler)
+		r.Post("/folders/index", indexFolderHandler)
 		r.Get("/dashboard/summary", getDashboardSummaryHandler)
+		r.Get("/dashboard/read-next", getReadNextHandler)
+		r.Post("/dashboard/read-next/dismiss", dismissReadNextHandler)
+		r.Delete("/dashboard/read-next/dismissals", restoreReadNextHandler)
 		r.Get("/stats", GetStatsHandler)
 
 		// Reading history
@@ -719,7 +728,13 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 	var conditions []string
 	var filterGroups []sqlFilterGroup
 	if standardProgressOnly {
-		conditions = append(conditions, "rp.file_id IS NOT NULL AND COALESCE(rp.percent, 0) > 0")
+		// A saved first-page checkpoint is started even when its percentage is 0.
+		// A resume target alone can also come from opening a standard reader after
+		// speed reading, so require evidence of an actual standard checkpoint.
+		conditions = append(conditions, `rp.file_id IS NOT NULL AND (
+			COALESCE(rp.percent, 0) > 0 OR COALESCE(rp.page, 0) > 0
+			OR TRIM(COALESCE(rp.cfi, '')) != '' OR COALESCE(rp.standard_updated_at_ms, 0) > 0
+		)`)
 	}
 
 	queryValues := func(key string, splitComma bool) []string {
@@ -2228,6 +2243,7 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 		CoverUpdatedOn int64   `json:"cover_updated_on"`
 		Format         string  `json:"format"`
 		Percent        float64 `json:"percent"`
+		Status         string  `json:"status"`
 		Opened         bool    `json:"opened"`
 		Score          int     `json:"score"`
 		MatchType      string  `json:"match_type"`
@@ -2235,6 +2251,7 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type similarProgress struct {
+		Status  string
 		Percent float64
 		FileID  int64
 		Format  string
@@ -2249,7 +2266,7 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 			args = append(args, c.ID)
 		}
 		progressRows, progressErr := appDB.Query(`
-			SELECT rp.book_id, COALESCE(rp.percent, 0), COALESCE(rp.file_id, 0), COALESCE(bf.format, '')
+			SELECT rp.book_id, COALESCE(rp.status, 'unread'), COALESCE(rp.percent, 0), COALESCE(rp.file_id, 0), COALESCE(bf.format, '')
 			FROM reading_progress rp
 			LEFT JOIN book_file bf ON bf.id = rp.file_id AND bf.missing_at IS NULL
 			WHERE rp.owner_user_id = ? AND rp.book_id IN (`+strings.Join(placeholders, ",")+`)
@@ -2259,7 +2276,7 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 			for progressRows.Next() {
 				var bookID int64
 				var progress similarProgress
-				if err := progressRows.Scan(&bookID, &progress.Percent, &progress.FileID, &progress.Format); err == nil {
+				if err := progressRows.Scan(&bookID, &progress.Status, &progress.Percent, &progress.FileID, &progress.Format); err == nil {
 					progressByID[bookID] = progress
 				}
 			}
@@ -2281,6 +2298,7 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 			CoverUpdatedOn: c.CoverUpdatedOn,
 			Format:         format,
 			Percent:        progress.Percent,
+			Status:         progress.Status,
 			Opened:         opened,
 			Score:          c.Score,
 			MatchType:      c.MatchType,
@@ -3488,76 +3506,51 @@ func getDirectoriesHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := r.URL.Query().Get("path")
-	if path == "" {
-		path = "/"
-	}
-
-	// For security, restrict to certain base paths when not starting from root
-	allowedBasePaths := []string{"/books", "/bookdrop", "/data"}
-	if path != "/" {
-		allowed := false
-		for _, basePath := range allowedBasePaths {
-			if strings.HasPrefix(path, basePath) || strings.HasPrefix(path+"/", basePath+"/") {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			// Check if it's a subdirectory of any allowed path
-			for _, basePath := range allowedBasePaths {
-				if strings.HasPrefix(path, basePath) {
-					allowed = true
-					break
-				}
-			}
-		}
-		if !allowed && path != "/" {
-			errorResponse(w, http.StatusForbidden, "Access denied to this directory")
-			return
-		}
-	}
-
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to read directory")
-		return
-	}
-
+	requested := r.URL.Query().Get("path")
 	type DirectoryEntry struct {
 		Name string `json:"name"`
 		Type string `json:"type"`
 		Path string `json:"path"`
 	}
-
-	var result []DirectoryEntry
-
-	// Add parent directory entry if not at root
-	if path != "/" {
-		parentPath := filepath.Dir(path)
-		if parentPath != path { // Avoid infinite loop
-			result = append(result, DirectoryEntry{
-				Name: "..",
-				Type: "directory",
-				Path: parentPath,
-			})
-		}
+	roots, _, err := approvedFolderRoots(r)
+	if err != nil {
+		errorResponse(w, 500, "Failed to load approved directories")
+		return
 	}
-
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	result := []DirectoryEntry{}
+	if requested == "" || requested == "/" {
+		for _, root := range roots {
+			result = append(result, DirectoryEntry{root.Name, "directory", root.Path})
+		}
+		jsonResponse(w, 200, result)
+		return
+	}
+	// Match boundaries, never raw prefixes such as /books-private for /books.
+	for _, root := range roots {
+		if !folderbrowse.Within(root.Path, requested) {
 			continue
 		}
-
-		fullPath := filepath.Join(path, entry.Name())
-		result = append(result, DirectoryEntry{
-			Name: entry.Name(),
-			Type: "directory",
-			Path: fullPath,
-		})
+		rel, err := filepath.Rel(root.Path, requested)
+		if err != nil {
+			continue
+		}
+		entries, _, _, err := folderbrowse.List(r.Context(), root, filepath.ToSlash(rel), false, true)
+		if err != nil {
+			folderError(w, err)
+			return
+		}
+		parent := "/"
+		if rel != "." {
+			parent = filepath.Join(root.Path, filepath.Dir(rel))
+		}
+		result = append(result, DirectoryEntry{"..", "directory", parent})
+		for _, entry := range entries {
+			result = append(result, DirectoryEntry{entry.Name, "directory", filepath.Join(root.Path, filepath.FromSlash(entry.Path))})
+		}
+		jsonResponse(w, 200, result)
+		return
 	}
-
-	jsonResponse(w, http.StatusOK, result)
+	errorResponse(w, 403, "Access denied to this directory")
 }
 
 // searchBooksHandler combines FTS5 token matching with typo-tolerant scoring.

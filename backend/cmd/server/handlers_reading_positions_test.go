@@ -349,3 +349,34 @@ func TestFinishedPersistsAndUnreadClearsEveryPosition(t *testing.T) {
 		t.Fatalf("reset summary percent=%v speed=%v file=%v", percent, speedPercent, fileID)
 	}
 }
+
+func TestComicFirstPageCheckpointAppearsInContinueReadingAfterClose(t *testing.T) {
+	setupReadingPositionHandlerTestDB(t)
+	mustExec(t, `UPDATE book_file SET format = 'cbz' WHERE id = 10`)
+	sessionID, _ := startPositionSession(t, 10, "standard", "comic")
+	body := `{"client_sequence":1,"base_revision":0,"reader_mode":"comic","percent":0,"locator":{"type":"comic_page","page":1,"total_pages":185},"source_hash":"hash-one","reached_end":false}`
+	recorder := httptest.NewRecorder()
+	SaveReadingPositionHandler(recorder, readingPositionRequest(http.MethodPut, "/position", body, map[string]string{"bookID": "1", "sessionID": fmt.Sprint(sessionID)}))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("first page checkpoint: %d %s", recorder.Code, recorder.Body.String())
+	}
+	recorder = httptest.NewRecorder()
+	EndReadingPositionSessionHandler(recorder, readingPositionRequest(http.MethodPut, "/end", `{}`, map[string]string{"bookID": "1", "sessionID": fmt.Sprint(sessionID)}))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("close session: %d %s", recorder.Code, recorder.Body.String())
+	}
+	recorder = httptest.NewRecorder()
+	getBooksHandler(recorder, requestWithUser("/api/books?status=reading&standard_progress=true&include_total=false", &AppUser{ID: 1}))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("continue reading: %d %s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Books []dashboardBookResponse `json:"books"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Books) != 1 || response.Books[0].ID != 1 || response.Books[0].Percent != 0 {
+		t.Fatalf("first page missing or percentage changed: %+v", response.Books)
+	}
+}

@@ -613,6 +613,9 @@ func (s *Scanner) scanDirectory(
 }
 
 // isProcessableFile checks if a file is a supported book format
+// IsSupportedPath reports the formats supported by the indexing pipeline.
+func IsSupportedPath(filename string) bool { return isProcessableFile(filename) }
+
 func isProcessableFile(filename string) bool {
 	ext := strings.ToLower(filepath.Ext(filename))
 	if ext == "" {

@@ -1,4 +1,7 @@
 <script lang="ts">
+	import ReaderSwitch from '$lib/components/ReaderSwitch.svelte';
+	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
+	import ReaderClock from '$lib/components/ReaderClock.svelte';
 	import { requireReadableFile, fileResponseError, checkReaderDelivery } from '$lib/utils/file-availability';
 	import { onMount, onDestroy } from 'svelte';
 	import ReaderSizingControls from '$lib/components/ReaderSizingControls.svelte';
@@ -296,20 +299,6 @@
 		showTopBar(false);
 	}
 
-	function isTouchLikePointer(e?: PointerEvent | MouseEvent) {
-		if (e && 'pointerType' in e && e.pointerType === 'touch') return true;
-		return typeof window !== 'undefined' && window.matchMedia('(hover: none), (pointer: coarse)').matches;
-	}
-
-	function handleReaderPointerMove(e: MouseEvent) {
-		if (!settings.autoHideControls || isTouchLikePointer(e)) return;
-		if (e.clientY <= 72) {
-			showTopBar(true);
-		} else if (pdfReaderEl?.contains(e.target as Node)) {
-			scheduleTopBarAutoHide();
-		}
-	}
-
 	function handleEmbedPdfScrollActivity(delta: number, _scrollTop: number) {
 		if (!settings.autoHideControls || controlsNeedToStayVisible()) return;
 
@@ -565,7 +554,7 @@
 			return;
 		}
 
-		if (e.key === 'Tab' || e.key === 'Escape' || e.key.startsWith('Arrow') || e.key === ' ') {
+		if (e.key === 'Tab') {
 			showTopBar(true);
 		}
 
@@ -882,7 +871,6 @@
 		})();
 
 		window.addEventListener('keydown', handleKeydown);
-		window.addEventListener('mousemove', handleReaderPointerMove);
 		window.addEventListener('blur', handleReaderWindowBlur);
 		window.addEventListener('focus', handleReaderWindowFocus);
 		window.addEventListener('pageshow', handleReaderPageShow);
@@ -892,7 +880,6 @@
 			mounted = false;
 			unsubscribeReaderSettings();
 			window.removeEventListener('keydown', handleKeydown);
-			window.removeEventListener('mousemove', handleReaderPointerMove);
 			window.removeEventListener('blur', handleReaderWindowBlur);
 			window.removeEventListener('focus', handleReaderWindowFocus);
 			window.removeEventListener('pageshow', handleReaderPageShow);
@@ -933,12 +920,6 @@
 	style="background-color: {viewModeBgColors[settings.viewMode]};"
 	role="application"
 >
-	<div
-		class="top-reveal-zone"
-		role="presentation"
-		aria-hidden="true"
-		onpointerenter={() => showTopBar(true)}
-	></div>
 
 	{#if readerChromeReady}
 		<header class="top-nav" class:top-nav-hidden={!topBarVisible}>
@@ -985,10 +966,10 @@
 
 			<div class="nav-center">
 				<span class="book-title">{getPdfDisplayTitle()}</span>
-				<span class="chapter-title">Page {currentPage} / {Math.max(numPages, currentPage)}</span>
 			</div>
 
 			<div class="nav-right">
+				<ReaderClock />
 
 
 				<ReaderSizingControls
@@ -1092,11 +1073,8 @@
 
 		{#if readerChromeReady}
 			<aside class="right-sidebar" class:open={rightSidebarOpen}>
-				<div class="settings-tabs">
-					<button class="settings-tab active" title="PDF Settings">PDF</button>
-				</div>
-
-				<div class="settings-content">
+				<ReaderTabs tabs={[{ id: 'pdf', label: 'PDF' }]} value="pdf" idPrefix="pdf" label="PDF settings tabs" />
+				<div class="settings-content" id="pdf-panel-pdf" role="tabpanel" aria-labelledby="pdf-tab-pdf" tabindex="0">
 					<div class="settings-section">
 						<label class="settings-label" for="pdf-opening-size">Opening size</label>
 						<select id="pdf-opening-size" class="settings-select" value={settings.openingFitMode}
@@ -1120,25 +1098,11 @@
 					</div>
 
 					<div class="settings-section">
-						<label class="toggle-option">
-							<input
-								type="checkbox"
-								checked={settings.autoHideControls}
-								onchange={(e) => updatePdfSetting('autoHideControls', e.currentTarget.checked)}
-							/>
-							<span>Auto-hide controls</span>
-						</label>
+						<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updatePdfSetting('autoHideControls', value)} />
 					</div>
 
 					<div class="settings-section">
-						<label class="toggle-option">
-							<input
-								type="checkbox"
-								checked={settings.useStandardFullscreen}
-								onchange={(e) => updatePdfSetting('useStandardFullscreen', e.currentTarget.checked)}
-							/>
-							<span>Use browser fullscreen</span>
-						</label>
+						<ReaderSwitch label="Use browser fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updatePdfSetting('useStandardFullscreen', value)} />
 					</div>
 
 					<div class="settings-section">
@@ -1165,18 +1129,6 @@
 		overflow: hidden;
 	}
 
-	.top-reveal-zone {
-		position: absolute;
-		top: 0;
-		left: 0;
-		right: 0;
-		height: 16px;
-		z-index: 99;
-	}
-
-	.pdf-reader.reader-loading .top-reveal-zone {
-		pointer-events: none;
-	}
 
 	.top-nav {
 		position: absolute;
@@ -1268,15 +1220,6 @@
 		white-space: nowrap;
 	}
 
-	.chapter-title {
-		max-width: min(44vw, 460px);
-		overflow: hidden;
-		color: var(--color-surface-text-muted, #94a3b8);
-		font-size: 11px;
-		line-height: 1.2;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 
 
 	.reader-loading-overlay {
@@ -1348,21 +1291,7 @@
 		transform: translateX(0);
 	}
 
-	.settings-tabs {
-		display: flex;
-		border-bottom: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-	}
-
-	.settings-tab {
-		flex: 1;
-		padding: 12px 8px;
-		border: none;
-		background: transparent;
-		color: var(--color-primary-500, #22c55e);
-		font-size: 12px;
-		font-weight: 600;
-		box-shadow: inset 0 -2px 0 var(--color-primary-500, #22c55e);
-	}
+	.settings-content:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -3px; }
 
 	.settings-content {
 		flex: 1;
@@ -1391,19 +1320,7 @@
 		font-size: 13px;
 	}
 
-	.toggle-option {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 13px;
-	}
 
-	.toggle-option input[type="checkbox"] {
-		width: 16px;
-		height: 16px;
-		accent-color: var(--color-primary-500, #22c55e);
-	}
 
 	.action-row {
 		display: grid;
@@ -1464,9 +1381,6 @@
 			font-size: 13px;
 		}
 
-		.chapter-title {
-			max-width: 34vw;
-		}
 	}
 
 	@media (max-width: 900px) {

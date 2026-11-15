@@ -7,7 +7,7 @@
 	import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	import { createDebouncedSearchInput } from '$lib/utils/debounced-search-input';
 	import { getBookReaderHref } from '$lib/utils/book-formats';
-	import { bookHasCoverProgress } from '$lib/utils/cover-progress';
+	import { bookHasCoverProgress, bookHasCoverProgressChip } from '$lib/utils/cover-progress';
 	import { DEFAULT_GRID_SCALE, getResponsiveGridLayout, getResponsiveGridStyle, GRID_SCALE_STEP, MAX_GRID_SCALE, MIN_GRID_SCALE } from '$lib/utils/responsive-grid';
 	import {
 		getBookDetailContextUrl,
@@ -1069,13 +1069,12 @@
 									{/if}
 									<button
 										type="button"
+										role="switch" aria-checked={progressChipOnCover}
 										onclick={toggleProgressChipOnCover}
 										class="flex w-full items-center justify-between text-left text-sm text-[var(--color-surface-text)]"
 									>
 										<span>Show Progress Chip</span>
-										<span class="relative h-6 w-10 rounded-full transition-colors {progressChipOnCover ? 'bg-[var(--color-primary-500)]' : 'bg-[var(--color-surface-600)]'}">
-											<span class="absolute top-1 h-4 w-4 rounded-full bg-white transition-transform {progressChipOnCover ? 'left-5' : 'left-1'}"></span>
-										</span>
+										<span class="settings-switch-track" data-checked={progressChipOnCover} aria-hidden="true"></span>
 									</button>
 								</div>
 							{/if}
@@ -1263,7 +1262,7 @@
 											placeholderSize="md"
 										/>
 										{#if book.status === 'reading' || book.status === 'finished'}
-											<span class="absolute bottom-2 right-2 z-20 h-3 w-3 rounded-full border border-black/30 {statusDot(book.status)} shadow-[0_1px_2px_rgba(0,0,0,0.35)]"></span>
+											<span class="cover-badge-outline cover-status-indicator absolute bottom-2 right-2 z-20 h-3 w-3 rounded-full {statusDot(book.status)}"></span>
 										{/if}
 										{#if bookHasCoverProgress(book)}
 											<div class="absolute bottom-0 left-0 right-0 z-10 h-1 bg-slate-700">
@@ -1273,14 +1272,14 @@
 										{#if formatOnCover && book.format}
 											{@const formatColor = getFormatColor(book.format)}
 											<div
-												class="absolute right-2 top-2 z-10 rounded border border-black/20 px-1.5 py-0.5 text-[10px] font-medium uppercase shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
+												class="cover-format-badge cover-badge-outline absolute right-2 top-2 z-10 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase"
 												style="background-color: {formatColor.bg}; color: {formatColor.text};"
 											>
 												{book.format}
 											</div>
 										{/if}
 									</a>
-									{#if progressChipOnCover && bookHasCoverProgress(book)}
+									{#if progressChipOnCover && bookHasCoverProgressChip(book)}
 										<BookCoverProgressChip
 											href={getReaderUrl(book)}
 											percent={book.percent}
@@ -1341,7 +1340,7 @@
 											<div class="flex items-center space-x-2 mb-1">
 												<h3 class="text-lg font-medium text-[var(--color-surface-text)] truncate">{book.title || 'Untitled'}</h3>
 												{#if book.status === 'reading' || book.status === 'finished'}
-													<span class="h-2.5 w-2.5 flex-shrink-0 rounded-full {statusDot(book.status)}"></span>
+													<span class="cover-badge-outline cover-status-indicator h-2.5 w-2.5 flex-shrink-0 rounded-full {statusDot(book.status)}"></span>
 												{/if}
 											</div>
 										{#if book.authors && book.authors !== '[]'}

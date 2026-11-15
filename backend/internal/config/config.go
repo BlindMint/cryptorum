@@ -11,6 +11,7 @@ import (
 
 // Config holds the application configuration
 type Config struct {
+	Folders   FoldersConfig   `mapstructure:"folders"`
 	Server    ServerConfig    `mapstructure:"server"`
 	Auth      AuthConfig      `mapstructure:"auth"`
 	Libraries []LibraryConfig `mapstructure:"libraries"`
@@ -20,6 +21,15 @@ type Config struct {
 	Tasks     TasksConfig     `mapstructure:"tasks"`
 	Logging   LoggingConfig   `mapstructure:"logging"`
 	Scan      ScanConfig      `mapstructure:"scan"`
+}
+
+// FoldersConfig optionally restricts browsing to explicitly named container paths.
+type FoldersConfig struct {
+	Roots []FolderRoot `mapstructure:"roots"`
+}
+type FolderRoot struct {
+	Name string `mapstructure:"name"`
+	Path string `mapstructure:"path"`
 }
 
 // ScanConfig bounds preparation work; heavy extraction and catalog writes each
@@ -156,6 +166,12 @@ func Load(configPath string) (*Config, error) {
 
 // validate validates the configuration
 func validate(config *Config) error {
+	for _, root := range config.Folders.Roots {
+		if !filepath.IsAbs(root.Path) || filepath.Clean(root.Path) == string(filepath.Separator) {
+			return fmt.Errorf("folders.roots must use absolute content directories, not the filesystem root")
+		}
+	}
+
 	if config.Scan.PreparationWorkers == 0 {
 		config.Scan.PreparationWorkers = 2
 	}

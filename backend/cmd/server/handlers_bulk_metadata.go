@@ -8,25 +8,29 @@ import (
 	"strings"
 	"time"
 
+	"cryptorum/internal/bulkmeta"
 	"cryptorum/internal/metaprotection"
 	"cryptorum/internal/seriesnum"
 )
 
 type bulkMetadataRequest struct {
-	BookIDs      []int64            `json:"book_ids"`
-	Filter       *bulkFilterRequest `json:"filter,omitempty"`
-	Authors      *[]string          `json:"authors,omitempty"`
-	Publisher    *string            `json:"publisher,omitempty"`
-	Language     *string            `json:"language,omitempty"`
-	Series       *string            `json:"series,omitempty"`
-	SeriesNumber json.RawMessage    `json:"series_number,omitempty"`
-	Status       *string            `json:"status,omitempty"`
-	Rating       *float64           `json:"rating,omitempty"`
-	AddGenres    []string           `json:"add_genres,omitempty"`
-	RemoveGenres []string           `json:"remove_genres,omitempty"`
-	AddTags      []string           `json:"add_tags,omitempty"`
-	RemoveTags   []string           `json:"remove_tags,omitempty"`
-	ClearFields  []string           `json:"clear_fields,omitempty"`
+	Operations   map[string]bulkmeta.Operation `json:"operations,omitempty"`
+	Sequence     *bulkmeta.Sequence            `json:"sequence,omitempty"`
+	Expected     map[int64]string              `json:"expected,omitempty"`
+	BookIDs      []int64                       `json:"book_ids"`
+	Filter       *bulkFilterRequest            `json:"filter,omitempty"`
+	Authors      *[]string                     `json:"authors,omitempty"`
+	Publisher    *string                       `json:"publisher,omitempty"`
+	Language     *string                       `json:"language,omitempty"`
+	Series       *string                       `json:"series,omitempty"`
+	SeriesNumber json.RawMessage               `json:"series_number,omitempty"`
+	Status       *string                       `json:"status,omitempty"`
+	Rating       *float64                      `json:"rating,omitempty"`
+	AddGenres    []string                      `json:"add_genres,omitempty"`
+	RemoveGenres []string                      `json:"remove_genres,omitempty"`
+	AddTags      []string                      `json:"add_tags,omitempty"`
+	RemoveTags   []string                      `json:"remove_tags,omitempty"`
+	ClearFields  []string                      `json:"clear_fields,omitempty"`
 }
 
 type bulkMetadataJobResultItem struct {
@@ -66,6 +70,10 @@ func bulkUpdateMetadataHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Sequence != nil {
+		req.BookIDs = append([]int64{}, req.Sequence.Order...)
+	}
+
 	title := fmt.Sprintf("Bulk metadata update (%d books)", len(req.BookIDs))
 	payload, _ := json.Marshal(req)
 	now := time.Now().Unix()
@@ -82,7 +90,7 @@ func bulkUpdateMetadataHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jobID, _ := res.LastInsertId()
-	createAdminNotification("job_queued", title, "Queued a background bulk metadata update job.", "/settings?tab=jobs")
+	createAdminNotification("job_queued", title, "Queued a background bulk metadata update job.", fmt.Sprintf("/settings?tab=jobs&job_id=%d", jobID))
 	recordAppLog("info", "jobs", "Queued bulk metadata update job", map[string]any{
 		"job_id": jobID,
 		"count":  len(req.BookIDs),
@@ -138,6 +146,24 @@ func resolveBulkMetadataBookIDs(current *AppUser, req bulkMetadataRequest) ([]in
 }
 
 func validateBulkMetadataRequest(req bulkMetadataRequest) error {
+	if req.Operations != nil {
+		if req.Authors != nil || req.Publisher != nil || req.Language != nil || req.Series != nil || len(req.SeriesNumber) > 0 || req.Status != nil || req.Rating != nil || len(req.ClearFields) > 0 || len(req.AddTags) > 0 || len(req.RemoveTags) > 0 || len(req.AddGenres) > 0 || len(req.RemoveGenres) > 0 {
+			return fmt.Errorf("explicit operations cannot be combined with legacy field updates")
+		}
+		if err := bulkmeta.Validate(req.Operations, req.Sequence, req.BookIDs, true); err != nil {
+			return err
+		}
+		for _, id := range req.BookIDs {
+			if len(req.Expected[id]) != 64 {
+				return fmt.Errorf("review the selected books before applying changes")
+			}
+		}
+		return nil
+	}
+	if req.Sequence != nil {
+		return fmt.Errorf("series sequence requires explicit operations")
+	}
+
 	updateSeriesNumber := len(req.SeriesNumber) > 0 && string(req.SeriesNumber) != "null" && strings.TrimSpace(string(req.SeriesNumber)) != `""`
 	if updateSeriesNumber {
 		if _, _, err := seriesnum.ParseJSON(req.SeriesNumber); err != nil {
@@ -165,15 +191,27 @@ func processBulkMetadataUpdateJob(jobID int64, req bulkMetadataRequest, ownerUse
 	completed := 0
 	failed := 0
 	var firstErr string
+	updated, unchanged := 0, 0
 
-	for _, bookID := range req.BookIDs {
+	for index, bookID := range req.BookIDs {
 		result := bulkMetadataJobResultItem{
 			BookID: bookID,
 			Title:  bulkMetadataBookTitle(bookID),
 			Status: "updated",
 		}
 
-		if err := applyBulkMetadataUpdate(bookID, ownerUserID, req); err != nil {
+		changed := true
+		var err error
+		if req.Operations != nil {
+			number := 0.0
+			if req.Sequence != nil {
+				number = req.Sequence.NumberAt(index)
+			}
+			changed, err = applyExplicitBulkMetadataUpdate(bookID, ownerUserID, req, number)
+		} else {
+			err = applyBulkMetadataUpdate(bookID, ownerUserID, req)
+		}
+		if err != nil {
 			result.Status = "failed"
 			result.Error = err.Error()
 			failed++
@@ -182,6 +220,12 @@ func processBulkMetadataUpdateJob(jobID int64, req bulkMetadataRequest, ownerUse
 			}
 		} else {
 			completed++
+			if changed {
+				updated++
+			} else {
+				unchanged++
+				result.Status = "unchanged"
+			}
 		}
 
 		results = append(results, result)
@@ -207,6 +251,8 @@ func processBulkMetadataUpdateJob(jobID int64, req bulkMetadataRequest, ownerUse
 		"completed": completed,
 		"failed":    failed,
 		"total":     len(req.BookIDs),
+		"updated":   updated,
+		"unchanged": unchanged,
 	}
 	resultJSON, _ := json.Marshal(resultPayload)
 	completedAt := time.Now().Unix()
@@ -219,15 +265,16 @@ func processBulkMetadataUpdateJob(jobID int64, req bulkMetadataRequest, ownerUse
 	createAdminNotification(
 		"job_completed",
 		title,
-		fmt.Sprintf("Bulk metadata update finished: %d updated, %d failed.", completed, failed),
-		"/settings?tab=jobs",
+		fmt.Sprintf("Bulk metadata update finished: %d updated, %d unchanged, %d failed.", updated, unchanged, failed),
+		fmt.Sprintf("/settings?tab=jobs&job_id=%d", jobID),
 	)
 	recordAppLog("info", "jobs", "Completed bulk metadata update job", map[string]any{
-		"job_id":  jobID,
-		"status":  status,
-		"updated": completed,
-		"failed":  failed,
-		"error":   firstErr,
+		"job_id":    jobID,
+		"status":    status,
+		"updated":   updated,
+		"unchanged": unchanged,
+		"failed":    failed,
+		"error":     firstErr,
 	})
 }
 

@@ -58,6 +58,20 @@ export function createEmbedPdfChromePatchController(options: ChromePatchOptions)
 
 		const root = options.getRoot();
 		if (!root) return;
+		// The document viewport lives inside EmbedPDF's shadow root. Scope this
+		// to its reading surface so sidebar/search lists keep their scrollbars.
+		for (const viewport of queryAllDeep('#document-content .bg-bg-app', root)) {
+			if (!(viewport instanceof HTMLElement)) continue;
+			setStyle(viewport, 'scrollbar-width', 'none', 'important');
+			const styleRoot = viewport.getRootNode() as Document | ShadowRoot;
+			if (!styleRoot.querySelector('style[data-reader-scrollbars]')) {
+				const style = document.createElement('style');
+				style.dataset.readerScrollbars = 'true';
+				style.textContent = '#document-content .bg-bg-app::-webkit-scrollbar { display: none !important; }';
+				if (styleRoot instanceof ShadowRoot) styleRoot.appendChild(style);
+				else styleRoot.head.appendChild(style);
+			}
+		}
 
 		const toolbarVisible = options.getToolbarVisible();
 		const sidebarOpen = options.getSidebarOpen();

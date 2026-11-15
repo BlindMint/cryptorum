@@ -186,3 +186,45 @@ func TestStatsScopesToCurrentUser(t *testing.T) {
 		t.Fatalf("missing tag_distribution alias: %+v", stats)
 	}
 }
+
+func TestContinueReadingIncludesFirstPageCheckpoint(t *testing.T) {
+	tests := []struct {
+		name       string
+		checkpoint string
+		want       bool
+	}{
+		{"comic first page", "page = 1", true},
+		{"text start checkpoint", "standard_updated_at_ms = 1000", true},
+		{"legacy text locator", "cfi = 'epubcfi(/6/2)'", true},
+		{"positive percentage", "percent = 1", true},
+		{"speed only with standard resume target", "speed_reader_percent = 25", false},
+		{"resume target without checkpoint", "percent = 0", false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setupDashboardHandlerTestDB(t)
+			mustExec(t, `UPDATE reading_progress SET file_id = 1, percent = 0, page = NULL, cfi = NULL, standard_updated_at_ms = 0 WHERE book_id = 1`)
+			mustExec(t, `UPDATE reading_progress SET `+test.checkpoint+` WHERE book_id = 1`)
+			recorder := httptest.NewRecorder()
+			getBooksHandler(recorder, requestWithUser("/api/books?status=reading&standard_progress=true&sort=last_read&sort_dir=desc&include_total=false", &AppUser{ID: 1}))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("list status %d: %s", recorder.Code, recorder.Body.String())
+			}
+			var response struct {
+				Books []dashboardBookResponse `json:"books"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, book := range response.Books {
+				if book.ID == 1 {
+					found = true
+				}
+			}
+			if found != test.want {
+				t.Fatalf("first page included = %v, want %v", found, test.want)
+			}
+		})
+	}
+}

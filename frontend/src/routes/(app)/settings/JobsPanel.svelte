@@ -151,6 +151,7 @@
 	function buildJobUrl(activeOnly = false) {
 		const params = new URLSearchParams();
 		params.set('limit', '100');
+		params.set('summary', '1');
 		if (activeOnly) {
 			params.set('status', activeStatuses.join(','));
 		}
@@ -168,6 +169,7 @@
 		if (start) params.set('start', start);
 		if (end) params.set('end', end);
 		if (format) params.set('format', format);
+		else params.set('summary', '1');
 		return `/api/notifications?${params.toString()}`;
 	}
 
@@ -179,7 +181,9 @@
 	}
 
 	function getActivityItems(): AdminNotification[] {
+		const activeJobIds = new Set(activeJobs.map(job => job.id));
 		return events.filter((item) => {
+			if (!jobStatus && item.source === 'job' && item.job && activeStatuses.includes(item.job.status) && activeJobIds.has(item.job.id)) return false;
 			if (activityScope === 'jobs' && item.source !== 'job') return false;
 			if (activityScope === 'events' && item.source === 'job') return false;
 			if (needsAttention && !isAttentionItem(item)) return false;
@@ -218,6 +222,11 @@
 				events = data.items ?? [];
 				unreadCount = data.unread_count ?? 0;
 			}
+			if (detailJob && activeStatuses.includes(detailJob.status)) {
+				const id = detailJob.id;
+				const response = await fetch(`/api/jobs/${id}`, { cache: 'no-store' });
+				if (response.ok) { const updated = await response.json(); if (detailJob?.id === id) detailJob = updated; }
+			}
 		} catch (loadError) {
 			console.error('Failed to load activity:', loadError);
 			error = 'Unable to load activity.';
@@ -253,8 +262,9 @@
 		try {
 			const res = await fetch(`/api/jobs/${job.id}`, { cache: 'no-store' });
 			if (res.ok) {
-				detailJob = await res.json();
-			}
+				const updated = await res.json();
+				if (detailJob?.id === job.id) detailJob = updated;
+			} else { error = 'Unable to load job details.'; if (detailJob?.id === job.id) detailJob = null; }
 		} catch (detailError) {
 			console.error('Failed to load job details:', detailError);
 		} finally {
@@ -298,6 +308,8 @@
 		notificationVisualIndicator.init();
 		notificationEventPreferences.init();
 		void loadActivity();
+		const requestedJob = Number(new URL(window.location.href).searchParams.get('job_id'));
+		if (Number.isSafeInteger(requestedJob) && requestedJob > 0) void openJobDetails({ id: requestedJob, title: 'Loading job…', job_type: 'bulk_metadata_update', status: 'queued', total_items: 0, completed_items: 0, failed_items: 0, created_at: Math.floor(Date.now() / 1000) });
 		refreshTimer = window.setInterval(() => void loadActivity(true), 5000);
 		return () => {
 			if (refreshTimer) window.clearInterval(refreshTimer);
@@ -377,7 +389,7 @@
 						title="Refresh activity"
 						aria-label="Refresh activity"
 					>
-						<svg class="h-4 w-4 {refreshing ? 'animate-spin' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+						<svg class="h-4 w-4 {refreshing ? 'animate-scan-spin' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
 						</svg>
 					</button>

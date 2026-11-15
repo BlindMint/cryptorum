@@ -627,7 +627,9 @@
 				<button
 					type="button"
 					onclick={() => (activeSection = key as StatsSection)}
-					class="rounded-lg px-4 py-2 text-sm font-medium transition-colors {activeSection === key ? 'bg-[var(--color-primary-500)] text-white' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
+					class:accent-action={activeSection === key}
+					aria-pressed={activeSection === key}
+					class="rounded-lg px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-2 {activeSection === key ? '' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
 				>
 					{label}
 				</button>

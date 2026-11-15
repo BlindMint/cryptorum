@@ -7,6 +7,11 @@ export function bookHasCoverProgress(book: { opened?: boolean | number | null; p
 	return opened && (Number(book.percent) || 0) > 0;
 }
 
+/** Started books also need a resume chip before their percentage advances. */
+export function bookHasCoverProgressChip(book: { opened?: boolean | number | null; percent?: number | null; status?: string | null } | null | undefined): boolean {
+	return bookHasCoverProgress(book) || !!book && (book.opened === true || book.opened === 1) && book.status === 'reading';
+}
+
 export function formatCoverProgressPercent(percent: number | null | undefined): number {
 	return Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
 }
