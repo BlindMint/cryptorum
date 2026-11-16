@@ -103,6 +103,10 @@ export function describeCron(value: string): CronFeedback {
 	if (minute !== null && hourField === '*' && dayField === '*' && monthField === '*' && weekdayField === '*') {
 		return { description: minute === 0 ? 'Every hour' : `Every hour at :${minute.toString().padStart(2, '0')}`, error: '' };
 	}
+	const hourStep = hourField.match(/^\*\/(\d+)$/);
+	if (minute !== null && hourStep && dayField === '*' && monthField === '*' && weekdayField === '*') {
+		return { description: `Every ${hourStep[1]} ${hourStep[1] === '1' ? 'hour' : 'hours'}${minute ? ` at :${minute.toString().padStart(2, '0')}` : ''}`, error: '' };
+	}
 	if (minute !== null && hour !== null && dayField === '*' && monthField === '*') {
 		const time = formatTime(hour, minute);
 		if (weekdayField === '*') return { description: `Every day at ${time}`, error: '' };

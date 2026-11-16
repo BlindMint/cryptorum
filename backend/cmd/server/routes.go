@@ -533,6 +533,9 @@ func initRoutes(r *chi.Mux) {
 		r.Put("/settings/book-covers", updateBookCoverSettingsHandler)
 		r.Post("/settings/book-covers/regenerate", regenerateBookCoversHandler)
 		r.Put("/settings/backups", updateBackupSettingsHandler)
+		r.Get("/settings/tasks", getTaskSchedulesHandler)
+		r.Put("/settings/tasks/{task}", updateTaskScheduleHandler)
+		r.Post("/settings/tasks/{task}/run", runScheduledTaskHandler)
 		r.Put("/bookdrop", updateBookdropHandler)
 
 		// Directory browsing

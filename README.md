@@ -260,3 +260,21 @@ npm run dev
 ## License
 
 This project is licensed under the MIT License. See [LICENSE](./LICENSE).
+
+## Scheduled Tasks
+
+Open **Settings → System → Scheduled Tasks** to configure library scans, missing
+metadata refreshes, and database backups. Each task supports an on/off switch,
+daily and weekly schedules, hourly intervals, custom five-field cron, and Run now.
+The panel shows the server time zone and the next saved run. Backup retention is
+configured alongside the backup schedule; manual backup, download, and restore
+actions remain in the Backups section below. General → Libraries also links to
+the automatic scan settings.
+
+Saving persists the selected task to `config.yaml` and replaces its timer
+immediately, without a server restart. Existing schedules remain enabled unless
+explicitly disabled. Disabling a schedule leaves queued/running work intact; use
+**Settings → Activity** to pause or cancel scans. File-watcher imports and initial
+scans at server startup are independent of the recurring scan schedule. Metadata
+refreshes process up to 100 books with missing metadata per run and appear in
+Activity.

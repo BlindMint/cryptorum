@@ -12,6 +12,8 @@ describe('describeCron', () => {
 	it('describes daily and hourly schedules', () => {
 		expect(describeCron('30 21 * * *').description).toBe('Every day at 9:30 PM');
 		expect(describeCron('15 * * * *').description).toBe('Every hour at :15');
+		expect(describeCron('0 */6 * * *').description).toBe('Every 6 hours');
+		expect(describeCron('0 */1 * * *').description).toBe('Every 1 hour');
 	});
 
 	it('identifies an out-of-range weekday', () => {

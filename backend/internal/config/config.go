@@ -91,7 +91,8 @@ type TasksConfig struct {
 
 // TaskSchedule holds a cron schedule
 type TaskSchedule struct {
-	Cron string `mapstructure:"cron"`
+	Enabled *bool  `mapstructure:"enabled"`
+	Cron    string `mapstructure:"cron"`
 }
 
 // BackupConfig holds backup configuration
@@ -253,8 +254,29 @@ func UpdateBookdropPath(path string) error {
 
 // UpdateDatabaseBackupConfig persists the scheduled database backup settings to the active config file.
 func UpdateDatabaseBackupConfig(enabled bool, cron string, keepLast int) error {
-	viper.Set("tasks.database_backup.enabled", enabled)
-	viper.Set("tasks.database_backup.cron", cron)
-	viper.Set("tasks.database_backup.keep_last", keepLast)
-	return viper.WriteConfig()
+	return UpdateTaskConfig("database_backup", enabled, cron, keepLast)
+}
+
+// UpdateTaskConfig changes only the selected task, preserving other settings.
+func UpdateTaskConfig(task string, enabled bool, cron string, keepLast int) error {
+	if task != "library_scan" && task != "metadata_refresh" && task != "database_backup" {
+		return fmt.Errorf("unknown scheduled task")
+	}
+	prefix := "tasks." + task + "."
+	previous := map[string]interface{}{prefix + "enabled": viper.Get(prefix + "enabled"), prefix + "cron": viper.Get(prefix + "cron")}
+	if task == "database_backup" {
+		previous[prefix+"keep_last"] = viper.Get(prefix + "keep_last")
+	}
+	viper.Set(prefix+"enabled", enabled)
+	viper.Set(prefix+"cron", cron)
+	if task == "database_backup" {
+		viper.Set(prefix+"keep_last", keepLast)
+	}
+	if err := viper.WriteConfig(); err != nil {
+		for key, value := range previous {
+			viper.Set(key, value)
+		}
+		return err
+	}
+	return nil
 }

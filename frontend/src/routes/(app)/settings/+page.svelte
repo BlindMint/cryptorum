@@ -2,6 +2,7 @@
 	import ComicReadingOptions from '$lib/components/ComicReadingOptions.svelte';
 	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
 	import { onDestroy, onMount, tick } from 'svelte';
+	import { afterNavigate, replaceState } from '$app/navigation';
 	import { readerSettings, defaultComicInteraction, epubThemes, fontFamilies, fontWeightOptions, cbxFitModes, cbxScrollModes, skipIntervalOptions, type ReaderSettings } from '$lib/stores/readerSettings';
 	import { currentTheme, primaryColors, surfaceColors, addCustomTheme, updateCustomTheme, removeCustomTheme, resetPrimaryToDefault, resetSurfaceToDefault, generateId, updateGlowEnabled, updateGlowAutoMode, updateGlowColor, updateGlowIntensity, updateBgImageEnabled, updateBgImageTransparency, updateBgImageDisplay, updateSelectedBgImage, addBackgroundImage, removeBackgroundImage, DEFAULT_THEME_PRIMARY, DEFAULT_THEME_SURFACE } from '$lib/stores/theme';
 	import { appActivity } from '$lib/stores';
@@ -829,6 +830,16 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 		}
 	}
 
+	function syncSettingsTabFromUrl() {
+		const tab = new URLSearchParams(window.location.search).get('tab');
+		if (tab === 'users' || tab === 'admin') activeTab = 'system';
+		else if (tab === 'activity' || tab === 'jobs') activeTab = 'jobs';
+		else if (tab === 'metadata') window.location.replace('/library');
+		else if (tab === 'general' || tab === 'reader' || tab === 'appearance' || tab === 'opds' || tab === 'system') activeTab = tab;
+		else activeTab = 'general';
+	}
+	afterNavigate(syncSettingsTabFromUrl);
+
 	function setActiveTab(tab: 'general' | 'reader' | 'appearance' | 'opds' | 'jobs' | 'system') {
 		activeTab = tab;
 		if (typeof window === 'undefined') return;
@@ -838,7 +849,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 		} else {
 			url.searchParams.set('tab', tab === 'jobs' ? 'activity' : tab);
 		}
-		window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+		replaceState(`${url.pathname}${url.search}${url.hash}`, {});
 	}
 
 	async function updateSettingsTabIndicator() {
@@ -866,24 +877,13 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	});
 	
 	onMount(async () => {
+		syncSettingsTabFromUrl();
 		settingsMainEl = document.querySelector('main');
 		if (settingsMainEl) {
 			previousMainOverscrollBehaviorY = settingsMainEl.style.overscrollBehaviorY;
 			settingsMainEl.style.overscrollBehaviorY = 'contain';
 		}
-		if (typeof window !== 'undefined') {
-			const tab = new URLSearchParams(window.location.search).get('tab');
-			if (tab === 'users' || tab === 'admin') {
-				activeTab = 'system';
-			} else if (tab === 'activity' || tab === 'jobs') {
-				activeTab = 'jobs';
-			} else if (tab === 'metadata') {
-				window.location.replace('/library');
-				return;
-			} else if (tab === 'general' || tab === 'reader' || tab === 'appearance' || tab === 'opds' || tab === 'system') {
-				activeTab = tab;
-			}
-		}
+
 		await Promise.all([loadSettings(), loadActiveLibraryScanJobs()]);
 		if (scanActive) {
 			startScanPolling();
@@ -2021,6 +2021,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 						<div class="min-w-0 space-y-0.5">
 							<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Libraries</h2>
 							<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Configure your book libraries</p>
+							<a href="/settings?tab=system#scheduled-tasks" onclick={async (event) => { event.preventDefault(); setActiveTab('system'); await tick(); document.getElementById('scheduled-tasks')?.scrollIntoView({ block: 'start' }); }} class="text-xs text-[var(--color-primary-400)] underline hover:text-[var(--color-primary-300)]">Configure automatic scans</a>
 						</div>
 					</div>
 					<div class="flex w-full items-center gap-2 sm:w-auto">

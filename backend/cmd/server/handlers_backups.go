@@ -15,7 +15,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/robfig/cron/v3"
 
-	"cryptorum/internal/config"
 	"cryptorum/internal/db"
 	"cryptorum/internal/scanner"
 )
@@ -41,6 +40,8 @@ type BackupListResponse struct {
 }
 
 func currentBackupSettings() BackupSettingsResponse {
+	taskSettingsMu.RLock()
+	defer taskSettingsMu.RUnlock()
 	return BackupSettingsResponse{
 		Enabled:  appConfig.Tasks.DatabaseBackup.Enabled,
 		Cron:     appConfig.Tasks.DatabaseBackup.Cron,
@@ -75,22 +76,16 @@ func updateBackupSettingsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if keepLast <= 0 {
-		keepLast = appConfig.Tasks.DatabaseBackup.KeepLast
+		keepLast = currentBackupSettings().KeepLast
 		if keepLast <= 0 {
 			keepLast = 14
 		}
 	}
 
-	if err := config.UpdateDatabaseBackupConfig(enabled, cronValue, keepLast); err != nil {
-		slog.Error("Failed to persist database backup settings", "error", err)
+	if _, err := saveTaskSchedule("database_backup", taskScheduleResponse{Enabled: enabled, Cron: cronValue, KeepLast: keepLast}); err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to save backup settings")
 		return
 	}
-
-	appConfig.Tasks.DatabaseBackup.Enabled = enabled
-	appConfig.Tasks.DatabaseBackup.Cron = cronValue
-	appConfig.Tasks.DatabaseBackup.KeepLast = keepLast
-	startDatabaseBackupSchedule()
 
 	recordAppLog("info", "backup", "Updated backup schedule", map[string]any{
 		"cron":      cronValue,
@@ -118,11 +113,12 @@ func startDatabaseBackupSchedule() {
 		backupCronRunner = nil
 	}
 
-	if !appConfig.Tasks.DatabaseBackup.Enabled {
+	settings := currentBackupSettings()
+	if !settings.Enabled {
 		return
 	}
 
-	cronSpec := strings.TrimSpace(appConfig.Tasks.DatabaseBackup.Cron)
+	cronSpec := strings.TrimSpace(settings.Cron)
 	if cronSpec == "" {
 		return
 	}
@@ -384,7 +380,7 @@ func processDatabaseBackupJob(jobID int64, trigger, title string) {
 		return
 	}
 
-	if err := pruneBackupFiles(appConfig.Tasks.DatabaseBackup.KeepLast); err != nil {
+	if err := pruneBackupFiles(currentBackupSettings().KeepLast); err != nil {
 		slog.Warn("Failed to prune old backups", "error", err)
 	}
 

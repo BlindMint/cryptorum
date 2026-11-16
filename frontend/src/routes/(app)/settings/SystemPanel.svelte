@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { appActivity } from '$lib/stores';
-	import { describeCron } from '$lib/utils/cron';
+	import ScheduledTasksPanel from './ScheduledTasksPanel.svelte';
 
 	type BackupItem = {
 		name: string;
@@ -12,20 +12,11 @@
 		delete_url: string;
 	};
 
-	type BackupSettings = {
-		enabled: boolean;
-		cron: string;
-		keep_last: number;
-	};
-
 	let backupsLoading = $state(false);
 	let backupError = $state('');
 	let backups = $state<BackupItem[]>([]);
-	let backupSettings = $state<BackupSettings>({ enabled: true, cron: '', keep_last: 14 });
-	let savingBackupSettings = $state(false);
 	let creatingBackup = $state(false);
 	let backupsExpanded = $state(false);
-	let backupCronFeedback = $derived(describeCron(backupSettings.cron));
 
 	function formatTime(value: number) {
 		return new Intl.DateTimeFormat(undefined, {
@@ -66,7 +57,6 @@
 			if (res.ok) {
 				const data = await res.json();
 				backups = data.items ?? [];
-				backupSettings = { ...backupSettings, ...(data.settings ?? {}) };
 			} else {
 				backupError = 'Unable to load backups.';
 			}
@@ -75,37 +65,6 @@
 			backupError = 'Unable to load backups.';
 		} finally {
 			backupsLoading = false;
-		}
-	}
-
-	async function saveBackupSettings() {
-		if (backupSettings.enabled && backupCronFeedback.error) {
-			backupError = backupCronFeedback.error;
-			return;
-		}
-		savingBackupSettings = true;
-		backupError = '';
-		try {
-			const res = await fetch('/api/settings/backups', {
-				method: 'PUT',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					enabled: backupSettings.enabled,
-					cron: backupSettings.cron,
-					keep_last: backupSettings.keep_last
-				})
-			});
-			if (!res.ok) {
-				const body = await res.json().catch(() => null);
-				throw new Error(body?.error || 'Failed to save backup settings');
-			}
-			const data = await res.json();
-			backupSettings = data;
-		} catch (error) {
-			console.error('Failed to save backup settings:', error);
-			backupError = error instanceof Error ? error.message : 'Unable to save backup settings.';
-		} finally {
-			savingBackupSettings = false;
 		}
 	}
 
@@ -172,7 +131,8 @@
 	onMount(loadBackups);
 </script>
 
-<div class="flex min-h-full flex-1 flex-col">
+<div class="flex min-h-full flex-1 flex-col gap-6">
+	<ScheduledTasksPanel onbackupqueued={loadBackups} />
 	<section class="flex min-h-[24rem] flex-1 flex-col rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
 		<div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-surface-border)] px-5 py-3.5">
 			<div class="flex min-w-0 items-center gap-3">
@@ -181,7 +141,7 @@
 				</div>
 				<div class="min-w-0 space-y-0.5">
 					<h3 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Backups</h3>
-					<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Manual backups, restore actions, and scheduled backup settings</p>
+					<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Create, download, and restore database backups</p>
 				</div>
 			</div>
 			<div class="flex flex-wrap items-center gap-2">
@@ -212,47 +172,7 @@
 				</button>
 			</div>
 		</div>
-		<div class="grid gap-5 border-b border-[var(--color-surface-border)] p-5 lg:grid-cols-4">
-			<label class="space-y-2 lg:col-span-2">
-				<span class="text-sm font-medium text-[var(--color-surface-text)]">Backup Cron</span>
-				<input
-					type="text"
-					bind:value={backupSettings.cron}
-					placeholder="0 4 * * 1"
-					aria-invalid={backupCronFeedback.error ? 'true' : undefined}
-					aria-describedby="backup-cron-feedback"
-					class="w-full rounded-lg border bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)] placeholder-[var(--color-surface-text-muted)] {backupCronFeedback.error ? 'border-red-400' : 'border-[var(--color-surface-border)]'}"
-				>
-				<p id="backup-cron-feedback" class="text-xs {backupCronFeedback.error ? 'text-red-300' : 'text-[var(--color-surface-text-muted)]'}">
-					{backupCronFeedback.error || backupCronFeedback.description || 'Times use the server time zone.'}
-				</p>
-			</label>
-			<label class="flex min-h-[4.25rem] items-center justify-between gap-3">
-				<span class="text-sm font-medium text-[var(--color-surface-text)]">Automatic Backups</span>
-				<input type="checkbox" bind:checked={backupSettings.enabled} class="settings-switch">
-			</label>
-			<label class="space-y-2">
-				<span class="text-sm font-medium text-[var(--color-surface-text)]">Keep Last</span>
-				<input
-					type="number"
-					min="1"
-					bind:value={backupSettings.keep_last}
-					class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)]"
-				>
-			</label>
-		</div>
-		<div class="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-[var(--color-surface-border)]">
-			<div class="text-xs text-[var(--color-surface-text-muted)]">
-				Backups are stored in the server data directory and can be restored from this panel.
-			</div>
-			<button
-				onclick={saveBackupSettings}
-				disabled={savingBackupSettings || (backupSettings.enabled && !!backupCronFeedback.error)}
-				class="accent-action rounded-lg px-4 py-2 text-sm font-medium transition-colors"
-			>
-				{savingBackupSettings ? 'Saving...' : 'Save Backup Settings'}
-			</button>
-		</div>
+		<p class="border-b border-[var(--color-surface-border)] px-5 py-3 text-xs text-[var(--color-surface-text-muted)]">Automatic backups and retention are configured under Scheduled Tasks above. Backups are stored in the server data directory.</p>
 		<div class={sectionBodyClass(backupsExpanded) + ' flex flex-col p-5 space-y-3'}>
 			{#if backupsLoading}
 				<div class="flex min-h-[12rem] flex-1 items-center justify-center text-sm text-[var(--color-surface-text-muted)]">Loading backups...</div>

@@ -101,6 +101,7 @@ func main() {
 	} else if count > 0 {
 		slog.Info("Repaired swapped filename metadata", "count", count)
 	}
+	recoverMetadataRefreshJobs()
 	requeueInterruptedLibraryScans()
 	signalLibraryScanWorker()
 
@@ -291,57 +292,12 @@ func initializeWatcher() {
 }
 
 func startCronTasks() {
+	cronTasksMu.Lock()
 	cronRunner = cron.New()
-
-	// Library scan task
-	if appConfig.Tasks.LibraryScan.Cron != "" {
-		_, err := cronRunner.AddFunc(appConfig.Tasks.LibraryScan.Cron, func() {
-			slog.Info("Running scheduled library scan")
-			rows, err := appDB.Query(`SELECT id FROM library ORDER BY id`)
-			if err != nil {
-				return
-			}
-			var ids []int64
-			for rows.Next() {
-				var id int64
-				if rows.Scan(&id) == nil {
-					ids = append(ids, id)
-				}
-			}
-			rows.Close()
-			for _, libraryID := range ids {
-				paths, err := configuredLibraryPaths(libraryID)
-				if err == nil && len(paths) > 0 {
-					_, _, _, err = queueLibraryScan(libraryID, paths)
-				}
-				if err != nil {
-					slog.Warn("Failed to queue scheduled scan", "library_id", libraryID, "error", err)
-				}
-			}
-
-		})
-		if err != nil {
-			slog.Error("Failed to schedule library scan", "error", err)
-		}
-	}
-
-	// Metadata refresh task — re-extract metadata for books missing title or cover
-	if appConfig.Tasks.MetadataRefresh.Cron != "" {
-		_, err := cronRunner.AddFunc(appConfig.Tasks.MetadataRefresh.Cron, func() {
-			slog.Info("Running scheduled metadata refresh")
-			count, err := appScanner.RefreshMissingMetadata(100)
-			if err != nil {
-				slog.Error("Metadata refresh failed", "error", err)
-				return
-			}
-			slog.Info("Metadata refresh complete", "updated", count)
-		})
-		if err != nil {
-			slog.Error("Failed to schedule metadata refresh", "error", err)
-		}
-	}
-
 	cronRunner.Start()
+	cronTasksMu.Unlock()
+	reconfigureTaskSchedule("library_scan")
+	reconfigureTaskSchedule("metadata_refresh")
 	startDatabaseBackupSchedule()
 }
 

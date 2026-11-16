@@ -49,6 +49,7 @@
 	const typeOptions = [
 		{ value: '', label: 'All types' },
 		{ value: 'library_scan', label: 'Library scans' },
+		{ value: 'metadata_refresh', label: 'Metadata refresh' },
 		{ value: 'cover_regenerate', label: 'Covers' },
 		{ value: 'metadata_lookup,metadata_apply,bulk_metadata_update', label: 'Metadata' },
 		{ value: 'database_backup', label: 'Backups' },
