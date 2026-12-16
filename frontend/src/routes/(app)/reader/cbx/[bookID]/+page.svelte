@@ -1,7 +1,6 @@
 <script lang="ts">
 	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
 	import ReaderClock from '$lib/components/ReaderClock.svelte';
-	import { readerBottomBarHeight } from '$lib/stores/readerBottomBar';
 	import { isComicDoubleTap, isComicShortTap } from '$lib/utils/comic-taps';
 	import { requireReadableFile, fileResponseError } from '$lib/utils/file-availability';
 	import { clampComicZoom, comicZoomScrollDelta } from '$lib/utils/comic-zoom';
@@ -714,7 +713,7 @@
 	function handleReaderPointerDown(e: PointerEvent) {
 		if (e.button !== 0) return;
 		if (e.target instanceof Element && e.target.closest('.long-strip')) cancelStripSeek();
-		if (e.target instanceof Element && e.target.closest('button, a, input')) return;
+		if (e.target instanceof Element && e.target.closest('button, a, input, .continuation')) return;
 		if (!(e.target instanceof Element) || !e.target.closest('.page-viewer, .comic-page-pan, .comic-pager, .long-strip')) return;
 		panTarget = null;
 		tapStopsScroll = isStripMode() && performance.now() - lastStripScrollAt < 160;
@@ -777,7 +776,7 @@
 
 		if (controlsNeedToStayVisible()) return;
 		const target = e.target as Element | null;
-		if (target?.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .floating-nav, button, a')) {
+		if (target?.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .floating-nav, .continuation, button, a')) {
 			return;
 		}
 		if (!pointerStart || pointerStart.id !== e.pointerId) return;
@@ -1100,7 +1099,7 @@
 
 	function shouldIgnoreWheelNavigation(target: EventTarget | null) {
 		if (!(target instanceof Element)) return false;
-		return !!target.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar');
+		return !!target.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar, .continuation');
 	}
 
 	function handleWheelNavigation(e: WheelEvent) {
@@ -1329,7 +1328,7 @@
 	<!-- Main Content Area -->
 	<div class="main-content">
 		<!-- Left Sidebar - Page Thumbnails -->
-		<aside class="left-sidebar" class:open={leftSidebarOpen}>
+		<aside class="left-sidebar" class:open={leftSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
 			<div class="sidebar-header">
 				<span>Pages</span>
 			</div>
@@ -1440,12 +1439,13 @@
 
 		{#if book?.series && numPages > 0}
 			<ComicSeriesContinuation bookId={book.id} series={book.series} libraryId={book.library_id}
+				hidden={leftSidebarOpen || rightSidebarOpen || tapGuide} bottomInset={bottomBarHeight} oninteract={clearTap}
 				nearEnd={readingPage >= numPages - 3} reachedEnd={readingPage === numPages && currentPagesReady}
 				oncontinue={async (id) => { await saveProgress(); await readerSettings.flushPendingSave(); await goto(`/reader/cbx/${id}`); }} />
 		{/if}
 
 		<!-- Right Sidebar - Settings -->
-		<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="Comic settings" inert={!rightSidebarOpen} style:bottom={`${$readerBottomBarHeight}px`}>
+		<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="Comic settings" inert={!rightSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
 			<ReaderTabs tabs={settingsTabs} value={settingsTab} idPrefix="comic" label="Comic settings tabs" onchange={(value) => settingsTab = value} />
 			{#key settingsTab}
 				<div class="settings-content" id={`comic-panel-${settingsTab}`} role="tabpanel" aria-labelledby={`comic-tab-${settingsTab}`} tabindex="0">
@@ -1835,6 +1835,8 @@
 		width: 400px;
 		display: flex;
 		flex-direction: column;
+		min-height: 0;
+		overflow: hidden;
 		background: var(--color-surface-base, #0f172a);
 		border-radius: 16px 0 0 16px;
 		box-shadow: -12px 0 40px rgb(0 0 0 / 0.18);
@@ -1850,7 +1852,9 @@
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
-		padding: 16px;
+		overscroll-behavior: contain;
+		padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+		scroll-padding-block: 16px;
 	}
 
 	.settings-section { margin-bottom: 20px; }

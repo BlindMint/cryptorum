@@ -127,6 +127,16 @@
 	let progressPreviewPercent = $state<number | null>(null);
 	let progressPreviewSection = $state<number | null>(null);
 	let progressBarEl = $state<HTMLElement | null>(null);
+	let bottomBarHeight = $state(86);
+	$effect(() => {
+		const element = progressBarEl;
+		if (!element) return;
+		const measure = () => bottomBarHeight = element.getBoundingClientRect().height;
+		const observer = new ResizeObserver(measure);
+		observer.observe(element);
+		measure();
+		return () => observer.disconnect();
+	});
 	let activeProgressPointerId: number | null = null;
 	let currentProgress = $state(0);
 	let lastSavedProgress: number | null = null;
@@ -1995,7 +2005,7 @@
 	<!-- Main Content Area -->
 	<div class="main-content">
 		<!-- Left Sidebar -->
-		<aside class="left-sidebar" class:open={leftSidebarOpen}>
+		<aside class="left-sidebar" class:open={leftSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
 			<ReaderTabs tabs={readerNavigationTabs} value={activeSidebarTab} idPrefix="epub-navigation" label="EPUB navigation tabs" onchange={(value) => activeSidebarTab = value} />
 
 			<div class="sidebar-content" id={`epub-navigation-panel-${activeSidebarTab}`} role="tabpanel" aria-labelledby={`epub-navigation-tab-${activeSidebarTab}`} tabindex="0">
@@ -2186,7 +2196,7 @@
 		</div>
 
 		<!-- Right Sidebar - Settings -->
-		<aside class="right-sidebar" class:open={rightSidebarOpen}>
+		<aside class="right-sidebar" class:open={rightSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
 			<ReaderTabs tabs={readerSettingsTabs} value={activeSettingsTab} idPrefix="epub" label="EPUB settings tabs" onchange={(value) => activeSettingsTab = value} />
 
 			<div class="settings-content" id={`epub-panel-${activeSettingsTab}`} role="tabpanel" aria-labelledby={`epub-tab-${activeSettingsTab}`} tabindex="0">
@@ -2921,6 +2931,8 @@
 		width: 400px;
 		display: flex;
 		flex-direction: column;
+		min-height: 0;
+		overflow: hidden;
 		background: var(--color-surface-base, #0f172a);
 		border-left: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
 		transform: translateX(100%);
@@ -2934,8 +2946,11 @@
 
 	.settings-content {
 		flex: 1;
+		min-height: 0;
 		overflow-y: auto;
-		padding: 16px;
+		overscroll-behavior: contain;
+		padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+		scroll-padding-block: 16px;
 	}
 
 	.settings-section {

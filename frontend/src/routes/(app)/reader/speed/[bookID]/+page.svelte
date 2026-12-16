@@ -10,7 +10,7 @@
 	import { readerSettings, speedReaderThemes, fontFamilies, fontWeightOptions, resolveFontFamily, type SpeedReaderSetting } from '$lib/stores/readerSettings';
 	import { currentTheme as appThemeStore, resolveThemeColors, addCustomTheme, removeCustomTheme, generateId, type FullTheme } from '$lib/stores/theme';
 	import ThemePreviewSwatch from '$lib/components/ThemePreviewSwatch.svelte';
-	import { trackReaderBottomBar } from '$lib/stores/readerBottomBar';
+	import { trackReaderBottomBar, readerBottomBarHeight } from '$lib/stores/readerBottomBar';
 	import { normalizeBookFormat } from '$lib/utils/book-formats';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
 	import {
@@ -1339,10 +1339,11 @@
 	{#if showSettings}
 		<div
 			bind:this={settingsPanelRef}
-			class="fixed right-0 w-[480px] shadow-xl z-[60] flex flex-col transform transition-transform duration-300"
+			class="fixed right-0 w-[480px] max-w-full min-h-0 overflow-hidden shadow-xl z-[60] flex flex-col transform transition-transform duration-300"
+			aria-label="Speed reader settings"
 			style="
 				top: var(--speed-reader-top-bar-height);
-				height: calc(100vh - var(--speed-reader-top-bar-height));
+				bottom: {$readerBottomBarHeight}px;
 				background-color: {readerTheme.bg}f2;
 				border-left: 1px solid {readerTheme.text}26;
 				color: {readerTheme.text};
@@ -1360,7 +1361,8 @@
 				--color-primary-300: var(--speed-reader-chrome);
 			"
 		>
-			<div class="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
+			<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-6 custom-scrollbar"
+				style:padding-bottom="calc(24px + env(safe-area-inset-bottom))">
 				<ReaderTabs tabs={readerSettingsTabs} value={activeSettingsTab} idPrefix="speed" label="Speed reader settings tabs" onchange={(value) => activeSettingsTab = value} />
 
 				<div id={`speed-panel-${activeSettingsTab}`} role="tabpanel" aria-labelledby={`speed-tab-${activeSettingsTab}`} tabindex="0" class="space-y-6">

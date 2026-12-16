@@ -1072,7 +1072,7 @@
 		{/if}
 
 		{#if readerChromeReady}
-			<aside class="right-sidebar" class:open={rightSidebarOpen}>
+			<aside class="right-sidebar" class:open={rightSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
 				<ReaderTabs tabs={[{ id: 'pdf', label: 'PDF' }]} value="pdf" idPrefix="pdf" label="PDF settings tabs" />
 				<div class="settings-content" id="pdf-panel-pdf" role="tabpanel" aria-labelledby="pdf-tab-pdf" tabindex="0">
 					<div class="settings-section">
@@ -1280,6 +1280,8 @@
 		width: 360px;
 		display: flex;
 		flex-direction: column;
+		min-height: 0;
+		overflow: hidden;
 		background: var(--color-surface-base, #0f172a);
 		border-left: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
 		transform: translateX(100%);
@@ -1295,8 +1297,11 @@
 
 	.settings-content {
 		flex: 1;
+		min-height: 0;
 		overflow-y: auto;
-		padding: 16px;
+		overscroll-behavior: contain;
+		padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+		scroll-padding-block: 16px;
 	}
 
 	.settings-section {

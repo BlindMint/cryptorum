@@ -319,3 +319,17 @@ with no background pill. Continue Reading now accepts saved standard-reader page
 text locator, or checkpoint timestamp at 0%, while keeping resume-target-only and
 speed-only entries out. The first-page comic remains at its accurate percentage
 and blocks later Read Next suggestions until finished.
+
+### Reader overlay touch targets and footer clearance
+
+The end-of-series prompt reserves the measured footer height even while controls
+are hidden, so showing/hiding chrome does not move its target. Buttons have a
+48px minimum height, safe-area/edge spacing, and isolated pointer/click handling;
+interacting also clears pending reading taps. It stays hidden behind open reader
+panels, and a tall prompt can scroll within the available height.
+
+Comic, EPUB, and PDF sidebars now reserve their own measured footer height.
+Their settings bodies can shrink and scroll to the final control with extra
+bottom padding. Speed-reader settings also reserve the footer, fit phone widths,
+and use a bounded scroll area. Browser checks cover real first-touch series
+continuation and every settings tab in phone portrait/landscape and tablet sizes.
