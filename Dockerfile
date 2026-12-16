@@ -47,14 +47,18 @@ RUN printf '%s\n' \
     '#!/bin/sh' \
     'set -eu' \
     'if [ "$(id -u)" = "0" ] && [ -n "${PUID:-}" ] && [ -n "${PGID:-}" ]; then' \
-    '  mkdir -p /data /bookdrop' \
-    '  chown "$PUID:$PGID" /app /data /bookdrop 2>/dev/null || true' \
+    '  mkdir -p /data /bookdrop /tmp/cryptorum-home' \
+    '  chown "$PUID:$PGID" /app /data /bookdrop /tmp/cryptorum-home 2>/dev/null || true' \
+    '  find /data /bookdrop \( ! -uid "$PUID" -o ! -gid "$PGID" \) -exec chown -h "$PUID:$PGID" {} + 2>/dev/null || true' \
+    '  export HOME=/tmp/cryptorum-home' \
+    '  export XDG_CONFIG_HOME=/tmp/cryptorum-home/.config' \
+    '  export XDG_CACHE_HOME=/tmp/cryptorum-home/.cache' \
     '  exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"' \
     'fi' \
     'exec "$@"' \
     > /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/bin/docker-entrypoint.sh
 EXPOSE 6060
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD wget -qO- http://127.0.0.1:6060/health >/dev/null || exit 1
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["./cryptorum"]
