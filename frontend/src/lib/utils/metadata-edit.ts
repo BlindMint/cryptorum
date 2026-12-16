@@ -162,7 +162,13 @@ const authorCredentialSuffixes: Record<string, string> = {
 	mph: 'M.P.H.',
 	lcsw: 'LCSW',
 	lpc: 'LPC',
-	lmft: 'LMFT'
+	lmft: 'LMFT',
+	jr: 'Jr.',
+	sr: 'Sr.',
+	ii: 'II',
+	iii: 'III',
+	iv: 'IV',
+	esq: 'Esq.'
 };
 
 const authorCredentialSuffixesAllowLowercase = new Set([
@@ -178,8 +184,34 @@ const authorCredentialSuffixesAllowLowercase = new Set([
 	'mph',
 	'lcsw',
 	'lpc',
-	'lmft'
+	'lmft',
+	'jr',
+	'sr',
+	'esq'
 ]);
+
+const nonInitialAcronyms = new Set([
+	'MIT', 'BBC', 'CNN', 'DC', 'IDW', 'VIZ', 'HBO', 'CBS', 'NBC', 'ABC', 'PBS',
+	'NPR', 'USA', 'NASA', 'IEEE', 'ACM', 'WHO', 'CIA', 'FBI', 'NSA', 'ISO', 'GNU',
+	'OUP', 'CUP', 'NYT', 'WSJ'
+]);
+
+const orgFollowingWords = new Set([
+	'press', 'comics', 'books', 'publishing', 'publications', 'publisher', 'publishers',
+	'media', 'group', 'studio', 'studios', 'university', 'institute', 'foundation',
+	'society', 'association', 'committee', 'department', 'project', 'team', 'staff',
+	'editors', 'editorial', 'lab', 'labs', 'corp', 'inc', 'ltd', 'llc', 'house',
+	'library', 'museum', 'news', 'magazine', 'journal', 'review'
+]);
+
+function shouldSplitInitialRun(fields: string[], index: number): boolean {
+	if (index !== 0 || fields.length < 2) return false;
+	const field = fields[index];
+	if (!/^[A-Z]{2,4}$/.test(field)) return false;
+	if (nonInitialAcronyms.has(field)) return false;
+	const nextWord = fields[index + 1].replace(/[,.;:]+$/g, '').toLowerCase();
+	return !orgFollowingWords.has(nextWord);
+}
 
 const authorTitlePrefixes: Record<string, string> = {
 	dr: 'Dr.',
@@ -241,9 +273,10 @@ function normalizeInvertedAuthorName(author: string): string {
 }
 
 function trailingAuthorCredential(fields: string[]): { index: number; suffix: string } | null {
-	const maxWidth = Math.min(3, fields.length);
+	const maxWidth = Math.min(3, fields.length - 1);
 	for (let width = maxWidth; width >= 1; width--) {
 		const index = fields.length - width;
+		if (index <= 0) continue;
 		const suffix = canonicalAuthorCredential(fields.slice(index).join(''));
 		if (suffix) return { index, suffix };
 	}
@@ -285,7 +318,7 @@ function formatAuthorNamePart(author: string): string {
 			parts.push(`${field.toUpperCase()}.`);
 			continue;
 		}
-		if (index === 0 && /^[A-Z]{2,4}$/.test(field)) {
+		if (shouldSplitInitialRun(fields, index)) {
 			parts.push(...field.split('').map((letter) => `${letter}.`));
 			continue;
 		}
