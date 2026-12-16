@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/xml"
@@ -16,9 +17,36 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/microcosm-cc/bluemonday"
 )
+
+const calibreConvertTimeout = 5 * time.Minute
+
+type keyedMutex struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func newKeyedMutex() *keyedMutex {
+	return &keyedMutex{locks: make(map[string]*sync.Mutex)}
+}
+
+func (k *keyedMutex) lock(key string) func() {
+	k.mu.Lock()
+	m, ok := k.locks[key]
+	if !ok {
+		m = &sync.Mutex{}
+		k.locks[key] = m
+	}
+	k.mu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+var processedBookLocks = newKeyedMutex()
 
 // ConversionResult is the canonical processed representation for text-first ebooks.
 type ConversionResult struct {
@@ -168,12 +196,23 @@ func ensureProcessedTextBook(bookID, filePath, format string) (*ConversionResult
 		}
 	}
 
+	unlock := processedBookLocks.lock(paths.BaseDir)
+	defer unlock()
+
+	// Re-check cache after acquiring per-book lock so concurrent callers
+	// reuse the result computed by the first request.
+	if isProcessedTextBookCacheValid(paths, filePath) {
+		result, err := loadProcessedTextBook(paths)
+		if err == nil && hasUsableProcessedContent(result) {
+			return result, nil
+		}
+	}
+
 	return processTextBookWithCalibre(bookID, filePath, format, paths)
 }
 
 func isProcessedTextBookCacheValid(paths textBookCachePaths, sourcePath string) bool {
 	requiredPaths := []string{
-		paths.NormalizedEPUB,
 		paths.HTMLCachePath,
 		paths.TextCachePath,
 		paths.TocCachePath,
@@ -191,6 +230,9 @@ func isProcessedTextBookCacheValid(paths textBookCachePaths, sourcePath string) 
 		if info.ModTime().Unix() > newestCacheModTime {
 			newestCacheModTime = info.ModTime().Unix()
 		}
+	}
+	if info, err := os.Stat(paths.NormalizedEPUB); err == nil && info.ModTime().Unix() > newestCacheModTime {
+		newestCacheModTime = info.ModTime().Unix()
 	}
 
 	sourceInfo, err := os.Stat(sourcePath)
@@ -226,12 +268,17 @@ func loadProcessedTextBook(paths textBookCachePaths) (*ConversionResult, error) 
 		_ = json.Unmarshal(data, &metadata)
 	}
 
+	epubPath := ""
+	if info, err := os.Stat(paths.NormalizedEPUB); err == nil && !info.IsDir() {
+		epubPath = paths.NormalizedEPUB
+	}
+
 	return &ConversionResult{
 		HTMLContent: string(htmlContent),
 		PlainText:   string(plainText),
 		TOC:         toc,
 		CSSPath:     paths.CSSCachePath,
-		EPUBPath:    paths.NormalizedEPUB,
+		EPUBPath:    epubPath,
 		Metadata:    metadata,
 	}, nil
 }
@@ -271,6 +318,37 @@ func processTextBookWithCalibre(bookID, filePath, format string, paths textBookC
 	return writeProcessedTextBookCache(result, paths)
 }
 
+func writeFileAtomically(targetPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
 func writeProcessedTextBookCache(result *ConversionResult, paths textBookCachePaths) (*ConversionResult, error) {
 	if !hasUsableProcessedContent(result) {
 		return nil, fmt.Errorf("converted book did not contain readable text")
@@ -279,23 +357,23 @@ func writeProcessedTextBookCache(result *ConversionResult, paths textBookCachePa
 		result.CSSPath = paths.CSSCachePath
 	}
 	if _, err := os.Stat(result.CSSPath); err != nil {
-		if writeErr := os.WriteFile(result.CSSPath, []byte("/* No preserved styles available */"), 0644); writeErr != nil {
+		if writeErr := writeFileAtomically(result.CSSPath, []byte("/* No preserved styles available */"), 0o644); writeErr != nil {
 			return nil, fmt.Errorf("failed to write CSS cache: %w", writeErr)
 		}
 	}
-	if err := os.WriteFile(paths.HTMLCachePath, []byte(result.HTMLContent), 0644); err != nil {
+	if err := writeFileAtomically(paths.HTMLCachePath, []byte(result.HTMLContent), 0o644); err != nil {
 		return nil, fmt.Errorf("failed to write HTML cache: %w", err)
 	}
-	if err := os.WriteFile(paths.TextCachePath, []byte(result.PlainText), 0644); err != nil {
+	if err := writeFileAtomically(paths.TextCachePath, []byte(result.PlainText), 0o644); err != nil {
 		return nil, fmt.Errorf("failed to write text cache: %w", err)
 	}
 	if tocData, err := json.Marshal(result.TOC); err == nil {
-		_ = os.WriteFile(paths.TocCachePath, tocData, 0644)
+		_ = writeFileAtomically(paths.TocCachePath, tocData, 0o644)
 	}
 	if metaData, err := json.Marshal(result.Metadata); err == nil {
-		_ = os.WriteFile(paths.MetaCachePath, metaData, 0644)
+		_ = writeFileAtomically(paths.MetaCachePath, metaData, 0o644)
 	}
-	if err := os.WriteFile(paths.VersionPath, []byte(processedTextBookCacheVersion), 0644); err != nil {
+	if err := writeFileAtomically(paths.VersionPath, []byte(processedTextBookCacheVersion), 0o644); err != nil {
 		return nil, fmt.Errorf("failed to write cache version: %w", err)
 	}
 
@@ -341,7 +419,9 @@ func convertBookToPlainText(filePath string) (string, error) {
 	defer os.RemoveAll(tempDir)
 
 	outputPath := filepath.Join(tempDir, "book.txt")
-	cmd := exec.Command(calibrePath, filePath, outputPath)
+	ctx, cancel := context.WithTimeout(context.Background(), calibreConvertTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, calibrePath, filePath, outputPath)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -380,15 +460,30 @@ func plainTextToHTML(text string) string {
 }
 
 func convertWithCalibre(filePath, outputEPUB string) error {
+	return convertWithCalibreContext(context.Background(), filePath, outputEPUB)
+}
+
+func convertWithCalibreContext(parentCtx context.Context, filePath, outputEPUB string) error {
 	calibrePath, err := exec.LookPath("ebook-convert")
 	if err != nil {
 		return fmt.Errorf("ebook-convert not found. Please ensure Calibre is installed")
 	}
 
-	tmpOutput := strings.TrimSuffix(outputEPUB, filepath.Ext(outputEPUB)) + ".tmp" + filepath.Ext(outputEPUB)
+	ext := filepath.Ext(outputEPUB)
+	if ext == "" {
+		ext = ".epub"
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(outputEPUB), ".convert-*"+ext)
+	if err != nil {
+		return fmt.Errorf("failed to create temporary conversion path: %w", err)
+	}
+	tmpOutput := tmpFile.Name()
+	tmpFile.Close()
 	_ = os.Remove(tmpOutput)
 
-	cmd := exec.Command(calibrePath, filePath, tmpOutput)
+	ctx, cancel := context.WithTimeout(parentCtx, calibreConvertTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, calibrePath, filePath, tmpOutput)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 
@@ -399,6 +494,7 @@ func convertWithCalibre(filePath, outputEPUB string) error {
 	}
 
 	if err := os.Rename(tmpOutput, outputEPUB); err != nil {
+		_ = os.Remove(tmpOutput)
 		return fmt.Errorf("failed to finalize normalized epub: %w", err)
 	}
 

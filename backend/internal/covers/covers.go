@@ -336,7 +336,28 @@ func SaveCoverBytes(coversPath string, bookID int64, data []byte) (string, error
 
 	ext := DetectExtension(data)
 	coverPath := filepath.Join(coversPath, fmt.Sprintf("%d%s", bookID, ext))
-	if err := os.WriteFile(coverPath, data, 0o644); err != nil {
+
+	tmp, err := os.CreateTemp(coversPath, fmt.Sprintf(".cover-%d-*%s", bookID, ext))
+	if err != nil {
+		return "", fmt.Errorf("failed to create temp cover file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("failed to write cover: %w", err)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("failed to set cover permissions: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("failed to close temp cover file: %w", err)
+	}
+	if err := os.Rename(tmpPath, coverPath); err != nil {
+		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("failed to save cover: %w", err)
 	}
 
