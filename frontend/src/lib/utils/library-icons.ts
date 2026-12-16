@@ -88,12 +88,160 @@ export const TABLER_LIBRARY_ICONS: LibraryIconDefinition[] = tablerNames.map(nam
 }));
 const tablerIconsByName = new Map(TABLER_LIBRARY_ICONS.map(icon => [icon.name, icon]));
 
+const ALLOWED_SVG_TAGS = new Set([
+	'svg', 'g', 'path', 'circle', 'ellipse', 'rect', 'line', 'polyline', 'polygon',
+	'defs', 'clippath', 'mask', 'lineargradient', 'radialgradient', 'stop', 'symbol',
+	'use', 'title', 'desc', 'image'
+]);
+
+const DROP_SUBTREE_TAGS = new Set([
+	'script', 'foreignobject', 'style', 'iframe', 'object', 'embed', 'applet',
+	'audio', 'video', 'canvas', 'template', 'noscript', 'textarea', 'xmp'
+]);
+
+const ALLOWED_SVG_ATTRS = new Set([
+	'xmlns', 'xmlns:xlink', 'viewbox', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2',
+	'cx', 'cy', 'r', 'rx', 'ry', 'd', 'points', 'fill', 'fill-opacity', 'fill-rule',
+	'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit',
+	'stroke-dasharray', 'stroke-dashoffset', 'stroke-opacity', 'opacity', 'color',
+	'transform', 'transform-origin', 'preserveaspectratio', 'id', 'class', 'role',
+	'aria-hidden', 'aria-label', 'focusable', 'clip-path', 'clip-rule', 'mask',
+	'offset', 'stop-color', 'stop-opacity', 'gradientunits', 'gradienttransform',
+	'spreadmethod', 'fx', 'fy', 'fr', 'style', 'href', 'xlink:href', 'vector-effect',
+	'paint-order', 'shape-rendering'
+]);
+
+function isSafeSvgHref(tagName: string, rawValue: string): boolean {
+	const value = rawValue.trim();
+	if (!value) return false;
+	if (tagName === 'image') {
+		return isPngIconDataUrl(value);
+	}
+	if (tagName === 'use') {
+		return /^#[a-zA-Z_][\w:-]*$/.test(value) || /^\/icons\/[a-zA-Z0-9/_-]+\.svg#[a-zA-Z0-9_-]+$/.test(value);
+	}
+	return false;
+}
+
+function isSafeSvgStyle(rawValue: string): boolean {
+	const normalized = rawValue.replace(/\/\*[\s\S]*?\*\//g, '').toLowerCase();
+	return !/(?:url\s*\(|expression\s*\(|@import|javascript:|vbscript:|behavior\s*:|-moz-binding)/i.test(normalized);
+}
+
+function sanitizeSvgAttributes(tagName: string, rawAttrs: string): string {
+	const kept: string[] = [];
+	const attrRegex = /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+	let match: RegExpExecArray | null;
+	while ((match = attrRegex.exec(rawAttrs)) !== null) {
+		const origName = match[1];
+		const lowerName = origName.toLowerCase();
+		if (lowerName.startsWith('on') || !ALLOWED_SVG_ATTRS.has(lowerName)) {
+			continue;
+		}
+		const val = match[2] ?? match[3] ?? match[4] ?? '';
+		if (lowerName === 'href' || lowerName === 'xlink:href') {
+			if (!isSafeSvgHref(tagName, val)) continue;
+		} else if (lowerName === 'style') {
+			if (!isSafeSvgStyle(val)) continue;
+		} else if (/(?:javascript|vbscript|data\s*:\s*text\/html|data\s*:\s*image\/svg)/i.test(val)) {
+			continue;
+		}
+		const quote = match[3] !== undefined && match[2] === undefined ? "'" : '"';
+		const escapedVal = quote === '"' ? val.replace(/"/g, '&quot;') : val.replace(/'/g, '&#39;');
+		kept.push(`${origName}=${quote}${escapedVal}${quote}`);
+	}
+	return kept.length > 0 ? ' ' + kept.join(' ') : '';
+}
+
 export function sanitizeSvgMarkup(svg: string): string {
-	return svg
-		.replace(/<script[\s\S]*?<\/script>/gi, '')
-		.replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-		.replace(/<style[\s\S]*?<\/style>/gi, '')
+	if (!svg || !svg.trim()) return '';
+	// Strip XML comments, DOCTYPE/ENTITY declarations, CDATA, and processing instructions.
+	let cleaned = svg
+		.replace(/<!--[\s\S]*?-->/g, '')
+		.replace(/<!\[CDATA\[[\s\S]*?\]\]>/gi, '')
+		.replace(/<!DOCTYPE[\s\S]*?>/gi, '')
+		.replace(/<\?[\s\S]*?\?>/g, '')
 		.trim();
+
+	let out = '';
+	let i = 0;
+	let skipDepth = 0;
+	let skipTag = '';
+
+	while (i < cleaned.length) {
+		const lt = cleaned.indexOf('<', i);
+		if (lt === -1) {
+			if (skipDepth === 0) out += cleaned.slice(i);
+			break;
+		}
+		if (skipDepth === 0 && lt > i) {
+			out += cleaned.slice(i, lt);
+		}
+		// Find matching '>' respecting quoted attribute strings
+		let gt = -1;
+		let quoteChar = '';
+		for (let j = lt + 1; j < cleaned.length; j++) {
+			const ch = cleaned[j];
+			if (quoteChar) {
+				if (ch === quoteChar) quoteChar = '';
+			} else if (ch === '"' || ch === "'") {
+				quoteChar = ch;
+			} else if (ch === '>') {
+				gt = j;
+				break;
+			}
+		}
+		if (gt === -1) {
+			// Unterminated tag: drop remainder safely
+			break;
+		}
+
+		const rawTag = cleaned.slice(lt + 1, gt).trim();
+		i = gt + 1;
+		if (!rawTag || rawTag.startsWith('!')) continue;
+
+		const isClosing = rawTag.startsWith('/');
+		const isSelfClosing = !isClosing && rawTag.endsWith('/');
+		const inner = rawTag.replace(/^\/+/, '').replace(/\/+$/, '').trim();
+		const nameMatch = /^([a-zA-Z][\w:-]*)/.exec(inner);
+		if (!nameMatch) continue;
+		const origTagName = nameMatch[1];
+		const lowerTagName = origTagName.toLowerCase();
+
+		if (skipDepth > 0) {
+			if (lowerTagName === skipTag) {
+				if (isClosing) skipDepth--;
+				else if (!isSelfClosing) skipDepth++;
+			}
+			continue;
+		}
+
+		if (DROP_SUBTREE_TAGS.has(lowerTagName)) {
+			if (!isClosing && !isSelfClosing) {
+				skipTag = lowerTagName;
+				skipDepth = 1;
+			}
+			continue;
+		}
+
+		if (!ALLOWED_SVG_TAGS.has(lowerTagName)) {
+			continue;
+		}
+
+		if (isClosing) {
+			out += `</${origTagName}>`;
+		} else {
+			const rawAttrs = inner.slice(origTagName.length);
+			const safeAttrs = sanitizeSvgAttributes(lowerTagName, rawAttrs);
+			out += `<${origTagName}${safeAttrs}${isSelfClosing ? '/>' : '>'}`;
+		}
+	}
+
+	const result = out.trim();
+	if (!/^<svg[\s>]/i.test(result)) {
+		return '';
+	}
+	return result;
 }
 
 export function serializeCustomLibraryIcon(name: string, svg: string, useThemeColor?: boolean): string {

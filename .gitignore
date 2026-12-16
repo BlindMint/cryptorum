@@ -24,6 +24,7 @@ coverage.out
 # Runtime data, generated media, and mounted library folders
 data/
 covers/
+!backend/internal/covers/
 thumb/
 books/
 bookdrop/

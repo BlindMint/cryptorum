@@ -405,6 +405,24 @@ func convertWithCalibre(filePath, outputEPUB string) error {
 	return nil
 }
 
+const (
+	maxEPUBEntries    = 10_000
+	maxEPUBEntryBytes = 64 << 20
+	maxEPUBTotalBytes = 512 << 20
+)
+
+func resolveContainedPath(rootDir, baseDir, relPath string) (string, error) {
+	if strings.TrimSpace(relPath) == "" {
+		return "", fmt.Errorf("empty relative path")
+	}
+	cleanedRoot := filepath.Clean(rootDir)
+	joined := filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(relPath)))
+	if joined != cleanedRoot && !strings.HasPrefix(joined, cleanedRoot+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes exploded EPUB root: %s", relPath)
+	}
+	return joined, nil
+}
+
 func unzipEPUB(epubPath, destDir string) error {
 	reader, err := zip.OpenReader(epubPath)
 	if err != nil {
@@ -412,11 +430,16 @@ func unzipEPUB(epubPath, destDir string) error {
 	}
 	defer reader.Close()
 
+	if len(reader.File) > maxEPUBEntries {
+		return fmt.Errorf("epub archive has too many entries (%d > %d)", len(reader.File), maxEPUBEntries)
+	}
+
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return err
 	}
 
 	cleanDest := filepath.Clean(destDir)
+	var totalBytes int64
 	for _, f := range reader.File {
 		targetPath := filepath.Join(destDir, f.Name)
 		cleanTarget := filepath.Clean(targetPath)
@@ -444,13 +467,26 @@ func unzipEPUB(epubPath, destDir string) error {
 			rc.Close()
 			return err
 		}
-		if _, err := io.Copy(dst, rc); err != nil {
-			dst.Close()
-			rc.Close()
-			return err
+		remaining := int64(maxEPUBTotalBytes) - totalBytes
+		if remaining < 0 {
+			remaining = 0
 		}
+		limit := int64(maxEPUBEntryBytes)
+		if remaining < limit {
+			limit = remaining
+		}
+		written, err := io.Copy(dst, io.LimitReader(rc, limit+1))
 		dst.Close()
 		rc.Close()
+		if err != nil {
+			_ = os.Remove(cleanTarget)
+			return err
+		}
+		if written > limit {
+			_ = os.Remove(cleanTarget)
+			return fmt.Errorf("epub archive exceeds extraction size limit")
+		}
+		totalBytes += written
 	}
 
 	return nil
@@ -510,7 +546,10 @@ func loadExplodedOPF(explodedDir string) (string, *OPFDocument, error) {
 		return "", nil, fmt.Errorf("no rootfile found in container.xml")
 	}
 
-	opfPath := filepath.Join(explodedDir, filepath.FromSlash(container.Rootfiles[0].FullPath))
+	opfPath, err := resolveContainedPath(explodedDir, explodedDir, container.Rootfiles[0].FullPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid OPF path in container.xml: %w", err)
+	}
 	opfData, err := os.ReadFile(opfPath)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to read OPF file: %w", err)
@@ -558,7 +597,10 @@ func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID
 			continue
 		}
 
-		sectionPath := filepath.Join(opfDir, filepath.FromSlash(item.Href))
+		sectionPath, err := resolveContainedPath(explodedDir, opfDir, item.Href)
+		if err != nil {
+			continue
+		}
 		data, err := os.ReadFile(sectionPath)
 		if err != nil {
 			continue
@@ -627,7 +669,10 @@ func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string)
 
 	for _, item := range pkg.Manifest.Items {
 		if strings.Contains(item.MediaType, "ncx") {
-			ncxPath := filepath.Join(opfDir, filepath.FromSlash(item.Href))
+			ncxPath, err := resolveContainedPath(explodedDir, opfDir, item.Href)
+			if err != nil {
+				continue
+			}
 			if toc, err := parseNCXFile(ncxPath); err == nil {
 				return toc, nil
 			}
@@ -636,7 +681,10 @@ func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string)
 
 	for _, item := range pkg.Manifest.Items {
 		if strings.Contains(item.Properties, "nav") || strings.Contains(item.Href, "nav") {
-			navPath := filepath.Join(opfDir, filepath.FromSlash(item.Href))
+			navPath, err := resolveContainedPath(explodedDir, opfDir, item.Href)
+			if err != nil {
+				continue
+			}
 			if toc, err := parseNavDocument(navPath); err == nil && len(toc) > 0 {
 				return toc, nil
 			}
@@ -720,7 +768,9 @@ func buildCombinedStylesheet(explodedDir, opfPath string, pkg *OPFDocument, outp
 
 	for _, item := range pkg.Manifest.Items {
 		if strings.Contains(strings.ToLower(item.MediaType), "css") || strings.HasSuffix(strings.ToLower(item.Href), ".css") {
-			cssFiles = append(cssFiles, filepath.Join(opfDir, filepath.FromSlash(item.Href)))
+			if cssPath, err := resolveContainedPath(explodedDir, opfDir, item.Href); err == nil {
+				cssFiles = append(cssFiles, cssPath)
+			}
 		}
 	}
 

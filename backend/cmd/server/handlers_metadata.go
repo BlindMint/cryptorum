@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -1690,6 +1694,94 @@ func extractWikidataIdentifiers(candidate *MetadataCandidate, claims map[string]
 	}
 }
 
+func isPublicExternalIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() || addr.IsInterfaceLocalMulticast() {
+		return false
+	}
+	// Also block carrier-grade NAT (100.64.0.0/10) and benchmark/documentation ranges.
+	if addr.Is4() {
+		b := addr.As4()
+		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+			return false
+		}
+		if b[0] == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func validateExternalCoverURL(rawURL string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, fmt.Errorf("invalid cover URL: %w", err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("cover URL scheme must be http or https")
+	}
+	host := strings.TrimSpace(parsed.Hostname())
+	if host == "" {
+		return nil, fmt.Errorf("cover URL host is required")
+	}
+	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return nil, fmt.Errorf("cover URL host is not allowed")
+	}
+	if ip := net.ParseIP(host); ip != nil && !isPublicExternalIP(ip) {
+		return nil, fmt.Errorf("cover URL IP is not allowed")
+	}
+	return parsed, nil
+}
+
+func newSafeCoverHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no IP addresses resolved for cover host")
+			}
+			var allowedIP net.IP
+			for _, ipAddr := range ips {
+				if !isPublicExternalIP(ipAddr.IP) {
+					return nil, fmt.Errorf("cover download blocked for non-public IP address")
+				}
+				if allowedIP == nil {
+					allowedIP = ipAddr.IP
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(allowedIP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many cover download redirects")
+			}
+			if _, err := validateExternalCoverURL(req.URL.String()); err != nil {
+				return err
+			}
+			return nil
+		},
+	}
+}
+
 // downloadCover downloads a cover image for a book
 func downloadCover(bookID int64, coverURL string, overrideLocked bool, actorUserID int64) error {
 	preflight, exists, err := metaprotection.LoadSnapshot(appDB.DB, bookID)
@@ -1707,7 +1799,11 @@ func downloadCover(bookID int64, coverURL string, overrideLocked bool, actorUser
 		}
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	if _, err := validateExternalCoverURL(coverURL); err != nil {
+		return err
+	}
+
+	client := newSafeCoverHTTPClient()
 	resp, err := client.Get(coverURL)
 	if err != nil {
 		return err
@@ -1717,9 +1813,13 @@ func downloadCover(bookID int64, coverURL string, overrideLocked bool, actorUser
 		return fmt.Errorf("cover download failed with status %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	const maxCoverBytes = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(data) > maxCoverBytes {
+		return fmt.Errorf("cover image exceeds 16 MB limit")
 	}
 
 	settings := covers.LoadSettings(appDB.DB)
@@ -1939,7 +2039,14 @@ func UploadBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseMultipartForm(16 << 20); err != nil {
+	const maxCoverUploadBytes = 16 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxCoverUploadBytes+(1<<20))
+	if err := r.ParseMultipartForm(maxCoverUploadBytes); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			errorResponse(w, http.StatusRequestEntityTooLarge, "Cover upload must be under 16 MB")
+			return
+		}
 		errorResponse(w, http.StatusBadRequest, "Cover upload must be a multipart image under 16 MB")
 		return
 	}
@@ -1950,15 +2057,19 @@ func UploadBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	contentType := header.Header.Get("Content-Type")
-	if !strings.HasPrefix(contentType, "image/") {
-		errorResponse(w, http.StatusBadRequest, "Cover file must be an image")
+	contentType := strings.ToLower(strings.TrimSpace(header.Header.Get("Content-Type")))
+	if !strings.HasPrefix(contentType, "image/") || strings.Contains(contentType, "svg") {
+		errorResponse(w, http.StatusBadRequest, "Cover file must be a raster image (JPEG, PNG, GIF, or WebP)")
 		return
 	}
 
-	data, err := io.ReadAll(io.LimitReader(file, 16<<20))
+	data, err := io.ReadAll(io.LimitReader(file, maxCoverUploadBytes+1))
 	if err != nil || len(data) == 0 {
 		errorResponse(w, http.StatusBadRequest, "Failed to read cover image")
+		return
+	}
+	if len(data) > maxCoverUploadBytes {
+		errorResponse(w, http.StatusRequestEntityTooLarge, "Cover image must be under 16 MB")
 		return
 	}
 
@@ -1970,6 +2081,10 @@ func UploadBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 
 	coverPath, err := covers.SaveCoverBytes(appConfig.GetCoversPath(), bookIDInt, processed)
 	if err != nil || coverPath == "" {
+		if err != nil && strings.Contains(err.Error(), "unsupported cover image data") {
+			errorResponse(w, http.StatusBadRequest, "Cover file must be a valid JPEG, PNG, GIF, or WebP image")
+			return
+		}
 		slog.Error("Failed to save custom cover", "bookID", bookIDInt, "error", err)
 		errorResponse(w, http.StatusInternalServerError, "Failed to save custom cover")
 		return

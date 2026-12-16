@@ -333,23 +333,26 @@ func readValidZipEntry(reader *zip.ReadCloser, path string) []byte {
 	return nil
 }
 
+const (
+	maxCoverExtractBytes = 32 << 20
+	maxCoverImagePixels  = 100_000_000
+	maxCoverImageDim     = 20_000
+)
+
 func isRenderableCoverData(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
 
-	if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
-		return true
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		return cfg.Width > 0 && cfg.Height > 0 &&
+			cfg.Width <= maxCoverImageDim && cfg.Height <= maxCoverImageDim &&
+			int64(cfg.Width)*int64(cfg.Height) <= maxCoverImagePixels
 	}
 	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
 		return true
 	}
-
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
-		return false
-	}
-	return strings.Contains(strings.ToLower(string(trimmed)), "<svg")
+	return false
 }
 
 func extractPDFMetadata(filePath string) (*BookMetadata, error) {
@@ -757,9 +760,12 @@ func extractBestZipComicCover(files []*zip.File, comicInfo comicInfoXML, options
 		if err != nil {
 			continue
 		}
-		data, err := io.ReadAll(rc)
+		data, err := io.ReadAll(io.LimitReader(rc, maxCoverExtractBytes+1))
 		rc.Close()
-		if err == nil && isRenderableCoverData(data) {
+		if err != nil || len(data) > maxCoverExtractBytes {
+			continue
+		}
+		if isRenderableCoverData(data) {
 			if candidate.firstPageFallback {
 				return cropComicSpreadFallbackCover(data, options.ComicSpreadFallbackSide)
 			}
@@ -1089,7 +1095,9 @@ func cropComicSpreadFallbackCover(data []byte, side string) []byte {
 	}
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > maxCoverImageDim || cfg.Height > maxCoverImageDim ||
+		int64(cfg.Width)*int64(cfg.Height) > maxCoverImagePixels {
 		return data
 	}
 	if float64(cfg.Width)/float64(cfg.Height) < comicSpreadFallbackAspectThreshold {
