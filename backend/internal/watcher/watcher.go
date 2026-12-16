@@ -44,16 +44,16 @@ func New(db *sql.DB, dataPath string, bookdropPath string, onFileAdded func(path
 
 // Start starts watching directories
 func (w *Watcher) Start(libraryPaths []string) error {
-	// Watch library paths
+	// Watch library paths without auto-creating missing mountpoints/directories.
 	for _, path := range libraryPaths {
-		if err := w.addWatch(path); err != nil {
-			slog.Error("Failed to watch library path", "path", path, "error", err)
+		if err := w.addWatch(path, false); err != nil {
+			slog.Warn("Skipping unavailable library watch path", "path", path, "error", err)
 		}
 	}
 
-	// Watch bookdrop path
+	// Watch bookdrop path (create local bookdrop directory if configured and missing).
 	if w.bookdropPath != "" {
-		if err := w.addWatch(w.bookdropPath); err != nil {
+		if err := w.addWatch(w.bookdropPath, true); err != nil {
 			slog.Error("Failed to watch bookdrop path", "path", w.bookdropPath, "error", err)
 		}
 	}
@@ -64,11 +64,22 @@ func (w *Watcher) Start(libraryPaths []string) error {
 	return nil
 }
 
-// addWatch adds a directory to the watcher
-func (w *Watcher) addWatch(path string) error {
-	// Create directory if it doesn't exist
-	if err := os.MkdirAll(path, 0755); err != nil {
-		return err
+// addWatch adds a directory to the watcher.
+// When createIfMissing is false, missing directories are not created so unmounted
+// drives or network volumes are never shadowed by empty local directories.
+func (w *Watcher) addWatch(path string, createIfMissing bool) error {
+	if createIfMissing {
+		if err := os.MkdirAll(path, 0755); err != nil {
+			return err
+		}
+	} else {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return os.ErrInvalid
+		}
 	}
 
 	// Add the directory to the watcher
@@ -96,8 +107,14 @@ func (w *Watcher) addWatch(path string) error {
 	return err
 }
 
-// Stop stops the watcher
+// Stop stops the watcher and cancels pending debounce timers.
 func (w *Watcher) Stop() {
+	w.mu.Lock()
+	for key, timer := range w.debounceTimers {
+		timer.Stop()
+		delete(w.debounceTimers, key)
+	}
+	w.mu.Unlock()
 	w.watcher.Close()
 }
 

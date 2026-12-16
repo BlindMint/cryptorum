@@ -500,6 +500,9 @@
 		const nextSelectionScope = currentSelectionScopeKey();
 		if (bulkSelectionRestored && activeBulkSelectionScope && activeBulkSelectionScope !== nextSelectionScope) {
 			clearBulkSelectionState();
+		} else if (selectAllMode === 'filtered') {
+			// Changing filters must exit 'filtered' mode so actions never apply to a different filter set.
+			selectAllMode = selectedBooks.size > 0 ? 'page' : 'none';
 		}
 		activeBulkSelectionScope = nextSelectionScope;
 		const nextAppliedSearch = $page.url.searchParams.get('q') || '';
@@ -1075,12 +1078,10 @@
 	function updateSelectAllMode() {
 		if (selectedBooks.size === 0) {
 			selectAllMode = 'none';
-		} else if (selectedBooks.size === books.length && books.length < totalBooks) {
-			selectAllMode = 'page'; // Selected all on page but not all in filtered set
-		} else if (selectedBooks.size === totalBooks) {
-			selectAllMode = 'filtered'; // Selected all in filtered set
 		} else {
-			selectAllMode = 'page'; // Partial selection on page
+			// Explicit per-book selections must stay ID-based ('page') and never
+			// silently upgrade to 'filtered' (filter-based bulk operations).
+			selectAllMode = 'page';
 		}
 	}
 

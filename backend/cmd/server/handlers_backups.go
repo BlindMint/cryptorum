@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/robfig/cron/v3"
 
+	"cryptorum/internal/auth"
 	"cryptorum/internal/db"
 	"cryptorum/internal/scanner"
 )
@@ -215,26 +217,53 @@ func RestoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("Starting backup restore", "backup", backupName)
 
+	// Stage and validate the backup file before touching the live database.
+	dbPath := appConfig.GetDBPath()
+	stagedPath, err := stageAndValidateBackup(backupPath, dbPath)
+	if err != nil {
+		slog.Error("Backup validation failed before restore", "backup", backupName, "error", err)
+		errorResponse(w, http.StatusBadRequest, "Backup file is not a valid SQLite database")
+		return
+	}
+	defer os.Remove(stagedPath)
+
+	watcherWasRunning := appWatcher != nil
+	if appWatcher != nil {
+		appWatcher.Stop()
+		appWatcher = nil
+	}
+
 	oldDB := appDB
 	if oldDB != nil {
 		_ = oldDB.Close()
 	}
 
-	if err := replaceDatabaseFile(backupPath, appConfig.GetDBPath()); err != nil {
+	preRestorePath, err := swapDatabaseFile(stagedPath, dbPath)
+	if err != nil {
 		slog.Error("Failed to replace database file", "backup", backupName, "error", err)
+		if reopened, reopenErr := db.New(appConfig.Server.DataPath); reopenErr == nil {
+			rebindDatabaseRuntime(reopened, watcherWasRunning)
+		}
 		errorResponse(w, http.StatusInternalServerError, "Failed to restore backup")
 		return
 	}
 
 	newDB, err := db.New(appConfig.Server.DataPath)
 	if err != nil {
-		slog.Error("Failed to reopen database after restore", "backup", backupName, "error", err)
+		slog.Error("Failed to reopen database after restore; rolling back", "backup", backupName, "error", err)
+		rollbackDatabaseFile(preRestorePath, dbPath)
+		if reopened, reopenErr := db.New(appConfig.Server.DataPath); reopenErr == nil {
+			rebindDatabaseRuntime(reopened, watcherWasRunning)
+		}
 		errorResponse(w, http.StatusInternalServerError, "Failed to reopen database after restore")
 		return
 	}
 
-	appDB = newDB
-	appScanner = scanner.New(appDB.DB, appConfig.Server.DataPath, appConfig.GetCoversPath())
+	if preRestorePath != "" {
+		_ = os.Remove(preRestorePath)
+	}
+
+	rebindDatabaseRuntime(newDB, watcherWasRunning)
 
 	if _, err := ensureBootstrapUser(); err != nil {
 		slog.Warn("Failed to re-ensure bootstrap user after restore", "error", err)
@@ -257,6 +286,23 @@ func RestoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 		"status": "restored",
 		"backup": backupName,
 	})
+}
+
+func rebindDatabaseRuntime(newDB *db.DB, restartWatcher bool) {
+	appDB = newDB
+	appScanner = scanner.NewWithWorkers(
+		appDB.DB,
+		appConfig.Server.DataPath,
+		appConfig.GetCoversPath(),
+		appConfig.Scan.PreparationWorkers,
+	)
+	if sessionStore != nil {
+		sessionStore = auth.NewStore(appDB.DB, appConfig.Auth.SessionDuration)
+		sessionStore.CleanupExpired()
+	}
+	if restartWatcher {
+		initializeWatcher()
+	}
 }
 
 func DeleteBackupHandler(w http.ResponseWriter, r *http.Request) {
@@ -503,48 +549,94 @@ func resolveBackupPath(name string) (string, error) {
 	return fullPath, nil
 }
 
-func replaceDatabaseFile(sourcePath, destinationPath string) error {
+func stageAndValidateBackup(sourcePath, destinationPath string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(destinationPath), 0755); err != nil {
-		return err
-	}
-
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Remove(destinationPath + suffix)
+		return "", err
 	}
 
 	source, err := os.Open(sourcePath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer source.Close()
 
-	tmpPath := destinationPath + ".restore.tmp"
+	// Verify SQLite header before copying full file.
+	header := make([]byte, 16)
+	if _, err := io.ReadFull(source, header); err != nil || string(header) != "SQLite format 3\x00" {
+		return "", fmt.Errorf("invalid sqlite file header")
+	}
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+
+	tmpPath := fmt.Sprintf("%s.restore.%d.tmp", destinationPath, time.Now().UnixNano())
 	target, err := os.Create(tmpPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if _, err := io.Copy(target, source); err != nil {
 		target.Close()
 		_ = os.Remove(tmpPath)
-		return err
+		return "", err
 	}
 	if err := target.Sync(); err != nil {
 		target.Close()
 		_ = os.Remove(tmpPath)
-		return err
+		return "", err
 	}
 	if err := target.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return err
+		return "", err
 	}
 
-	if err := os.Rename(tmpPath, destinationPath); err != nil {
+	// Verify SQLite integrity on the staged copy before touching the live DB.
+	probe, err := sql.Open("sqlite", "file:"+tmpPath+"?mode=ro")
+	if err != nil {
 		_ = os.Remove(tmpPath)
-		return err
+		return "", err
+	}
+	var checkResult string
+	checkErr := probe.QueryRow("PRAGMA quick_check").Scan(&checkResult)
+	_ = probe.Close()
+	if checkErr != nil || !strings.EqualFold(strings.TrimSpace(checkResult), "ok") {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("sqlite quick_check failed: %v (%s)", checkErr, checkResult)
 	}
 
-	return nil
+	return tmpPath, nil
+}
+
+func swapDatabaseFile(stagedPath, destinationPath string) (string, error) {
+	var preRestorePath string
+	if _, err := os.Stat(destinationPath); err == nil {
+		preRestorePath = fmt.Sprintf("%s.pre-restore.%d.bak", destinationPath, time.Now().UnixNano())
+		if err := os.Rename(destinationPath, preRestorePath); err != nil {
+			return "", err
+		}
+	}
+
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(destinationPath + suffix)
+	}
+
+	if err := os.Rename(stagedPath, destinationPath); err != nil {
+		if preRestorePath != "" {
+			_ = os.Rename(preRestorePath, destinationPath)
+		}
+		return "", err
+	}
+
+	return preRestorePath, nil
+}
+
+func rollbackDatabaseFile(preRestorePath, destinationPath string) {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(destinationPath + suffix)
+	}
+	if preRestorePath != "" {
+		_ = os.Rename(preRestorePath, destinationPath)
+	}
 }
 
 func pruneBackupFiles(keepLast int) error {

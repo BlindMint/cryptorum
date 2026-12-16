@@ -297,9 +297,9 @@ func buildBulkFilterQuery(user *AppUser, req bulkFilterRequest) (string, []inter
 			COALESCE(bm.asin, '') || ' ' ||
 			` + activeFileSearchTextSQL + `
 		)`
-		for _, token := range searchTokens(req.Query) {
-			conditions = append(conditions, searchText+" LIKE ?")
-			args = append(args, "%"+token+"%")
+		for _, token := range filterQueryTokens(req.Query) {
+			conditions = append(conditions, searchText+` LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeLikePattern(token)+"%")
 		}
 	}
 
@@ -806,9 +806,9 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 			COALESCE(bm.asin, '') || ' ' ||
 			` + activeFileSearchTextSQL + `
 		)`
-		for _, token := range searchTokens(searchQuery) {
-			conditions = append(conditions, searchText+" LIKE ?")
-			args = append(args, "%"+token+"%")
+		for _, token := range filterQueryTokens(searchQuery) {
+			conditions = append(conditions, searchText+` LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeLikePattern(token)+"%")
 		}
 	}
 
@@ -1105,9 +1105,9 @@ func buildBookListQuery(r *http.Request, current *AppUser) bookListQuery {
 			COALESCE(bm.asin, '') || ' ' ||
 			` + activeFileSearchTextSQL + `
 		)`
-		for _, token := range searchTokens(searchQuery) {
-			conditions = append(conditions, searchText+" LIKE ?")
-			args = append(args, "%"+token+"%")
+		for _, token := range filterQueryTokens(searchQuery) {
+			conditions = append(conditions, searchText+` LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeLikePattern(token)+"%")
 		}
 	}
 
@@ -1665,6 +1665,37 @@ func updateBookStatusHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func deleteBookInTx(tx *sql.Tx, bookID int64) (string, error) {
+	var coverPath string
+	_ = tx.QueryRow("SELECT COALESCE(cover_path, '') FROM book_metadata WHERE book_id = ?", bookID).Scan(&coverPath)
+
+	for _, stmt := range []string{
+		"DELETE FROM book_shelf WHERE book_id = ?",
+		"DELETE FROM annotation WHERE book_id = ?",
+		"DELETE FROM bookmark WHERE book_id = ?",
+		"DELETE FROM reading_session WHERE book_id = ?",
+		"DELETE FROM reading_progress WHERE book_id = ?",
+		"DELETE FROM notebook_entry WHERE book_id = ?",
+		"DELETE FROM bookdrop_file WHERE id IN (SELECT id FROM bookdrop_file WHERE path IN (SELECT path FROM book_file WHERE book_id = ?))",
+		"DELETE FROM book_metadata WHERE book_id = ?",
+		"DELETE FROM book_file WHERE book_id = ?",
+		"DELETE FROM book WHERE id = ?",
+	} {
+		if _, err := tx.Exec(stmt, bookID); err != nil {
+			return "", err
+		}
+	}
+
+	if coverPath != "" {
+		var remaining int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM book_metadata WHERE cover_path = ?", coverPath).Scan(&remaining); err == nil && remaining > 0 {
+			coverPath = ""
+		}
+	}
+
+	return coverPath, nil
+}
+
 // deleteBookHandler deletes a book and all associated data
 func deleteBookHandler(w http.ResponseWriter, r *http.Request) {
 	bookID := chi.URLParam(r, "bookID")
@@ -1684,32 +1715,27 @@ func deleteBookHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get cover path before deleting
-	var coverPath string
-	appDB.QueryRow("SELECT COALESCE(cover_path, '') FROM book_metadata WHERE book_id = ?", bookID).Scan(&coverPath)
+	tx, err := appDB.Begin()
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to start delete transaction")
+		return
+	}
+	defer tx.Rollback()
 
-	// Cascade delete in dependency order
-	for _, stmt := range []string{
-		"DELETE FROM book_shelf WHERE book_id = ?",
-		"DELETE FROM annotation WHERE book_id = ?",
-		"DELETE FROM bookmark WHERE book_id = ?",
-		"DELETE FROM reading_session WHERE book_id = ?",
-		"DELETE FROM reading_progress WHERE book_id = ?",
-		"DELETE FROM notebook_entry WHERE book_id = ?",
-		"DELETE FROM bookdrop_file WHERE id IN (SELECT id FROM bookdrop_file WHERE path IN (SELECT path FROM book_file WHERE book_id = ?))",
-		"DELETE FROM book_metadata WHERE book_id = ?",
-		"DELETE FROM book_file WHERE book_id = ?",
-		"DELETE FROM book WHERE id = ?",
-	} {
-		if _, err := appDB.Exec(stmt, bookID); err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete book")
-			return
-		}
+	coverPath, err := deleteBookInTx(tx, bookIDInt)
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to delete book")
+		return
 	}
 
-	// Remove cover file if present (best effort)
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to commit book deletion")
+		return
+	}
+
+	// Remove cover file if present and no longer referenced (best effort)
 	if coverPath != "" {
-		os.Remove(coverPath)
+		_ = os.Remove(coverPath)
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -1726,7 +1752,13 @@ func bulkDeleteBooksHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	authorizedIDs := make([]int64, 0, len(req.BookIDs))
+	seen := make(map[int64]bool, len(req.BookIDs))
 	for _, bookID := range req.BookIDs {
+		if seen[bookID] {
+			continue
+		}
+		seen[bookID] = true
 		allowed, err := canAccessBook(current, bookID)
 		if err != nil {
 			errorResponse(w, http.StatusInternalServerError, "Failed to verify book access")
@@ -1735,34 +1767,40 @@ func bulkDeleteBooksHandler(w http.ResponseWriter, r *http.Request) {
 		if !allowed {
 			continue
 		}
-
-		// Get cover path before deleting
-		var coverPath string
-		appDB.QueryRow("SELECT COALESCE(cover_path, '') FROM book_metadata WHERE book_id = ?", bookID).Scan(&coverPath)
-
-		// Cascade delete in dependency order
-		for _, stmt := range []string{
-			"DELETE FROM book_shelf WHERE book_id = ?",
-			"DELETE FROM annotation WHERE book_id = ?",
-			"DELETE FROM bookmark WHERE book_id = ?",
-			"DELETE FROM reading_session WHERE book_id = ?",
-			"DELETE FROM reading_progress WHERE book_id = ?",
-			"DELETE FROM notebook_entry WHERE book_id = ?",
-			"DELETE FROM bookdrop_file WHERE id IN (SELECT id FROM bookdrop_file WHERE path IN (SELECT path FROM book_file WHERE book_id = ?))",
-			"DELETE FROM book_metadata WHERE book_id = ?",
-			"DELETE FROM book_file WHERE book_id = ?",
-			"DELETE FROM book WHERE id = ?",
-		} {
-			appDB.Exec(stmt, bookID)
-		}
-
-		// Remove cover file if present (best effort)
-		if coverPath != "" {
-			os.Remove(coverPath)
-		}
+		authorizedIDs = append(authorizedIDs, bookID)
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]int{"deleted": len(req.BookIDs)})
+	tx, err := appDB.Begin()
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to start delete transaction")
+		return
+	}
+	defer tx.Rollback()
+
+	coverPaths := make([]string, 0, len(authorizedIDs))
+	deleted := 0
+	for _, bookID := range authorizedIDs {
+		coverPath, err := deleteBookInTx(tx, bookID)
+		if err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to delete books")
+			return
+		}
+		if coverPath != "" {
+			coverPaths = append(coverPaths, coverPath)
+		}
+		deleted++
+	}
+
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to commit book deletions")
+		return
+	}
+
+	for _, coverPath := range coverPaths {
+		_ = os.Remove(coverPath)
+	}
+
+	jsonResponse(w, http.StatusOK, map[string]int{"deleted": deleted})
 }
 
 // bulkDeleteByFilterHandler deletes books matching filter criteria
@@ -1782,39 +1820,52 @@ func bulkDeleteByFilterHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to find books")
 		return
 	}
-	defer rows.Close()
 
 	var bookIDs []int64
 	for rows.Next() {
 		var bookID int64
-		if err := rows.Scan(&bookID); err == nil {
-			bookIDs = append(bookIDs, bookID)
+		if err := rows.Scan(&bookID); err != nil {
+			rows.Close()
+			errorResponse(w, http.StatusInternalServerError, "Failed to scan matching books")
+			return
 		}
+		bookIDs = append(bookIDs, bookID)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		errorResponse(w, http.StatusInternalServerError, "Failed to read matching books")
+		return
+	}
+	rows.Close()
 
+	tx, err := appDB.Begin()
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to start delete transaction")
+		return
+	}
+	defer tx.Rollback()
+
+	coverPaths := make([]string, 0, len(bookIDs))
 	deleted := 0
 	for _, bookID := range bookIDs {
-		var coverPath string
-		appDB.QueryRow("SELECT COALESCE(cover_path, '') FROM book_metadata WHERE book_id = ?", bookID).Scan(&coverPath)
-
-		for _, stmt := range []string{
-			"DELETE FROM book_shelf WHERE book_id = ?",
-			"DELETE FROM annotation WHERE book_id = ?",
-			"DELETE FROM bookmark WHERE book_id = ?",
-			"DELETE FROM reading_session WHERE book_id = ?",
-			"DELETE FROM reading_progress WHERE book_id = ?",
-			"DELETE FROM notebook_entry WHERE book_id = ?",
-			"DELETE FROM book_metadata WHERE book_id = ?",
-			"DELETE FROM book_file WHERE book_id = ?",
-			"DELETE FROM book WHERE id = ?",
-		} {
-			appDB.Exec(stmt, bookID)
+		coverPath, err := deleteBookInTx(tx, bookID)
+		if err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to delete books")
+			return
 		}
-
 		if coverPath != "" {
-			os.Remove(coverPath)
+			coverPaths = append(coverPaths, coverPath)
 		}
 		deleted++
+	}
+
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to commit book deletions")
+		return
+	}
+
+	for _, coverPath := range coverPaths {
+		_ = os.Remove(coverPath)
 	}
 
 	jsonResponse(w, http.StatusOK, map[string]interface{}{"deleted": deleted, "filter_applied": true})
@@ -3377,44 +3428,17 @@ func deleteLibraryHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 
-	// Delete related data for each book (order matters due to foreign keys)
+	// Delete all books and associated foreign-key dependents for this library
+	coverPaths := make([]string, 0, len(bookIDs))
 	for _, bookID := range bookIDs {
-		_, err = tx.Exec(`DELETE FROM reading_progress WHERE book_id = ?`, bookID)
+		coverPath, err := deleteBookInTx(tx, bookID)
 		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete reading progress")
+			errorResponse(w, http.StatusInternalServerError, "Failed to delete library books")
 			return
 		}
-
-		_, err = tx.Exec(`DELETE FROM reading_session WHERE book_id = ?`, bookID)
-		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete reading sessions")
-			return
+		if coverPath != "" {
+			coverPaths = append(coverPaths, coverPath)
 		}
-
-		_, err = tx.Exec(`DELETE FROM book_shelf WHERE book_id = ?`, bookID)
-		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete book shelves")
-			return
-		}
-
-		_, err = tx.Exec(`DELETE FROM book_metadata WHERE book_id = ?`, bookID)
-		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete book metadata")
-			return
-		}
-
-		_, err = tx.Exec(`DELETE FROM book_file WHERE book_id = ?`, bookID)
-		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete book files")
-			return
-		}
-	}
-
-	// Delete all books for this library
-	_, err = tx.Exec(`DELETE FROM book WHERE library_id = ?`, libraryID)
-	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to delete books")
-		return
 	}
 
 	// Delete library paths
@@ -3434,6 +3458,10 @@ func deleteLibraryHandler(w http.ResponseWriter, r *http.Request) {
 	if err = tx.Commit(); err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to commit transaction")
 		return
+	}
+
+	for _, coverPath := range coverPaths {
+		_ = os.Remove(coverPath)
 	}
 
 	w.WriteHeader(http.StatusNoContent)

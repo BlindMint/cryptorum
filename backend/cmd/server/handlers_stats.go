@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -316,7 +317,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Tag distribution. GenreDistribution is kept as a legacy alias.
-	genreRows, _ := appDB.Query(`
+	genreRows, err := appDB.Query(`
 		SELECT COALESCE(bm.tags, '[]'), COALESCE(bm.genres, '[]')
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
@@ -324,6 +325,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		WHERE `+ownerClause+activeBookExists+`
 		  AND ((bm.tags IS NOT NULL AND bm.tags != '[]') OR (bm.genres IS NOT NULL AND bm.genres != '[]'))
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats tag distribution query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.TagDistribution = []GenreCount{}
 	for genreRows.Next() {
 		var tagsJSON string
@@ -362,7 +368,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	stats.GenreDistribution = stats.TagDistribution
 
 	// Author distribution
-	authorRows, _ := appDB.Query(`
+	authorRows, err := appDB.Query(`
 		SELECT bm.authors, COUNT(*) as cnt
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
@@ -372,6 +378,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		ORDER BY cnt DESC
 		LIMIT 10
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats author distribution query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.AuthorDistribution = []AuthorCount{}
 	for authorRows.Next() {
 		var authorsJson string
@@ -419,7 +430,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	stats.AuthorDistribution = authorSlice
 
 	// Language distribution
-	languageRows, _ := appDB.Query(`
+	languageRows, err := appDB.Query(`
 		SELECT COALESCE(bm.language, '') as language, COUNT(*) as cnt
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
@@ -429,6 +440,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		ORDER BY cnt DESC, bm.language ASC
 		LIMIT 10
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats language distribution query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.LanguageDistribution = []CountItem{}
 	for languageRows.Next() {
 		var language string
@@ -439,12 +455,17 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	languageRows.Close()
 
 	// Page count histogram using dynamic buckets and a separate missing-page-count total.
-	pageRows, _ := appDB.Query(`
+	pageRows, err := appDB.Query(`
 		SELECT COALESCE(bm.page_count, 0)
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
 		JOIN library l ON b.library_id = l.id
 		WHERE `+ownerClause+activeBookExists, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats page count query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	var pageCounts []int64
 	var maxPageCount int64
 	for pageRows.Next() {
@@ -494,7 +515,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Session duration buckets
-	sessionRows, _ := appDB.Query(`
+	sessionRows, err := appDB.Query(`
 		SELECT
 			CASE
 				WHEN rs.active_seconds < 600 THEN '<10m'
@@ -510,6 +531,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		WHERE `+ownerClause+` AND `+bookCatalogAudioVisibilitySQL+` AND rs.activity_tracked = 1
 		GROUP BY bucket
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats session buckets query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.SessionBuckets = []CountItem{}
 	for sessionRows.Next() {
 		var bucket string
@@ -524,7 +550,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	})
 
 	// Current reading streak from most recent session days
-	streakRows, _ := appDB.Query(`
+	streakRows, err := appDB.Query(`
 		SELECT DISTINCT date(rs.started_at, 'unixepoch') as day
 		FROM reading_session rs
 		JOIN book b ON rs.book_id = b.id
@@ -532,6 +558,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		WHERE `+ownerClause+` AND `+bookCatalogAudioVisibilitySQL+`
 		ORDER BY day DESC
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats reading streak query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	var streakDays []string
 	for streakRows.Next() {
 		var day string
@@ -560,7 +591,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rating distribution
-	ratingRows, _ := appDB.Query(`
+	ratingRows, err := appDB.Query(`
 		SELECT ROUND(bm.rating, 0) as rating, COUNT(*) as cnt
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
@@ -569,6 +600,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		GROUP BY ROUND(bm.rating, 0)
 		ORDER BY rating
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats rating distribution query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.RatingDistribution = []RatingCount{}
 	for ratingRows.Next() {
 		var rating float64
@@ -579,7 +615,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	ratingRows.Close()
 
 	// Publication year timeline
-	yearRows, _ := appDB.Query(`
+	yearRows, err := appDB.Query(`
 		SELECT bm.pub_date, COUNT(*) as cnt
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
@@ -588,6 +624,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		GROUP BY bm.pub_date
 		ORDER BY bm.pub_date
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats publication year query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.PubYearTimeline = []YearCount{}
 	for yearRows.Next() {
 		var pubDate string
@@ -778,21 +819,46 @@ func GetBookTextHandler(w http.ResponseWriter, r *http.Request) {
 
 	var text string
 	var lastErr error
+	matchedRequested := false
+	attemptedSupported := false
 
 	for _, file := range files {
 		format := strings.ToLower(file.Format)
 		if requestedFormat != "" && !strings.EqualFold(format, requestedFormat) {
 			continue
 		}
+		matchedRequested = true
 		filePath := translateHostPathToContainerPath(file.Path)
 		switch format {
 		case "pdf":
+			attemptedSupported = true
 			text, lastErr = extractPdfText(bookID, filePath)
 			if lastErr == nil {
 				goto success
 			}
+		case "txt", "text":
+			attemptedSupported = true
+			f, err := os.Open(filePath)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			const maxPlainTextBytes = 64 << 20
+			data, err := io.ReadAll(io.LimitReader(f, maxPlainTextBytes+1))
+			f.Close()
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if len(data) > maxPlainTextBytes {
+				lastErr = fmt.Errorf("text file exceeds 64 MB limit")
+				continue
+			}
+			text = string(data)
+			goto success
 		default:
 			if isSupportedTextBookFormat(format) {
+				attemptedSupported = true
 				result, err := ensureProcessedTextBook(bookID, filePath, format)
 				if err == nil {
 					text = result.PlainText
@@ -801,16 +867,17 @@ func GetBookTextHandler(w http.ResponseWriter, r *http.Request) {
 				lastErr = err
 				continue
 			}
-
-			data, err := os.ReadFile(filePath)
-			if err == nil && (format == "txt" || format == "text") {
-				text = string(data)
-				goto success
-			}
-			lastErr = err
 		}
 	}
 
+	if requestedFormat != "" && !matchedRequested {
+		errorResponse(w, http.StatusNotFound, "Requested format not found for book")
+		return
+	}
+	if !attemptedSupported {
+		errorResponse(w, http.StatusUnsupportedMediaType, "Book does not have a text-extractable file format")
+		return
+	}
 	if lastErr != nil {
 		errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("Failed to extract text: %v", lastErr))
 		return

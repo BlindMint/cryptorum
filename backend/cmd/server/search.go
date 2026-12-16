@@ -781,6 +781,43 @@ func searchTokens(value string) []string {
 	return tokens
 }
 
+// filterQueryTokens returns search tokens for SQL LIKE filtering and never
+// returns an empty slice for a non-blank query, preventing stop-word or
+// single-character queries (e.g. "the", "a", "1") from dropping the filter.
+func filterQueryTokens(value string) []string {
+	if tokens := searchTokens(value); len(tokens) > 0 {
+		return tokens
+	}
+
+	normalized := normalizeSearchText(value)
+	if normalized != "" {
+		rawTokens := strings.Fields(normalized)
+		tokens := make([]string, 0, len(rawTokens))
+		seen := make(map[string]bool, len(rawTokens))
+		for _, token := range rawTokens {
+			if token == "" || seen[token] {
+				continue
+			}
+			tokens = append(tokens, token)
+			seen[token] = true
+		}
+		if len(tokens) > 0 {
+			return tokens
+		}
+	}
+
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	if trimmed == "" {
+		return nil
+	}
+	return []string{trimmed}
+}
+
+func escapeLikePattern(value string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(value)
+}
+
 func normalizeSearchText(value string) string {
 	var builder strings.Builder
 	lastSpace := true
