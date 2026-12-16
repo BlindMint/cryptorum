@@ -16,9 +16,13 @@ function file(name: string, type: string): File {
 }
 
 describe('isImageFile', () => {
-	it('accepts image MIME types and common extensions', () => {
+	it('accepts supported raster cover formats and rejects unsupported types', () => {
 		expect(isImageFile(file('shot.png', 'image/png'))).toBe(true);
 		expect(isImageFile(file('shot.jpg', ''))).toBe(true);
+		expect(isImageFile(file('shot.webp', 'image/webp'))).toBe(true);
+		expect(isImageFile(file('shot.avif', 'image/avif'))).toBe(false);
+		expect(isImageFile(file('shot.bmp', 'image/bmp'))).toBe(false);
+		expect(isImageFile(file('shot.svg', 'image/svg+xml'))).toBe(false);
 		expect(isImageFile(file('notes.txt', 'text/plain'))).toBe(false);
 	});
 });

@@ -194,6 +194,8 @@
 								<div class="flex flex-wrap gap-2">
 									<a
 										href={item.download_url}
+										download={item.name}
+										data-sveltekit-reload
 										class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-xs text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] transition-colors"
 									>
 										Download

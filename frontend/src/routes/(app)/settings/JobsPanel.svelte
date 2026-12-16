@@ -85,7 +85,7 @@
 	let refreshTimer: number | null = null;
 
 	function canCancelJob(job: AdminJob): boolean {
-		return job.status === 'queued' || (['running', 'pausing', 'paused'].includes(job.status) && job.job_type === 'library_scan');
+		return job.status === 'queued' || (['running', 'pausing', 'paused'].includes(job.status) && ['library_scan', 'metadata_lookup'].includes(job.job_type));
 	}
 
 	function canReviewJob(job: AdminJob): boolean {

@@ -49,6 +49,8 @@
  	let visibleDiscoverBooksCount = $state(0);
 
  	// Dashboard configuration
+	const DASHBOARD_CONFIG_STORAGE_KEY = 'cryptorumDashboardConfig';
+	let dashboardConfigLoaded = $state(false);
  	let dashboardConfig = $state({
  		showContinueReading: true,
 		showReadNext: true,
@@ -58,6 +60,50 @@
  		recentlyAddedLimit: 12,
  		discoverLimit: 12
  	});
+
+	function clampDashboardLimit(value: unknown, fallback = 12): number {
+		const num = Number(value);
+		if (!Number.isFinite(num)) return fallback;
+		return Math.min(12, Math.max(3, Math.round(num)));
+	}
+
+	function loadDashboardConfig() {
+		if (typeof localStorage === 'undefined') return;
+		try {
+			const raw = localStorage.getItem(DASHBOARD_CONFIG_STORAGE_KEY);
+			if (!raw) return;
+			const parsed = JSON.parse(raw);
+			if (!parsed || typeof parsed !== 'object') return;
+			if (typeof parsed.showContinueReading === 'boolean') dashboardConfig.showContinueReading = parsed.showContinueReading;
+			if (typeof parsed.showReadNext === 'boolean') dashboardConfig.showReadNext = parsed.showReadNext;
+			if (typeof parsed.showRecentlyAdded === 'boolean') dashboardConfig.showRecentlyAdded = parsed.showRecentlyAdded;
+			if (typeof parsed.showDiscover === 'boolean') dashboardConfig.showDiscover = parsed.showDiscover;
+			dashboardConfig.continueReadingLimit = clampDashboardLimit(parsed.continueReadingLimit, dashboardConfig.continueReadingLimit);
+			dashboardConfig.recentlyAddedLimit = clampDashboardLimit(parsed.recentlyAddedLimit, dashboardConfig.recentlyAddedLimit);
+			dashboardConfig.discoverLimit = clampDashboardLimit(parsed.discoverLimit, dashboardConfig.discoverLimit);
+		} catch {
+			// Ignore malformed dashboard configuration in localStorage.
+		} finally {
+			dashboardConfigLoaded = true;
+		}
+	}
+
+	$effect(() => {
+		if (!dashboardConfigLoaded || typeof localStorage === 'undefined') return;
+		try {
+			localStorage.setItem(DASHBOARD_CONFIG_STORAGE_KEY, JSON.stringify({
+				showContinueReading: dashboardConfig.showContinueReading,
+				showReadNext: dashboardConfig.showReadNext,
+				showRecentlyAdded: dashboardConfig.showRecentlyAdded,
+				showDiscover: dashboardConfig.showDiscover,
+				continueReadingLimit: dashboardConfig.continueReadingLimit,
+				recentlyAddedLimit: dashboardConfig.recentlyAddedLimit,
+				discoverLimit: dashboardConfig.discoverLimit
+			}));
+		} catch {
+			// Ignore storage quota/availability errors.
+		}
+	});
 
   	let showConfigModal = $state(false);
 
@@ -124,7 +170,7 @@
 	async function loadRecentBooks() {
 		recentBooksLoading = true;
 		try {
-			const res = await fetch('/api/books?limit=12&include_total=false', { cache: 'no-store' });
+			const res = await fetch('/api/books?sort=added_at&sort_dir=desc&limit=12&include_total=false', { cache: 'no-store' });
 			if (handleDashboardResponse(res)) {
 				const data = await res.json();
 				recentBooks = (data.books || []).slice(0, 12);
@@ -153,6 +199,7 @@
 	}
 
  	onMount(async () => {
+		loadDashboardConfig();
  		showFormatOnCover.init();
 		showProgressChipOnCover.init();
 		await Promise.allSettled([
@@ -351,7 +398,7 @@
 								<div class="relative mb-1.5 overflow-hidden rounded-lg">
 									<a href="/book/{book.id}" class="block" aria-label="View details for {book.title || 'book'}">
 										<BookCoverFrame
-											src={book.cover_path ? `/api/covers/${book.id}/thumb` : null}
+											src={book.cover_path ? `/api/covers/${book.id}/thumb${book.cover_updated_on ? `?v=${book.cover_updated_on}` : ''}` : null}
 											alt={book.title}
 											format={book.format}
 											mode="cover"
@@ -434,7 +481,7 @@
 							<div class="relative mb-1.5 overflow-hidden rounded-lg">
 								<a href="/book/{book.id}" class="block" aria-label="View details for {book.title || 'book'}">
 									<BookCoverFrame
-										src={book.cover_path ? `/api/covers/${book.id}/thumb` : null}
+										src={book.cover_path ? `/api/covers/${book.id}/thumb${book.cover_updated_on ? `?v=${book.cover_updated_on}` : ''}` : null}
 										alt={book.title}
 										format={book.format}
 										mode="cover"
@@ -520,7 +567,7 @@
 							<div class="relative mb-1.5 overflow-hidden rounded-lg">
 								<a href="/book/{book.id}" class="block" aria-label="View details for {book.title || 'book'}">
 									<BookCoverFrame
-										src={book.cover_path ? `/api/covers/${book.id}/thumb` : null}
+										src={book.cover_path ? `/api/covers/${book.id}/thumb${book.cover_updated_on ? `?v=${book.cover_updated_on}` : ''}` : null}
 										alt={book.title}
 										format={book.format}
 										mode="cover"

@@ -14,6 +14,7 @@
 	import ShelfModal from '$lib/components/ShelfModal.svelte';
 	import { showFormatOnCover, showProgressChipOnCover, getFormatColor } from '$lib/stores';
 	import { audioPlayer } from '$lib/stores/audioPlayer';
+	import { invalidateBookCache } from '$lib/stores/bookCache';
 	import { addMetadataSuggestionsFromPayload, refreshMetadataSuggestions } from '$lib/stores/metadataSuggestions';
 	import { getCoverThumbUrl } from '$lib/utils/covers';
 	import {
@@ -112,6 +113,8 @@
 	let statusSaving = $state(false);
 	let statusError = $state('');
 	let hoveredRating = $state(0);
+	let showFullDescription = $state(false);
+	let deletingBook = $state(false);
 	let coverUploading = $state(false);
 	let showCoverUpload = $state(false);
 	let pendingCover = $state(createPendingCover());
@@ -126,6 +129,8 @@
 	let manualShelves = $derived(shelves.filter((shelf) => shelf.is_magic !== 1));
 	let currentBookRouteId: string | null = null;
 	let bookRequestToken = 0;
+	let sessionsRequestToken = 0;
+	let similarRequestToken = 0;
 	let exitingInlineMetadataEdit = false;
 	let activeMetadataDraftId = $state<string | null>(null);
 	let recoverableMetadataDraft = $state<MetadataDraft | null>(null);
@@ -302,6 +307,7 @@
 		} finally {
 			if (requestToken === bookRequestToken) {
 				if (resetRelated) {
+					showFullDescription = false;
 					sessions = [];
 					sessionsLoading = false;
 					similarBooks = [];
@@ -319,19 +325,24 @@
 	}
 
 	async function fetchSessions() {
+		const requestToken = ++sessionsRequestToken;
 		sessionsLoading = true;
 		const bookId = $page.params.bookID;
 		try {
 			const res = await fetch(`/api/books/${bookId}/sessions`, {
 				cache: 'no-store'
 			});
+			if (requestToken !== sessionsRequestToken) return;
 			if (res.ok) {
 				sessions = await res.json();
 			}
 		} catch (e) {
+			if (requestToken !== sessionsRequestToken) return;
 			console.error('Failed to fetch sessions:', e);
 		} finally {
-			sessionsLoading = false;
+			if (requestToken === sessionsRequestToken) {
+				sessionsLoading = false;
+			}
 		}
 	}
 
@@ -353,10 +364,12 @@
 
 	async function fetchSimilarBooks() {
 		if (!book?.id || similarLoading || similarBooksLoaded) return;
+		const requestToken = ++similarRequestToken;
 		similarLoading = true;
 		const bookId = $page.params.bookID;
 		try {
 			const res = await fetch(`/api/books/${bookId}/similar?limit=6`);
+			if (requestToken !== similarRequestToken) return;
 			if (res.ok) {
 				similarBooks = await res.json();
 			} else {
@@ -364,12 +377,15 @@
 				similarError = res.status === 404 ? '' : 'Unable to load similar books.';
 			}
 		} catch (e) {
+			if (requestToken !== similarRequestToken) return;
 			console.error('Failed to fetch similar books:', e);
 			similarBooks = [];
 			similarError = 'Unable to load similar books.';
 		} finally {
-			similarBooksLoaded = true;
-			similarLoading = false;
+			if (requestToken === similarRequestToken) {
+				similarBooksLoaded = true;
+				similarLoading = false;
+			}
 		}
 	}
 
@@ -433,9 +449,32 @@
 
 	function getReadableFormats(): string[] {
 		return uniqueBookFormats(files.filter(isFileAvailable)).filter((format) => {
-			if (format === 'cb7') return false;
 			return getReaderRouteKind(format) !== null;
 		});
+	}
+
+	function isConvertibleBookFile(file: any): boolean {
+		if (!isFileAvailable(file)) return false;
+		const routeKind = getReaderRouteKind(file?.format);
+		return routeKind === 'epub' || routeKind === 'pdf';
+	}
+
+	function getPrimarySpeedReadFile() {
+		const available = files.filter((file) => {
+			if (!isFileAvailable(file)) return false;
+			const kind = getReaderRouteKind(file?.format);
+			return kind === 'epub' || kind === 'pdf';
+		});
+		if (available.length === 0) return null;
+		if (book?.speed_reader_file_id) {
+			const resumeMatch = available.find((file) => Number(file.id) === Number(book.speed_reader_file_id));
+			if (resumeMatch) return resumeMatch;
+		}
+		if (primarySpeedReadFormat) {
+			const formatMatch = available.find((file) => normalizeBookFormat(file.format) === primarySpeedReadFormat);
+			if (formatMatch) return formatMatch;
+		}
+		return available[0];
 	}
 
 	function getReadableFiles() {
@@ -502,6 +541,7 @@
 	const primaryReadFormat = $derived(getPrimaryReadFormat());
 	const primaryReadFile = $derived(getPrimaryReadableFile(files.filter(isFileAvailable), book?.resume_file_id, book?.resume_format || primaryReadFormat));
 	const primarySpeedReadFormat = $derived(getPrimarySpeedReadFormat());
+	const primarySpeedReadFile = $derived(getPrimarySpeedReadFile());
 	const coverFormat = $derived(primaryReadFile?.format || primaryReadFormat || getPreferredBookFormat(files) || book?.format || book?.resume_format);
 	const isAudioItem = $derived(getReaderRouteKind(coverFormat) === 'audio');
 	const audioFiles = $derived.by(() => files.filter((file) => isAudioFormat(file.format)).sort((left, right) => String(left.path || '').localeCompare(String(right.path || ''), undefined, { numeric: true, sensitivity: 'base' })));
@@ -774,12 +814,36 @@
 
 	async function refreshAfterMetadataApply() {
 		clearPendingCover();
+		if (book?.id) invalidateBookCache(Number(book.id));
 		const wasEditing = editing;
 		await fetchBook({ mode: 'quiet', resetRelated: false });
 		if (wasEditing && book) {
 			startEditing();
 		}
 		showMetadataLookup = false;
+	}
+
+	async function deleteBook() {
+		if (!book?.id || deletingBook) return;
+		if (!confirm(`Delete "${book.title || 'this book'}" from your library? This removes its database record and reading history.`)) return;
+		deletingBook = true;
+		try {
+			const res = await fetch(`/api/books/${book.id}`, { method: 'DELETE' });
+			if (res.ok) {
+				invalidateBookCache(Number(book.id));
+				clearMetadataDraftContext();
+				await (window as any).refreshSidebar?.();
+				await goto('/library');
+			} else {
+				const errText = await res.text();
+				saveError = errText || 'Failed to delete book.';
+			}
+		} catch (e) {
+			console.error('Failed to delete book:', e);
+			saveError = 'Failed to delete book.';
+		} finally {
+			deletingBook = false;
+		}
 	}
 
 	function getSelectionIndex(): number {
@@ -925,6 +989,7 @@
 			if (res.ok) {
 				shelfActionMessage = 'Added to collection';
 				await fetchShelves();
+				await (window as any).refreshSidebar?.();
 			} else {
 				shelfActionMessage = await res.text() || 'Failed to add book';
 			}
@@ -969,6 +1034,7 @@
 			});
 			if (res.ok) {
 				applyCoverMutation(await res.json());
+				invalidateBookCache(Number(book.id));
 			} else {
 				console.error('Failed to regenerate cover:', await res.text());
 			}
@@ -1029,6 +1095,7 @@
 					clearPendingCover();
 				}
 				clearMetadataDraftContext();
+				invalidateBookCache(Number(book.id));
 				await fetchBook({ mode: 'quiet', resetRelated: false });
 				editing = stayEditing && !exitingInlineMetadataEdit;
 				if (editing) {
@@ -1058,8 +1125,7 @@
 	}
 
 	function navigateWithFilter(field: string, value: string) {
-		const url = new URL($page.url);
-		url.pathname = '/library';
+		const url = new URL('/library', window.location.origin);
 		if (field === 'author') {
 			url.searchParams.set('author', value);
 		} else if (field === 'series') {
@@ -1072,6 +1138,8 @@
 			url.searchParams.set('tags', value);
 		} else if (field === 'publisher') {
 			url.searchParams.set('publisher', value);
+		} else if (field === 'pub_date') {
+			url.searchParams.set('pub_date', value);
 		} else if (field === 'status') {
 			url.searchParams.set('status', value);
 		} else if (field === 'language') {
@@ -1306,6 +1374,18 @@
 											<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>
 										</svg>
 									</button>
+								<button
+									type="button"
+									onclick={deleteBook}
+									disabled={deletingBook}
+									class="group rounded-lg border border-red-500/30 bg-red-500/10 p-2 text-red-400 transition-colors duration-200 ease-out hover:bg-red-500/20 hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-base)] disabled:opacity-50"
+									title="Delete Book"
+									aria-label="Delete book"
+								>
+									<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+									</svg>
+								</button>
 								{/if}
 							</div>
 							{#if editing}
@@ -1580,7 +1660,7 @@
 							{/if}
 							{#if primarySpeedReadFormat}
 									<a
-											href={getSpeedReaderHref(book.id, primarySpeedReadFormat, getCurrentBookDetailUrl(), files.find((file) => isFileAvailable(file) && file.format === primarySpeedReadFormat)?.id)}
+											href={getSpeedReaderHref(book.id, primarySpeedReadFile?.format || primarySpeedReadFormat, getCurrentBookDetailUrl(), primarySpeedReadFile?.id)}
 											onclick={handleReaderLaunch}
 											class="group flex w-full items-center justify-center rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-3 py-2 text-sm font-medium text-[var(--color-surface-text)] transition-colors duration-200 ease-out hover:border-[var(--color-surface-500)] hover:bg-[var(--color-surface-600)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-base)] sm:px-4"
 										>
@@ -1861,7 +1941,16 @@
 									<textarea id="book-description" bind:value={editForm.description} rows="4" class="min-w-0 flex-1 resize-y rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"></textarea>
 								</div>
 							{:else}
-								<p class="text-sm text-[var(--color-surface-text)] whitespace-pre-wrap line-clamp-3">{book.description}</p>
+								<p class="text-sm text-[var(--color-surface-text)] whitespace-pre-wrap {showFullDescription ? '' : 'line-clamp-3'}">{book.description}</p>
+								{#if book.description.length > 220 || book.description.split('\n').length > 3}
+									<button
+										type="button"
+										onclick={() => showFullDescription = !showFullDescription}
+										class="mt-1.5 text-xs font-medium text-[var(--color-primary-400)] transition-colors hover:text-[var(--color-primary-300)] focus-visible:outline-none focus-visible:underline"
+									>
+										{showFullDescription ? 'Show less' : 'Show more'}
+									</button>
+								{/if}
 							{/if}
 						</div>
 					{/if}
@@ -1978,7 +2067,7 @@
 													{#if isReadableBookFile(file)}
 														<a
 															href={getBookReaderHref(book.id, file.format, getCurrentBookDetailUrl(), file.id)}
-															onclick={handleReaderLaunch}
+															onclick={(event) => handleReadAction(event, file)}
 															class="accent-action rounded-lg px-3 py-1.5 text-sm font-medium transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-base)]"
 														>
 															{getFileReadLabel(file)}
@@ -1991,6 +2080,7 @@
 													>
 														Download
 													</button>
+													{#if isConvertibleBookFile(file)}
 													<div class="relative">
 														<button
 															disabled={!isFileAvailable(file)}
@@ -2034,6 +2124,7 @@
 														</div>
 													{/if}
 												</div>
+													{/if}
 											</div>
 										</div>
 									{/each}
@@ -2247,7 +2338,7 @@
 			<div class="flex justify-center p-4">
 				<div class="w-full max-w-[24rem]">
 					<BookCoverFrame
-						src={pendingCover.previewUrl || (book.cover_path ? `/api/covers/${book.id}` : null)}
+						src={pendingCover.previewUrl || (book.cover_path ? `/api/covers/${book.id}${book.cover_updated_on ? `?v=${book.cover_updated_on}` : ''}` : null)}
 						alt={book.title}
 						format={coverFormat}
 						mode="contain"

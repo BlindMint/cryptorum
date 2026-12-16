@@ -1,4 +1,5 @@
-const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
+const SUPPORTED_COVER_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp']);
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp)$/i;
 
 export type CoverMutation = {
 	cover_path?: string;
@@ -111,7 +112,10 @@ export async function persistPendingCover(
 
 export function isImageFile(file: File | null | undefined): file is File {
 	if (!file) return false;
-	if (file.type.startsWith('image/')) return true;
+	const mimeType = String(file.type || '').toLowerCase().trim();
+	if (mimeType) {
+		return SUPPORTED_COVER_MIME_TYPES.has(mimeType);
+	}
 	return IMAGE_EXTENSIONS.test(file.name);
 }
 

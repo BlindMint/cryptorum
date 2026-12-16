@@ -14,6 +14,7 @@
 	let activeSection = $state<StatsSection>('library');
 	let chartRegistered = false;
 	let renderVersion = 0;
+	let destroyed = false;
 	let charts: any[] = [];
 
 	let formatChartCanvas = $state<HTMLCanvasElement | null>(null);
@@ -39,6 +40,8 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
+		renderVersion += 1;
 		destroyCharts();
 	});
 
@@ -72,6 +75,7 @@
 		destroyCharts();
 
 		const { Chart, registerables } = await import('chart.js');
+		if (destroyed || version !== renderVersion || !stats) return;
 		if (!chartRegistered) {
 			Chart.register(...registerables);
 			chartRegistered = true;
@@ -453,7 +457,7 @@
 				type: 'line',
 				data: {
 					labels: (stats.reading_progress ?? []).map((item: any) => {
-						const date = new Date(item.date);
+						const date = parseLocalCalendarDate(item.date);
 						return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 					}),
 					datasets: [
@@ -513,6 +517,14 @@
 		return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
 	}
 
+	function parseLocalCalendarDate(value: string): Date {
+		const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || '').trim());
+		if (match) {
+			return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+		}
+		return new Date(value);
+	}
+
 	function formatLibraryAge(firstAddedAt: number): string {
 		if (!firstAddedAt) return 'No collection history yet';
 		const start = new Date(firstAddedAt * 1000);
@@ -524,6 +536,9 @@
 			months += 12;
 		}
 		if (years <= 0) {
+			if (months <= 0) {
+				return 'Less than a month collecting';
+			}
 			return `${months} month${months === 1 ? '' : 's'} collecting`;
 		}
 		return `${years} year${years === 1 ? '' : 's'}${months > 0 ? `, ${months} month${months === 1 ? '' : 's'}` : ''} collecting`;

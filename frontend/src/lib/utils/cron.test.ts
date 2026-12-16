@@ -19,7 +19,14 @@ describe('describeCron', () => {
 	it('identifies an out-of-range weekday', () => {
 		expect(describeCron('* * * * 9')).toEqual({
 			description: '',
-			error: 'Weekday must be between 0 and 6.'
+			error: 'Weekday must be between 0 and 7.'
+		});
+	});
+
+	it('accepts weekday 7 as Sunday', () => {
+		expect(describeCron('0 4 * * 7')).toEqual({
+			description: 'Every Sunday at 4:00 AM',
+			error: ''
 		});
 	});
 
