@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -1222,7 +1223,9 @@ func extractPdfTextWithPdftotext(filePath string) (string, error) {
 		return "", err
 	}
 
-	cmd := exec.Command(pdftotextPath, "-enc", "UTF-8", "-layout", "-nopgbrk", filePath, "-")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, pdftotextPath, "-enc", "UTF-8", "-layout", "-nopgbrk", filePath, "-")
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -1246,7 +1249,9 @@ func extractPdfTextWithCalibre(filePath string) (string, error) {
 	defer os.RemoveAll(tempDir)
 
 	outputPath := filepath.Join(tempDir, "book.txt")
-	cmd := exec.Command(calibrePath, filePath, outputPath)
+	ctx, cancel := context.WithTimeout(context.Background(), calibreConvertTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, calibrePath, filePath, outputPath)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

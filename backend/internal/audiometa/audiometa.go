@@ -1,6 +1,7 @@
 package audiometa
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -45,7 +46,9 @@ func Probe(path string) (Metadata, error) {
 	if _, err := exec.LookPath("ffprobe"); err != nil {
 		return Metadata{}, err
 	}
-	output, err := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_chapters", path).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_chapters", path).Output()
 	if err != nil {
 		return Metadata{}, err
 	}

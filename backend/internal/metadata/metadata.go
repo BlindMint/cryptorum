@@ -407,7 +407,9 @@ func extractPDFInfoMetadata(filePath string, metadata *BookMetadata) {
 		return
 	}
 
-	cmd := exec.Command("pdfinfo", "-enc", "UTF-8", filePath)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pdfinfo", "-enc", "UTF-8", filePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return
@@ -448,7 +450,9 @@ func extractPDFXMPMetadata(filePath string, metadata *BookMetadata) {
 		return
 	}
 
-	cmd := exec.Command("pdfinfo", "-meta", filePath)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pdfinfo", "-meta", filePath)
 	output, err := cmd.Output()
 	if err != nil || len(bytes.TrimSpace(output)) == 0 {
 		return
@@ -896,7 +900,7 @@ func externalComicArchiveCommands(ext string) []comicArchiveCommand {
 				return []string{"-tf", filePath}
 			},
 			extractArgs: func(filePath string, entryName string) []string {
-				return []string{"-xOf", filePath, entryName}
+				return []string{"-xOf", filePath, "--", entryName}
 			},
 		},
 	)
@@ -977,8 +981,20 @@ func extractExternalComicInfo(filePath, ext string, preferredCommand comicArchiv
 
 func extractBestExternalComicCover(filePath, ext string, preferredCommand comicArchiveCommand, imageEntries []comicArchiveEntry, comicInfo comicInfoXML, options ExtractOptions) []byte {
 	commands := orderedExternalComicArchiveCommands(ext, preferredCommand)
-	for _, candidate := range selectExternalComicCoverCandidates(imageEntries, comicInfo) {
+	candidates := selectExternalComicCoverCandidates(imageEntries, comicInfo)
+	const maxCandidatesToProbe = 5
+	if len(candidates) > maxCandidatesToProbe {
+		candidates = candidates[:maxCandidatesToProbe]
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for _, candidate := range candidates {
+		if time.Now().After(deadline) {
+			break
+		}
 		for _, command := range commands {
+			if time.Now().After(deadline) {
+				break
+			}
 			if _, err := exec.LookPath(command.name); err != nil {
 				continue
 			}
@@ -1317,29 +1333,31 @@ func renderPDFCover(filePath string) []byte {
 	defer os.RemoveAll(tempDir)
 
 	prefix := filepath.Join(tempDir, "cover")
-	cmd := exec.Command("pdftoppm", "-f", "1", "-singlefile", "-jpeg", "-r", "150", "-cropbox", filePath, prefix)
-	if err := cmd.Run(); err == nil {
+	runPDFToPPM := func(args ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "pdftoppm", args...).Run()
+	}
+
+	if err := runPDFToPPM("-f", "1", "-singlefile", "-jpeg", "-r", "150", "-cropbox", filePath, prefix); err == nil {
 		if data, readErr := os.ReadFile(prefix + ".jpg"); readErr == nil && len(data) > 0 {
 			return data
 		}
 	}
 
-	cmd = exec.Command("pdftoppm", "-f", "1", "-singlefile", "-png", "-r", "150", "-cropbox", filePath, prefix)
-	if err := cmd.Run(); err == nil {
+	if err := runPDFToPPM("-f", "1", "-singlefile", "-png", "-r", "150", "-cropbox", filePath, prefix); err == nil {
 		if data, readErr := os.ReadFile(prefix + ".png"); readErr == nil && len(data) > 0 {
 			return data
 		}
 	}
 
-	cmd = exec.Command("pdftoppm", "-f", "1", "-singlefile", "-jpeg", "-r", "150", filePath, prefix)
-	if err := cmd.Run(); err == nil {
+	if err := runPDFToPPM("-f", "1", "-singlefile", "-jpeg", "-r", "150", filePath, prefix); err == nil {
 		if data, readErr := os.ReadFile(prefix + ".jpg"); readErr == nil && len(data) > 0 {
 			return data
 		}
 	}
 
-	cmd = exec.Command("pdftoppm", "-f", "1", "-singlefile", "-png", "-r", "150", filePath, prefix)
-	if err := cmd.Run(); err != nil {
+	if err := runPDFToPPM("-f", "1", "-singlefile", "-png", "-r", "150", filePath, prefix); err != nil {
 		return nil
 	}
 	data, err := os.ReadFile(prefix + ".png")
@@ -1366,7 +1384,9 @@ func extractFFProbeMetadata(filePath string) *BookMetadata {
 		return nil
 	}
 
-	cmd := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", filePath)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", filePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -1446,7 +1466,9 @@ func extractEbookMetaMetadata(filePath string) *BookMetadata {
 		return nil
 	}
 
-	cmd := exec.Command("ebook-meta", filePath)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ebook-meta", filePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -1522,7 +1544,9 @@ func extractEbookMetaCover(filePath string) []byte {
 	defer os.RemoveAll(tempDir)
 
 	coverPath := filepath.Join(tempDir, "cover.jpg")
-	cmd := exec.Command("ebook-meta", filePath, "--get-cover", coverPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ebook-meta", filePath, "--get-cover", coverPath)
 	if err := cmd.Run(); err != nil {
 		return nil
 	}
