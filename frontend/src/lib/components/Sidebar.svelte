@@ -802,7 +802,7 @@
 					</a>
 					<button
 						type="button"
-						class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded px-1.5 text-xs font-medium text-[var(--color-surface-500)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] bg-[var(--color-surface-700)]"
+						class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/50 hover:bg-[var(--color-surface-600)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]"
 						aria-haspopup="menu"
 						aria-expanded={activeLibraryMenu?.id === library.id}
 						aria-label="Open actions for {library.name}"
@@ -859,7 +859,7 @@
 						{/if}
 						<span class="min-w-0 flex-1 truncate">{library.name}</span>
 					</a>
-					<button type="button" class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-none items-center justify-center rounded bg-[var(--color-surface-700)] px-1.5 text-xs font-medium text-[var(--color-surface-500)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]" aria-haspopup="menu" aria-expanded={activeLibraryMenu?.id === library.id} aria-label="Open actions for {library.name}" title="Audio library actions" onclick={(event) => openLibraryMenu(event, library)}>
+					<button type="button" class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-none items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/50 hover:bg-[var(--color-surface-600)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]" aria-haspopup="menu" aria-expanded={activeLibraryMenu?.id === library.id} aria-label="Open actions for {library.name}" title="Audio library actions" onclick={(event) => openLibraryMenu(event, library)}>
 						<span class="transition-opacity group-hover/count:opacity-0 {activeLibraryMenu?.id === library.id ? 'opacity-0' : ''}">{library.book_count}</span>
 						<svg class="absolute h-4 w-4 opacity-0 transition-opacity group-hover/count:opacity-100 {activeLibraryMenu?.id === library.id ? 'opacity-100' : ''}" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
 					</button>
@@ -941,7 +941,7 @@
 							</span>
 						{/if}
 					</a>
-					<span class="mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded bg-[var(--color-surface-700)] px-1.5 text-xs font-medium text-[var(--color-surface-500)]">
+					<span class="mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)]">
 						{shelf.book_count}
 					</span>
 				</div>
