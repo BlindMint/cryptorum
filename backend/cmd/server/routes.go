@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -1436,6 +1437,10 @@ func getBookHandler(w http.ResponseWriter, r *http.Request) {
 func updateBookHandler(w http.ResponseWriter, r *http.Request) {
 	bookID := chi.URLParam(r, "bookID")
 	current := getUserFromContext(r.Context())
+	if !requirePermission(current, PermissionManageMetadata) {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
 	bookIDInt, err := strconv.ParseInt(bookID, 10, 64)
 	if err != nil {
 		errorResponse(w, http.StatusBadRequest, "Invalid book ID")
@@ -1483,6 +1488,19 @@ func updateBookHandler(w http.ResponseWriter, r *http.Request) {
 	req.ISBN = normalizeMetadataScalar(req.ISBN)
 	req.ASIN = normalizeMetadataScalar(req.ASIN)
 	req.Language = normalizeMetadataScalar(req.Language)
+
+	if math.IsNaN(req.Rating) || math.IsInf(req.Rating, 0) || req.Rating < 0 || req.Rating > 10 {
+		errorResponse(w, http.StatusBadRequest, "Rating must be between 0 and 10")
+		return
+	}
+	if req.PageCount < 0 {
+		errorResponse(w, http.StatusBadRequest, "Page count cannot be negative")
+		return
+	}
+	if req.Status != "" && req.Status != "unread" && req.Status != "reading" && req.Status != "finished" {
+		errorResponse(w, http.StatusBadRequest, "Invalid reading status")
+		return
+	}
 
 	seriesNumber, seriesNumberDisplay, err := seriesnum.ParseJSON(req.SeriesNumber)
 	if err != nil {
@@ -1536,7 +1554,7 @@ func updateBookHandler(w http.ResponseWriter, r *http.Request) {
 	addChanged(metaprotection.FieldDescription, currentMetadata.Description != req.Description)
 	addChanged(metaprotection.FieldRating, currentMetadata.Rating != req.Rating)
 	addChanged(metaprotection.FieldTags, !slices.Equal(
-		normalizeMetadataStringList(parseMetadataJSONList(currentMetadata.Tags)),
+		mergeMetadataTagLists(parseMetadataJSONList(currentMetadata.Genres), parseMetadataJSONList(currentMetadata.Tags)),
 		req.Tags,
 	))
 	addChanged(metaprotection.FieldISBN, currentMetadata.ISBN != req.ISBN)
@@ -1737,6 +1755,7 @@ func deleteBookHandler(w http.ResponseWriter, r *http.Request) {
 	if coverPath != "" {
 		_ = os.Remove(coverPath)
 	}
+	invalidateCoverThumbs(bookIDInt)
 
 	w.WriteHeader(http.StatusNoContent)
 }

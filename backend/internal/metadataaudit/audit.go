@@ -907,6 +907,9 @@ func applyOne(ctx context.Context, conn *sql.Conn, proposal Proposal, decision d
 	if len(changed) == 0 {
 		return fmt.Errorf("approved row does not change an allowed field")
 	}
+	if protected, err := metaprotection.LibraryProtectionEnabled(connDBTX{conn: conn}, proposal.BookID); err == nil && protected {
+		return fmt.Errorf("library metadata protection is enabled")
+	}
 	if err := metaprotection.RecordRevision(connDBTX{conn: conn}, current, changed, "filename_audit", actorUserID); err != nil {
 		return fmt.Errorf("record metadata revision: %w", err)
 	}

@@ -181,12 +181,23 @@ func fitCoverToCanvas(src image.Image, targetW, targetH int) *image.NRGBA {
 	bg := sampleAverageColor(src)
 	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{bg}, image.Point{}, draw.Src)
 
-	fitW, fitH := fitSize(src.Bounds().Dx(), src.Bounds().Dy(), targetW, targetH)
-	scaled := scaleNearest(src, fitW, fitH)
+	srcW, srcH := src.Bounds().Dx(), src.Bounds().Dy()
+	fitW, fitH := fitSizeNoUpscale(srcW, srcH, targetW, targetH)
+	scaled := scaleBilinear(src, fitW, fitH)
 	offsetX := (targetW - fitW) / 2
 	offsetY := (targetH - fitH) / 2
 	draw.Draw(canvas, image.Rect(offsetX, offsetY, offsetX+fitW, offsetY+fitH), scaled, image.Point{}, draw.Over)
 	return canvas
+}
+
+func fitSizeNoUpscale(srcW, srcH, maxW, maxH int) (int, int) {
+	if srcW <= 0 || srcH <= 0 || maxW <= 0 || maxH <= 0 {
+		return maxW, maxH
+	}
+	if srcW <= maxW && srcH <= maxH {
+		return srcW, srcH
+	}
+	return fitSize(srcW, srcH, maxW, maxH)
 }
 
 func fitSize(srcW, srcH, maxW, maxH int) (int, int) {
@@ -214,7 +225,7 @@ func fitSize(srcW, srcH, maxW, maxH int) (int, int) {
 	return w, h
 }
 
-func scaleNearest(src image.Image, dstW, dstH int) *image.NRGBA {
+func scaleBilinear(src image.Image, dstW, dstH int) *image.NRGBA {
 	dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
 	if dstW <= 0 || dstH <= 0 {
 		return dst
@@ -226,20 +237,77 @@ func scaleNearest(src image.Image, dstW, dstH int) *image.NRGBA {
 	if srcW <= 0 || srcH <= 0 {
 		return dst
 	}
+	if srcW == dstW && srcH == dstH {
+		draw.Draw(dst, dst.Bounds(), src, sb.Min, draw.Src)
+		return dst
+	}
 
-	maxX := sb.Max.X - 1
-	maxY := sb.Max.Y - 1
+	// Convert source once to NRGBA for fast pixel access.
+	srcRGBA := image.NewNRGBA(image.Rect(0, 0, srcW, srcH))
+	draw.Draw(srcRGBA, srcRGBA.Bounds(), src, sb.Min, draw.Src)
+
+	xRatio := float64(srcW) / float64(dstW)
+	yRatio := float64(srcH) / float64(dstH)
+
 	for y := 0; y < dstH; y++ {
-		sy := sb.Min.Y + int(float64(y)*float64(srcH)/float64(dstH))
-		if sy > maxY {
-			sy = maxY
+		sy := (float64(y)+0.5)*yRatio - 0.5
+		if sy < 0 {
+			sy = 0
 		}
+		y0 := int(math.Floor(sy))
+		y1 := y0 + 1
+		if y0 >= srcH {
+			y0 = srcH - 1
+		}
+		if y1 >= srcH {
+			y1 = srcH - 1
+		}
+		wy := sy - float64(y0)
+		if wy < 0 {
+			wy = 0
+		}
+
 		for x := 0; x < dstW; x++ {
-			sx := sb.Min.X + int(float64(x)*float64(srcW)/float64(dstW))
-			if sx > maxX {
-				sx = maxX
+			sx := (float64(x)+0.5)*xRatio - 0.5
+			if sx < 0 {
+				sx = 0
 			}
-			dst.SetNRGBA(x, y, color.NRGBAModel.Convert(src.At(sx, sy)).(color.NRGBA))
+			x0 := int(math.Floor(sx))
+			x1 := x0 + 1
+			if x0 >= srcW {
+				x0 = srcW - 1
+			}
+			if x1 >= srcW {
+				x1 = srcW - 1
+			}
+			wx := sx - float64(x0)
+			if wx < 0 {
+				wx = 0
+			}
+
+			i00 := srcRGBA.PixOffset(x0, y0)
+			i10 := srcRGBA.PixOffset(x1, y0)
+			i01 := srcRGBA.PixOffset(x0, y1)
+			i11 := srcRGBA.PixOffset(x1, y1)
+			di := dst.PixOffset(x, y)
+
+			w00 := (1 - wx) * (1 - wy)
+			w10 := wx * (1 - wy)
+			w01 := (1 - wx) * wy
+			w11 := wx * wy
+
+			for c := 0; c < 4; c++ {
+				v := float64(srcRGBA.Pix[i00+c])*w00 +
+					float64(srcRGBA.Pix[i10+c])*w10 +
+					float64(srcRGBA.Pix[i01+c])*w01 +
+					float64(srcRGBA.Pix[i11+c])*w11
+				if v < 0 {
+					v = 0
+				} else if v > 255 {
+					v = 255
+				}
+				dst.Pix[di+c] = uint8(math.Round(v))
+			}
 		}
 	}
 	return dst

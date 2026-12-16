@@ -218,6 +218,20 @@ func serveCoverFile(w http.ResponseWriter, r *http.Request, bookID string, cover
 	http.ServeFile(w, r, coverPath)
 }
 
+func invalidateCoverThumbs(bookID int64) {
+	if appConfig == nil {
+		return
+	}
+	thumbDir := filepath.Join(appConfig.GetCoversPath(), "thumbs")
+	matches, err := filepath.Glob(filepath.Join(thumbDir, fmt.Sprintf("%d-*.jpg", bookID)))
+	if err != nil {
+		return
+	}
+	for _, match := range matches {
+		_ = os.Remove(match)
+	}
+}
+
 func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
 	target, ok := coverThumbSizes[sizeName]
 	if !ok {
