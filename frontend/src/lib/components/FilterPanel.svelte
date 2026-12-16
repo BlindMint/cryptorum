@@ -406,7 +406,7 @@
 				<div class="max-h-48 overflow-y-auto">
 					{#each visibleAuthors as author}
 						{@const authorValue = filterOptionValue(author)}
-						{@const selected = isAuthorSelected(authorValue)}
+						{@const selected = isAuthorSelected(authorValue) || isAuthorSelected(author.name)}
 						<button
 							onclick={() => onToggleAuthor(authorValue)}
 							onmouseenter={(event) => showTooltip(event, author.name)}

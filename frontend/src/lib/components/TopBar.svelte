@@ -21,7 +21,7 @@
 			const params = new URLSearchParams();
 			params.set('q', searchQuery.trim());
 			closeAllMobilePanels();
-			goto(`/library?${params.toString()}`);
+			goto(`/search?${params.toString()}`);
 			searchQuery = '';
 		}
 	}

@@ -211,7 +211,7 @@
 				type="button"
 				onclick={confirmCombine}
 				disabled={!canSubmit}
-				class="accent-action rounded-lg px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+				class="accent-action rounded-lg px-4 py-2 text-sm font-medium"
 			>
 				{saving ? (isAudio ? 'Grouping…' : 'Combining…') : (isAudio ? 'Group Audiobook' : 'Combine')}
 			</button>

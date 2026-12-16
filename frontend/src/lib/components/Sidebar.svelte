@@ -332,6 +332,9 @@
 		if (sidebarClickTimer) clearTimeout(sidebarClickTimer);
 		stopResize();
 		document.removeEventListener('click', closeLibraryMenu);
+		if ((window as any).refreshSidebar === loadData) {
+			delete (window as any).refreshSidebar;
+		}
 		if (refreshTimer !== null) {
 			window.clearInterval(refreshTimer);
 		}
@@ -764,7 +767,6 @@
 					{@const library = entry.item}
 				{@const parsedLibraryIcon = parseLibraryIcon(library.icon || 'book')}
 				<div
-					role="listitem"
 					class="group/library-row relative flex items-center rounded-md transition-all duration-200 {isActive('/library?library=' + library.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
 				>
 
@@ -901,7 +903,6 @@
 					{@const shelf = entry.item}
 				{@const parsedShelfIcon = parseLibraryIcon(shelf.icon || (shelf.is_magic === 1 ? 'sparkles' : 'bookmark'))}
 				<div
-					role="listitem"
 					class="group/shelf-row relative flex items-center rounded-md transition-all duration-200 {isActive('/shelves/' + shelf.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
 				>
 
@@ -1038,7 +1039,7 @@
 			href="/settings?tab=general"
 			class="block px-2.5 py-1.5 text-sm text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
 			role="menuitem"
-			onclick={closeLibraryMenu}
+			onclick={() => { closeLibraryMenu(); $mobileMenuOpen = false; }}
 		>
 			Manage Libraries
 		</a>

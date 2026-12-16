@@ -454,6 +454,17 @@
 
 	function handleBookKeydown(event: KeyboardEvent) {
 		if (event.key !== 'Enter' && event.key !== ' ') return;
+		if (!bulkSelectMode) {
+			if (event.key === 'Enter') {
+				if (event.target instanceof HTMLElement && event.target.closest('a, button')) return;
+				const bookId = Number((event.currentTarget as HTMLElement).dataset.bookId);
+				if (bookId > 0) {
+					event.preventDefault();
+					void goto(`/book/${bookId}`);
+				}
+			}
+			return;
+		}
 		event.preventDefault();
 		handleBookClick(event as unknown as MouseEvent);
 	}
@@ -822,7 +833,7 @@
 			</div>
 		{:else if viewMode === 'list'}
 			<div class="space-y-2">
-				{#each visibleBooks as book}
+				{#each visibleBooks as book (book.id)}
 					<div
 						class="group relative rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] transition-all duration-200 hover:border-[var(--color-primary-500)]/40 hover:bg-[var(--color-surface-700)]/60 {selectedBooks.has(book.id) ? 'ring-2 ring-[var(--color-primary-500)] ring-offset-2 ring-offset-[var(--color-surface-base)]' : ''}"
 						data-book-id={book.id}
@@ -889,7 +900,7 @@
 			</div>
 		{:else}
 			<div bind:this={shelfGridContainer} class="grid" style={gridStyle}>
-				{#each visibleBooks as book}
+				{#each visibleBooks as book (book.id)}
 					<div
 						class="relative group {selectedBooks.has(book.id) ? 'ring-2 ring-[var(--color-primary-500)] ring-offset-2 ring-offset-[var(--color-surface-base)] rounded-lg' : ''}"
 						data-book-id={book.id}

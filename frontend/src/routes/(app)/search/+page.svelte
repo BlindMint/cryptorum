@@ -322,7 +322,11 @@
 		}
 	});
 
+	let searchFetchController: AbortController | null = null;
+	let searchFetchSeq = 0;
+
 	onDestroy(() => {
+		searchFetchController?.abort();
 		searchInput.cancel();
 		if (observer) {
 			observer.disconnect();
@@ -333,6 +337,7 @@
 	async function search(reset: boolean = true) {
 		const trimmed = appliedQuery.trim();
 		if (!trimmed) {
+			searchFetchController?.abort();
 			results = [];
 			totalResults = 0;
 			currentOffset = 0;
@@ -342,7 +347,10 @@
 			return;
 		}
 
+		const seq = ++searchFetchSeq;
 		if (reset) {
+			searchFetchController?.abort();
+			searchFetchController = new AbortController();
 			loading = true;
 			loadingMore = false;
 			currentOffset = 0;
@@ -353,15 +361,19 @@
 			if (loading || loadingMore || !hasMore) return;
 			loadingMore = true;
 		}
+		const signal = reset ? searchFetchController?.signal : undefined;
 		try {
-			const res = await fetch(buildSearchUrl(reset ? 0 : currentOffset));
+			const res = await fetch(buildSearchUrl(reset ? 0 : currentOffset), { signal });
+			if (seq !== searchFetchSeq) return;
 			if (res.ok) {
 				const data: SearchResponse | any[] = await res.json();
+				if (seq !== searchFetchSeq) return;
 				const pageResults = Array.isArray(data) ? data : data.results ?? [];
 				if (reset) {
 					results = pageResults;
 				} else {
-					results = [...results, ...pageResults];
+					const seenIds = new Set(results.map((item: any) => item.id));
+					results = [...results, ...pageResults.filter((item: any) => !seenIds.has(item.id))];
 				}
 				totalResults = Array.isArray(data) ? results.length : data.total ?? results.length;
 				serverHasMore = Array.isArray(data)
@@ -625,8 +637,15 @@
 		navigateWithSearchParams(url);
 	}
 
+	function normalizeAuthorKey(value: string): string {
+		return value.toLowerCase().replace(/[.,]+/g, ' ').replace(/\s+/g, ' ').trim();
+	}
+
 	function isAuthorSelected(authorName: string): boolean {
-		return getQueryValues($page.url.searchParams, 'author').includes(authorName);
+		const target = normalizeAuthorKey(authorName);
+		return getQueryValues($page.url.searchParams, 'author').some(
+			(selected) => selected === authorName || normalizeAuthorKey(selected) === target
+		);
 	}
 
 	function isSeriesSelected(seriesName: string): boolean {
@@ -738,6 +757,18 @@
 
 	function handleBookKeydown(event: KeyboardEvent) {
 		if (event.key !== 'Enter' && event.key !== ' ') return;
+		if (!bulkSelectMode) {
+			if (event.key === 'Enter') {
+				if (event.target instanceof HTMLElement && event.target.closest('a, button')) return;
+				const bookId = Number((event.currentTarget as HTMLElement).dataset.bookId);
+				if (bookId > 0) {
+					event.preventDefault();
+					openBookDetailFromList(event as unknown as MouseEvent, bookId);
+					void goto(`/book/${bookId}`);
+				}
+			}
+			return;
+		}
 		event.preventDefault();
 		handleBookClick(event as unknown as MouseEvent);
 	}
@@ -904,59 +935,6 @@
 </script>
 
 <div class="space-y-6 {showFilterPanel ? 'lg:pr-[var(--filter-panel-offset)]' : ''}" style={`--filter-panel-offset: ${$filterPanelWidth + 24}px;`}>
-	{#if results.length === 0}
-		<div class="mx-auto max-w-2xl">
-			<h1 class="text-2xl font-bold text-[var(--color-surface-text)] mb-2">Search</h1>
-			{#if libraryName}
-				<p class="mb-4 text-sm text-[var(--color-surface-text-muted)]">Scoped to {libraryName}</p>
-			{/if}
-			<form
-				class="flex flex-col gap-3 sm:flex-row"
-				onsubmit={(event) => {
-					event.preventDefault();
-					submitSearchInput();
-				}}
-			>
-				<div class="relative min-w-0 flex-1">
-					<input
-						type="search"
-						value={query}
-						oninput={(event) =>
-							updateSearchInput(
-								event.currentTarget.value,
-								(event as unknown as InputEvent).isComposing
-							)}
-						onkeydown={handleKeydown}
-						oncompositionstart={handleSearchCompositionStart}
-						oncompositionend={handleSearchCompositionEnd}
-						placeholder="Search books by title, author, or description..."
-						enterkeyhint="search"
-						class="min-w-0 w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] py-3 pl-4 text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-transparent focus:ring-2 focus:ring-[var(--color-primary-500)] {query ? 'pr-9' : 'pr-4'}"
-					>
-					{#if query}
-						<button
-							type="button"
-							onclick={clearSearch}
-							class="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-700)] hover:text-[var(--color-surface-text)]"
-							aria-label="Clear search"
-						>
-							<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-								<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
-							</svg>
-						</button>
-					{/if}
-				</div>
-				<button
-					type="submit"
-					disabled={loading}
-					class="accent-action rounded-lg px-6 py-3 font-medium transition-colors"
-				>
-					{loading ? 'Searching...' : 'Search'}
-				</button>
-			</form>
-		</div>
-	{/if}
-
 	<FilterPanel
 		authors={availableAuthors}
 		series={availableSeries}
@@ -989,13 +967,14 @@
 		showBackdrop={filterPanelBackdrop}
 	/>
 
-	{#if results.length > 0}
-			<div class="w-full">
+	<div class="w-full">
 				<div bind:this={toolbarContainer} class="mb-4 space-y-3">
 					<div class="min-w-0">
 						<div class="flex min-w-0 items-baseline gap-2 sm:gap-3">
 							<h1 class="truncate text-xl font-bold text-[var(--color-surface-text)] sm:text-2xl">Search</h1>
-							<p class="min-w-0 truncate whitespace-nowrap text-sm text-[var(--color-surface-text-muted)]">{resultSummary()}</p>
+							{#if results.length > 0}
+								<p class="min-w-0 truncate whitespace-nowrap text-sm text-[var(--color-surface-text-muted)]">{resultSummary()}</p>
+							{/if}
 						</div>
 						{#if libraryName}
 							<p class="mt-0.5 truncate text-xs text-[var(--color-surface-text-muted)]">Scoped to {libraryName}</p>
@@ -1231,8 +1210,9 @@
 				</div>
 			{/if}
 
+			{#if results.length > 0}
 			<div class={viewMode === 'grid' ? 'grid' : 'space-y-4'} style={viewMode === 'grid' ? gridStyle : ''}>
-				{#each results as book}
+				{#each results as book (book.id)}
 					{#if viewMode === 'grid'}
 						<div
 							class="relative group {selectedBooks.has(book.id) ? 'ring-2 ring-[var(--color-primary-500)] ring-offset-2 ring-offset-[var(--color-surface-base)] rounded-lg' : ''}"
@@ -1253,7 +1233,7 @@
 								<div class="relative mb-2 overflow-hidden rounded-lg">
 									<a href="/book/{book.id}" class="block" onclick={(event) => openBookDetailFromList(event, book.id)} aria-label="View details for {book.title || 'book'}">
 										<BookCoverFrame
-											src={book.cover_path ? `/api/covers/${book.id}/thumb` : null}
+											src={book.cover_path ? `/api/covers/${book.id}/thumb${book.cover_updated_on ? `?v=${book.cover_updated_on}` : ''}` : null}
 											alt={book.title}
 											format={book.format}
 											mode="cover"
@@ -1328,7 +1308,7 @@
 							<a href="/book/{book.id}" class="block bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] {selectedBooks.has(book.id) ? 'border-[var(--color-primary-500)]' : ''} p-4 hover:border-[var(--color-primary-500)]/50 transition-colors" onclick={(event) => openBookDetailFromList(event, book.id)}>
 								<div class="flex items-center space-x-4">
 									<BookCoverFrame
-										src={book.cover_path ? `/api/covers/${book.id}/thumb` : null}
+										src={book.cover_path ? `/api/covers/${book.id}/thumb${book.cover_updated_on ? `?v=${book.cover_updated_on}` : ''}` : null}
 										alt={book.title}
 										format={book.format}
 										mode="cover"
@@ -1391,7 +1371,6 @@
 					{/if}
 				</div>
 			{/if}
-		</div>
 	{:else if appliedQuery && !loading}
 		<div class="text-center py-12">
 			<svg class="w-16 h-16 text-[var(--color-primary-400)] mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1407,6 +1386,7 @@
 			<p class="text-[var(--color-surface-text-muted)]">Enter a search term to find books</p>
 		</div>
 	{/if}
+	</div>
 </div>
 
 {#if selectedBooks.size > 0}
