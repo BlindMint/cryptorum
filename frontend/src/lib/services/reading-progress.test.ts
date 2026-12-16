@@ -342,4 +342,115 @@ describe('ReadingProgressController', () => {
 		expect(endBody).toEqual({ active_seconds: 30 });
 		controller.destroy();
 	});
+
+	it('accrues background audio activity when allowBackgroundPlayback is enabled', async () => {
+		let now = 200_000;
+		vi.spyOn(Date, 'now').mockImplementation(() => now);
+		let endBody: any = null;
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/reading-sessions')) {
+				return jsonResponse({ session: { id: 33 }, position: position({ active_reader_mode: 'audio' }) }, 201);
+			}
+			if (url.endsWith('/reading-sessions/33')) {
+				endBody = JSON.parse(String(init?.body));
+				return jsonResponse({ status: 'ok' });
+			}
+			return jsonResponse({ status: 'ok' });
+		}));
+
+		const controller = new ReadingProgressController({
+			bookId: 1005,
+			file: { id: 10, format: 'mp3', hash: 'hash-audio' },
+			channel: 'standard',
+			readerMode: 'audio',
+			isActivityActive: () => true,
+			idleTimeoutMs: null,
+			allowBackgroundPlayback: true
+		});
+		await controller.start();
+
+		// Simulate blurred/backgrounded window
+		(controller as any).windowFocused = false;
+		now = 220_000;
+		(controller as any).accrueActivity.call(controller);
+		await controller.end();
+
+		expect(endBody).toEqual({ active_seconds: 20 });
+		controller.destroy();
+	});
+
+	it('dispatches keepalive position before ending session on keepalive unload', async () => {
+		const calls: Array<{ url: string; keepalive?: boolean; method?: string }> = [];
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			calls.push({ url, keepalive: init?.keepalive, method: init?.method });
+			if (url.endsWith('/reading-sessions')) {
+				return jsonResponse({ session: { id: 55 }, position: position() }, 201);
+			}
+			return jsonResponse({ status: 'ok', position: position({ revision: 1 }) });
+		}));
+
+		const controller = new ReadingProgressController({
+			bookId: 1006,
+			file: { id: 10, format: 'pdf', hash: 'hash-one' },
+			channel: 'standard',
+			readerMode: 'pdf'
+		});
+		await controller.start();
+		// Queue a pending checkpoint without awaiting flush (simulating unload)
+		(controller as any).pending = {
+			readerMode: 'pdf',
+			percent: 55,
+			locator: { type: 'pdf_page', page: 5, total_pages: 10 }
+		};
+		await controller.end(true);
+
+		expect(calls.slice(1)).toEqual([
+			{ url: '/api/books/1006/reading-sessions/55/position', keepalive: true, method: 'PUT' },
+			{ url: '/api/books/1006/reading-sessions/55', keepalive: true, method: 'PUT' }
+		]);
+		controller.destroy();
+	});
+
+	it('skips verifyAuthority while a checkpoint is in flight to avoid false conflicts', async () => {
+		let positionGetCalls = 0;
+		let resolvePut!: () => void;
+		const putGate = new Promise<void>((resolve) => { resolvePut = resolve; });
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith('/reading-sessions')) {
+				return jsonResponse({ session: { id: 77 }, position: position({ revision: 1 }) }, 201);
+			}
+			if (url.endsWith('/position') && init?.method === 'PUT') {
+				await putGate;
+				return jsonResponse({ status: 'ok', position: position({ percent: 25, revision: 2 }) });
+			}
+			if (url.endsWith('/position')) {
+				positionGetCalls += 1;
+				return jsonResponse({ status: 'ok', position: position({ percent: 25, revision: 2 }) });
+			}
+			return jsonResponse({ status: 'ok' });
+		}));
+
+		const controller = new ReadingProgressController({
+			bookId: 1007,
+			file: { id: 10, format: 'pdf', hash: 'hash-one' },
+			channel: 'standard',
+			readerMode: 'pdf'
+		});
+		await controller.start();
+		const cpPromise = controller.checkpoint({
+			readerMode: 'pdf',
+			percent: 25,
+			locator: { type: 'pdf_page', page: 3, total_pages: 12 }
+		});
+		await controller.verifyAuthority();
+		expect(positionGetCalls).toBe(0);
+		expect(controller.state).not.toBe('conflict');
+		resolvePut();
+		await cpPromise;
+		expect(controller.state).toBe('synced');
+		controller.destroy();
+	});
 });

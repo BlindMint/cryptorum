@@ -622,6 +622,9 @@ func DeleteAudioQueueItemHandler(w http.ResponseWriter, r *http.Request) {
 	if wasCurrent {
 		var nextID sql.NullInt64
 		_ = tx.QueryRow(`SELECT id FROM audio_queue_item WHERE owner_user_id = ? AND position >= ? ORDER BY position, id LIMIT 1`, ownerID, removedPosition).Scan(&nextID)
+		if !nextID.Valid {
+			_ = tx.QueryRow(`SELECT id FROM audio_queue_item WHERE owner_user_id = ? ORDER BY position DESC, id DESC LIMIT 1`, ownerID).Scan(&nextID)
+		}
 		_, err = tx.Exec(`UPDATE audio_queue_state SET current_item_id = ?, updated_at = ? WHERE owner_user_id = ?`, nextID, time.Now().Unix(), ownerID)
 	}
 	if err == nil {

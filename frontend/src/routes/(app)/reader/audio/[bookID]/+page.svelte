@@ -17,7 +17,7 @@
 			}
 			await audioPlayer.playBook(bookID, fileID);
 			if (disposed) return;
-			const requestedReturn = $page.url.searchParams.get('return');
+			const requestedReturn = $page.url.searchParams.get('returnTo') ?? $page.url.searchParams.get('return');
 			const destination = requestedReturn?.startsWith('/') && !requestedReturn.startsWith('//')
 				? requestedReturn
 				: `/book/${bookID}`;
