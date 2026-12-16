@@ -24,6 +24,7 @@
 		title?: string;
 		initialPage?: number;
 		openingFitMode?: 'fit-page' | 'fit-width';
+		viewMode?: 'light' | 'dark' | 'trueDark';
 		toolbarVisible?: boolean;
 		onScrollActivity?: (delta: number, scrollTop: number) => void;
 		onPageChange?: (page: number, totalPages: number) => void;
@@ -47,6 +48,7 @@
 		title = '',
 		initialPage = 1,
 		openingFitMode = 'fit-page',
+		viewMode = 'dark',
 		toolbarVisible = true,
 		onScrollActivity,
 		onPageChange,
@@ -58,6 +60,7 @@
 	}: Props = $props();
 
 	let initError = $state<string | null>(null);
+	let destroyed = false;
 	let restoredInitialPage = false;
 	let layoutReadySeen = false;
 	let restoreAttempts = 0;
@@ -65,6 +68,8 @@
 	let unsubscribeLayoutReady: (() => void) | null = null;
 	let unsubscribeSidebarChange: (() => void) | null = null;
 	let restoreTimers: ReturnType<typeof setTimeout>[] = [];
+	let thumbnailJumpTimers: ReturnType<typeof setTimeout>[] = [];
+	let pointerDownPos: { id: number; x: number; y: number } | null = null;
 	let embedPdfContainerEl = $state<HTMLDivElement | null>(null);
 	let searchFocusTimers: ReturnType<typeof setTimeout>[] = [];
 	let searchFocusObserver: MutationObserver | null = null;
@@ -79,6 +84,7 @@
 	const documentId = EMBEDPDF_DOCUMENT_ID;
 	const MIN_PDF_ZOOM = 0.25;
 	const MAX_PDF_ZOOM = 5;
+	const MAX_RESTORE_ATTEMPTS = 12;
 	const scrollActivity = createEmbedPdfScrollActivityController((delta, scrollTop) => {
 		onScrollActivity?.(delta, scrollTop);
 	});
@@ -86,6 +92,7 @@
 		getRoot: () => embedPdfContainerEl,
 		getToolbarVisible: () => toolbarVisible,
 		getSidebarOpen: () => embedPdfSidebarOpen,
+		getViewMode: () => viewMode,
 		getScrollTargetCount: () => scrollActivity.targetCount,
 		updateScrollListeners: () => scrollActivity.update(embedPdfContainerEl)
 	});
@@ -93,6 +100,11 @@
 	function clearRestoreTimers() {
 		restoreTimers.forEach((timer) => clearTimeout(timer));
 		restoreTimers = [];
+	}
+
+	function clearThumbnailJumpTimers() {
+		thumbnailJumpTimers.forEach((timer) => clearTimeout(timer));
+		thumbnailJumpTimers = [];
 	}
 
 	function clearSearchFocusTimers() {
@@ -179,7 +191,7 @@
 			closed = true;
 		}
 		if (embedPdfUiScope.isSidebarOpen?.('right', 'main')) {
-			embedPdfUiScope.closeSidebarSlot('left', 'main');
+			embedPdfUiScope.closeSidebarSlot('right', 'main');
 			closed = true;
 		}
 		return closed;
@@ -191,8 +203,27 @@
 		}
 	}
 
+	function handleEmbedPdfPointerDown(event: PointerEvent) {
+		if (!event.isPrimary) return;
+		pointerDownPos = { id: event.pointerId, x: event.clientX, y: event.clientY };
+	}
+
+	function hasActiveTextSelection(): boolean {
+		const winSelection = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
+		if (winSelection) return true;
+		const shadowRoot = embedPdfContainerEl?.querySelector('embedpdf-container')?.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null;
+		const shadowSelection = shadowRoot?.getSelection?.()?.toString().trim();
+		return Boolean(shadowSelection);
+	}
+
 	function handleEmbedPdfPointerUp(event: PointerEvent) {
+		const start = pointerDownPos;
+		pointerDownPos = null;
 		if (!event.isPrimary || isEmbedPdfChromeOrSidebarEvent(event)) return;
+		if (start && start.id === event.pointerId && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) {
+			return;
+		}
+		if (hasActiveTextSelection()) return;
 
 		if (closeOpenEmbedPdfSidebars()) return;
 
@@ -229,13 +260,15 @@
 	}
 
 	function scheduleThumbnailSidebarJump() {
-		if (typeof window === 'undefined' || !embedPdfThumbnailScope) return;
+		if (destroyed || typeof window === 'undefined' || !embedPdfThumbnailScope) return;
+		clearThumbnailJumpTimers();
 
-		for (const delay of [0, 40, 120]) {
+		thumbnailJumpTimers = [0, 40, 120].map((delay) =>
 			setTimeout(() => {
+				if (destroyed) return;
 				embedPdfThumbnailScope?.scrollToThumb?.(Math.max(0, embedPdfCurrentPage - 1));
-			}, delay);
-		}
+			}, delay)
+		);
 	}
 
 	function handleEmbedPdfWheelZoom(event: WheelEvent) {
@@ -325,25 +358,48 @@
 	}
 
 	function restoreInitialPage(scroll: ScrollCapability, totalPages?: number, delay = 0) {
+		if (destroyed) return;
 		const targetPage = Math.max(1, Math.floor(initialPage || 1));
 		if (restoredInitialPage || targetPage <= 1) return;
 
 		const restorePage = pageToRestore(targetPage, totalPages);
 
-		const retryRestore = () => {
+		const settleRestoreFallback = (latestTotal?: number) => {
+			if (destroyed || restoredInitialPage) return;
+			restoredInitialPage = true;
 			clearRestoreTimers();
-			const retryDelay = restoreAttempts < 10 ? 120 : restoreAttempts < 24 ? 250 : 500;
+			let fallbackPage = restorePage;
+			let resolvedTotal = latestTotal || totalPages || 0;
+			try {
+				const scopedScroll = scroll.forDocument(documentId);
+				resolvedTotal = scopedScroll.getTotalPages() || resolvedTotal;
+				fallbackPage = scopedScroll.getMetrics().currentPage || Math.min(restorePage, resolvedTotal || restorePage);
+			} catch {
+				// Use best known page when document metrics are unavailable.
+			}
+			embedPdfCurrentPage = fallbackPage;
+			onPageChange?.(fallbackPage, resolvedTotal);
+		};
+
+		const retryRestore = () => {
+			if (destroyed || restoredInitialPage) return;
+			clearRestoreTimers();
 			let latestTotal = totalPages;
 			try {
 				latestTotal = scroll.forDocument(documentId).getTotalPages() || totalPages;
 			} catch {
 				// Keep the last known total until the document scope is ready.
 			}
+			if (restoreAttempts >= MAX_RESTORE_ATTEMPTS) {
+				settleRestoreFallback(latestTotal);
+				return;
+			}
+			const retryDelay = restoreAttempts < 6 ? 120 : 250;
 			restoreInitialPage(scroll, latestTotal, retryDelay);
 		};
 
 		const timer = setTimeout(() => {
-			if (restoredInitialPage) return;
+			if (destroyed || restoredInitialPage) return;
 
 			restoreAttempts += 1;
 			if (!layoutReadySeen) {
@@ -354,8 +410,10 @@
 			let scopedScroll: ReturnType<ScrollCapability['forDocument']>;
 			try {
 				scopedScroll = scroll.forDocument(documentId);
+				const resolvedTotal = scopedScroll.getTotalPages() || totalPages;
+				const clampedTarget = pageToRestore(targetPage, resolvedTotal);
 				scopedScroll.scrollToPage({
-					pageNumber: restorePage,
+					pageNumber: clampedTarget,
 					behavior: 'auto',
 					alignY: 0
 				});
@@ -365,6 +423,7 @@
 			}
 
 			const verifyTimer = setTimeout(() => {
+				if (destroyed) return;
 				if (reportMeasuredPage(scopedScroll, totalPages)) return;
 				retryRestore();
 			}, 100);
@@ -410,8 +469,10 @@
 			});
 
 			registry.pluginsReady().then(() => {
+				if (destroyed) return;
 				const activeDocument = documentManager?.getActiveDocument?.();
 				const timer = setTimeout(() => {
+					if (destroyed) return;
 					layoutReadySeen = true;
 					restoreInitialPage(scroll, activeDocument?.pageCount);
 				}, 1000);
@@ -450,6 +511,7 @@
 	}
 
 	onDestroy(() => {
+		destroyed = true;
 		unsubscribeScroll?.();
 		unsubscribeLayoutReady?.();
 		unsubscribeSidebarChange?.();
@@ -460,6 +522,7 @@
 			onSidebarOpenChange?.(false);
 		}
 		clearRestoreTimers();
+		clearThumbnailJumpTimers();
 		clearSearchFocusTimers();
 		scrollActivity.detach();
 		chromePatch.disconnect();
@@ -495,17 +558,20 @@
 			passive: false
 		});
 		element.addEventListener('click', handleEmbedPdfClick);
+		element.addEventListener('pointerdown', handleEmbedPdfPointerDown, { capture: true });
 		element.addEventListener('pointerup', handleEmbedPdfPointerUp, { capture: true });
 
 		return () => {
 			element.removeEventListener('wheel', handleEmbedPdfWheelZoom, { capture: true });
 			element.removeEventListener('click', handleEmbedPdfClick);
+			element.removeEventListener('pointerdown', handleEmbedPdfPointerDown, { capture: true });
 			element.removeEventListener('pointerup', handleEmbedPdfPointerUp, { capture: true });
 		};
 	});
 
 	$effect(() => {
 		toolbarVisible;
+		viewMode;
 		chromePatch.schedule();
 	});
 </script>

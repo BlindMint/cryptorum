@@ -34,18 +34,34 @@ export function createEmbedPdfScrollActivityController(onScrollActivity?: Scroll
 	function update(root: HTMLElement | null) {
 		if (!root) return;
 
-		const scrollableElements = queryAllDeep('*', root).filter((element): element is HTMLElement =>
+		let allConnected = scrollListenerTargets.size > 0;
+		for (const target of Array.from(scrollListenerTargets)) {
+			if (!target.isConnected) {
+				target.removeEventListener('scroll', handleInternalScroll);
+				scrollListenerTargets.delete(target);
+				allConnected = false;
+			}
+		}
+		if (allConnected) return;
+
+		const targetedSelector = '#document-content .bg-bg-app, #document-content [class*="overflow-"], [data-scroll-container]';
+		let candidates = queryAllDeep(targetedSelector, root).filter((element): element is HTMLElement =>
 			element instanceof HTMLElement && isScrollableElement(element)
 		);
+		if (candidates.length === 0) {
+			candidates = queryAllDeep('#document-content div, #document-content main, #document-content section', root).filter(
+				(element): element is HTMLElement => element instanceof HTMLElement && isScrollableElement(element)
+			);
+		}
 
 		for (const target of Array.from(scrollListenerTargets)) {
-			if (!scrollableElements.includes(target)) {
+			if (!candidates.includes(target)) {
 				target.removeEventListener('scroll', handleInternalScroll);
 				scrollListenerTargets.delete(target);
 			}
 		}
 
-		for (const target of scrollableElements) {
+		for (const target of candidates) {
 			if (scrollListenerTargets.has(target)) continue;
 			scrollListenerTargets.add(target);
 			scrollPositions.set(target, target.scrollTop);
