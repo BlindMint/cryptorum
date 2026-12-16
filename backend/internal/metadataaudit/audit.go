@@ -913,8 +913,12 @@ func applyOne(ctx context.Context, conn *sql.Conn, proposal Proposal, decision d
 	authorsJSON, _ := json.Marshal(newAuthors)
 	locked := metaprotection.MergeLocked(current.LockedFields, changed...)
 	now := time.Now().Unix()
-	if _, err := conn.ExecContext(ctx, `DELETE FROM book_fts WHERE rowid = (SELECT id FROM book_metadata WHERE book_id = ?)`, proposal.BookID); err != nil {
-		return fmt.Errorf("delete stale search index entry: %w", err)
+	var hasFTSTrigger int
+	_ = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'book_fts_after_update'`).Scan(&hasFTSTrigger)
+	if hasFTSTrigger == 0 {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM book_fts WHERE rowid = (SELECT id FROM book_metadata WHERE book_id = ?)`, proposal.BookID); err != nil {
+			return fmt.Errorf("delete stale search index entry: %w", err)
+		}
 	}
 	if _, err := conn.ExecContext(ctx, `
 		UPDATE book_metadata
@@ -923,12 +927,14 @@ func applyOne(ctx context.Context, conn *sql.Conn, proposal Proposal, decision d
 	`, newTitle, string(authorsJSON), locked, now, proposal.BookID); err != nil {
 		return fmt.Errorf("update metadata: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, `
-		INSERT INTO book_fts(rowid, title, authors, description, series)
-		SELECT id, title, ?, COALESCE(description, ''), COALESCE(series, '')
-		FROM book_metadata WHERE book_id = ?
-	`, strings.Join(newAuthors, " "), proposal.BookID); err != nil {
-		return fmt.Errorf("update search index: %w", err)
+	if hasFTSTrigger == 0 {
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO book_fts(rowid, title, authors, description, series)
+			SELECT id, title, ?, COALESCE(description, ''), COALESCE(series, '')
+			FROM book_metadata WHERE book_id = ?
+		`, strings.Join(newAuthors, " "), proposal.BookID); err != nil {
+			return fmt.Errorf("update search index: %w", err)
+		}
 	}
 	return nil
 }
