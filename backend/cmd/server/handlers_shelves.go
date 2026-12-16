@@ -71,8 +71,8 @@ func getShelvesHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		count, err := countMagicShelfBooks(shelves[index].RulesJSON, current)
 		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to count magic shelf books")
-			return
+			shelves[index].BookCount = 0
+			continue
 		}
 		shelves[index].BookCount = count
 	}
@@ -131,8 +131,8 @@ func buildMagicShelfConditions(rulesJSON string) (string, []interface{}, error) 
 			case "contains":
 				key := normalizedAuthorMatchKey(strings.TrimSpace(fmt.Sprintf("%v", condition.Value)))
 				if key != "" {
-					conditions = append(conditions, `EXISTS (SELECT 1 FROM json_each(COALESCE(bm.authors, '[]')) WHERE `+normalizedAuthorSQLExpression("value")+` LIKE ?)`)
-					args = append(args, "%"+key+"%")
+					conditions = append(conditions, `EXISTS (SELECT 1 FROM json_each(COALESCE(bm.authors, '[]')) WHERE `+normalizedAuthorSQLExpression("value")+` LIKE ? ESCAPE '\')`)
+					args = append(args, "%"+escapeLikePattern(key)+"%")
 				}
 			}
 		case "series":
@@ -145,8 +145,8 @@ func buildMagicShelfConditions(rulesJSON string) (string, []interface{}, error) 
 				conditions = append(conditions, "COALESCE(bm.series, '') = ?")
 				args = append(args, value)
 			case "contains":
-				conditions = append(conditions, "COALESCE(bm.series, '') LIKE ?")
-				args = append(args, "%"+value+"%")
+				conditions = append(conditions, `COALESCE(bm.series, '') LIKE ? ESCAPE '\'`)
+				args = append(args, "%"+escapeLikePattern(value)+"%")
 			}
 		case "genres", "tags":
 			value := strings.TrimSpace(fmt.Sprintf("%v", condition.Value))
@@ -171,8 +171,8 @@ func buildMagicShelfConditions(rulesJSON string) (string, []interface{}, error) 
 				conditions = append(conditions, "COALESCE(bm.publisher, '') = ?")
 				args = append(args, value)
 			case "contains":
-				conditions = append(conditions, "COALESCE(bm.publisher, '') LIKE ?")
-				args = append(args, "%"+value+"%")
+				conditions = append(conditions, `COALESCE(bm.publisher, '') LIKE ? ESCAPE '\'`)
+				args = append(args, "%"+escapeLikePattern(value)+"%")
 			}
 		case "language":
 			value := strings.TrimSpace(fmt.Sprintf("%v", condition.Value))
@@ -225,13 +225,17 @@ func buildMagicShelfConditions(rulesJSON string) (string, []interface{}, error) 
 	return whereClause, args, nil
 }
 
-func evaluateMagicShelfRules(rulesJSON string, sortBy string, sortDir string, user *AppUser) (*sql.Rows, error) {
+func evaluateMagicShelfRules(rulesJSON string, sortBy string, sortDir string, user *AppUser, limit int, offset int) (*sql.Rows, error) {
 	whereClause, args, err := buildMagicShelfConditions(rulesJSON)
 	if err != nil {
 		return nil, err
 	}
 	ownerClause, ownerArgs := userOwnershipClause(user, "l")
 	orderBy := bookListOrderBy(sortBy, sortDir)
+	limitSQL := ""
+	if limit > 0 {
+		limitSQL = " LIMIT ? OFFSET ?"
+	}
 
 	query := fmt.Sprintf(`
 		SELECT b.id, b.library_id, b.added_at,
@@ -241,6 +245,7 @@ func evaluateMagicShelfRules(rulesJSON string, sortBy string, sortDir string, us
 		       COALESCE(bm.series_number, 0) as series_number,
 		       COALESCE(bm.series_number_display, '') as series_number_display,
 		       COALESCE(bm.cover_path, '') as cover_path,
+		       COALESCE(bm.cover_updated_on, 0) as cover_updated_on,
 		       COALESCE(rp.status, 'unread') as status,
 		       COALESCE(rp.percent, 0) as percent,
 		       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
@@ -261,11 +266,14 @@ func evaluateMagicShelfRules(rulesJSON string, sortBy string, sortDir string, us
 			WHERE (%s) AND %s
 			  AND EXISTS (SELECT 1 FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL)
 			  AND %s
-			ORDER BY %s
-		`, whereClause, ownerClause, bookCatalogAudioVisibilitySQL, orderBy)
+			ORDER BY %s%s
+		`, whereClause, ownerClause, bookCatalogAudioVisibilitySQL, orderBy, limitSQL)
 
 	queryArgs := append([]interface{}{userIDForScopedRows(user)}, args...)
 	queryArgs = append(queryArgs, ownerArgs...)
+	if limit > 0 {
+		queryArgs = append(queryArgs, limit, offset)
+	}
 	return appDB.Query(query, queryArgs...)
 }
 
@@ -313,6 +321,12 @@ func createShelfHandler(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		errorResponse(w, http.StatusBadRequest, "Invalid request: name is required")
 		return
+	}
+	if req.IsMagic == 1 && strings.TrimSpace(req.RulesJSON) != "" {
+		if _, _, err := buildMagicShelfConditions(req.RulesJSON); err != nil {
+			errorResponse(w, http.StatusBadRequest, "Invalid smart shelf rules JSON")
+			return
+		}
 	}
 
 	var nextSortOrder int64
@@ -437,6 +451,10 @@ func updateShelfOrderHandler(w http.ResponseWriter, r *http.Request) {
 
 func updateShelfHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
+	if !requirePermission(current, PermissionManageLibraries) {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
 	shelfID := chi.URLParam(r, "shelfID")
 	allowed, err := canAccessShelf(current, mustInt64(shelfID))
 	if err != nil {
@@ -459,6 +477,12 @@ func updateShelfHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusBadRequest, "Invalid request: name is required")
 		return
 	}
+	if strings.TrimSpace(req.RulesJSON) != "" {
+		if _, _, err := buildMagicShelfConditions(req.RulesJSON); err != nil {
+			errorResponse(w, http.StatusBadRequest, "Invalid smart shelf rules JSON")
+			return
+		}
+	}
 
 	_, err = appDB.Exec(`
 		UPDATE shelf SET name = ?, icon = ?, rules_json = ?, sort_by = ?, sort_dir = ?
@@ -474,6 +498,10 @@ func updateShelfHandler(w http.ResponseWriter, r *http.Request) {
 
 func deleteShelfHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
+	if !requirePermission(current, PermissionManageLibraries) {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
 	shelfID := chi.URLParam(r, "shelfID")
 	allowed, err := canAccessShelf(current, mustInt64(shelfID))
 	if err != nil {
@@ -508,6 +536,22 @@ func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	limit := 0
+	offset := 0
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		if parsed, parseErr := strconv.Atoi(rawLimit); parseErr == nil && parsed > 0 {
+			if parsed > 500 {
+				parsed = 500
+			}
+			limit = parsed
+		}
+	}
+	if rawOffset := strings.TrimSpace(r.URL.Query().Get("offset")); rawOffset != "" {
+		if parsed, parseErr := strconv.Atoi(rawOffset); parseErr == nil && parsed >= 0 {
+			offset = parsed
+		}
+	}
+
 	var isMagic int
 	var rulesJSON string
 	var sortBy string
@@ -520,9 +564,13 @@ func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
 
 	var rows *sql.Rows
 	if isMagic == 1 {
-		rows, err = evaluateMagicShelfRules(rulesJSON, sortBy, sortDir, current)
+		rows, err = evaluateMagicShelfRules(rulesJSON, sortBy, sortDir, current, limit, offset)
 	} else {
 		ownerClause, ownerArgs := userOwnershipClause(current, "l")
+		limitSQL := ""
+		if limit > 0 {
+			limitSQL = " LIMIT ? OFFSET ?"
+		}
 		query := `
 			SELECT b.id, b.library_id, b.added_at,
 			       COALESCE(bm.title, '') as title,
@@ -531,6 +579,7 @@ func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
 			       COALESCE(bm.series_number, 0) as series_number,
 			       COALESCE(bm.series_number_display, '') as series_number_display,
 			       COALESCE(bm.cover_path, '') as cover_path,
+			       COALESCE(bm.cover_updated_on, 0) as cover_updated_on,
 			       COALESCE(rp.status, 'unread') as status,
 			       COALESCE(rp.percent, 0) as percent,
 			       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
@@ -552,8 +601,12 @@ func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
 				WHERE bs.shelf_id = ? AND ` + ownerClause + `
 				  AND EXISTS (SELECT 1 FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL)
 				  AND ` + bookCatalogAudioVisibilitySQL + `
-				ORDER BY ` + bookListOrderBy(sortBy, sortDir)
-		rows, err = appDB.Query(query, append([]interface{}{userIDForScopedRows(current), shelfID}, ownerArgs...)...)
+				ORDER BY ` + bookListOrderBy(sortBy, sortDir) + limitSQL
+		queryArgs := append([]interface{}{userIDForScopedRows(current), shelfID}, ownerArgs...)
+		if limit > 0 {
+			queryArgs = append(queryArgs, limit, offset)
+		}
+		rows, err = appDB.Query(query, queryArgs...)
 	}
 
 	if err != nil {
@@ -572,6 +625,7 @@ func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
 		SeriesNumber        float64 `json:"series_number"`
 		SeriesNumberDisplay string  `json:"series_number_display"`
 		CoverPath           string  `json:"cover_path"`
+		CoverUpdatedOn      int64   `json:"cover_updated_on"`
 		Status              string  `json:"status"`
 		Percent             float64 `json:"percent"`
 		Opened              bool    `json:"opened"`
@@ -586,7 +640,7 @@ func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
 		var b BookResponse
 		var opened int
 		var hasAudio int
-		if err := rows.Scan(&b.ID, &b.LibraryID, &b.AddedAt, &b.Title, &b.Authors, &b.Series, &b.SeriesNumber, &b.SeriesNumberDisplay, &b.CoverPath, &b.Status, &b.Percent, &opened, &b.LastReadAt, &b.Format, &b.ResumeFileID, &hasAudio); err != nil {
+		if err := rows.Scan(&b.ID, &b.LibraryID, &b.AddedAt, &b.Title, &b.Authors, &b.Series, &b.SeriesNumber, &b.SeriesNumberDisplay, &b.CoverPath, &b.CoverUpdatedOn, &b.Status, &b.Percent, &opened, &b.LastReadAt, &b.Format, &b.ResumeFileID, &hasAudio); err != nil {
 			continue
 		}
 		b.Opened = opened == 1

@@ -525,12 +525,12 @@ func sortScoredBookSearchResults(scored []scoredBookSearchResult, sortBy, sortDi
 			return compare < 0
 		case "relevance":
 			if math.Abs(scored[i].score-scored[j].score) < 0.0001 {
-				compare = strings.Compare(normalizedSortKey(left.Title), normalizedSortKey(right.Title))
-			} else if scored[i].score > scored[j].score {
-				compare = -1
-			} else {
-				compare = 1
+				return strings.Compare(normalizedSortKey(left.Title), normalizedSortKey(right.Title)) < 0
 			}
+			if strings.EqualFold(sortDir, "asc") {
+				return scored[i].score < scored[j].score
+			}
+			return scored[i].score > scored[j].score
 		default:
 			compare = strings.Compare(normalizedSortKey(left.Title), normalizedSortKey(right.Title))
 		}
@@ -583,12 +583,16 @@ func compareMissingLast(left, right string) int {
 }
 
 func compareSeriesSearchResults(left, right SearchResult, desc bool) int {
-	seriesCompare := compareMissingLast(left.Series, right.Series)
-	if seriesCompare != 0 {
-		return seriesCompare
+	leftSeries := normalizedSortKey(left.Series)
+	rightSeries := normalizedSortKey(right.Series)
+	if leftSeries == "" && rightSeries != "" {
+		return 1
+	}
+	if leftSeries != "" && rightSeries == "" {
+		return -1
 	}
 
-	seriesCompare = strings.Compare(normalizedSortKey(left.Series), normalizedSortKey(right.Series))
+	seriesCompare := strings.Compare(leftSeries, rightSeries)
 	if desc {
 		seriesCompare = -seriesCompare
 	}
@@ -701,14 +705,19 @@ func combinedSearchCoverage(queryTokens []string, fields []string) float64 {
 	if len(queryTokens) == 0 {
 		return 0
 	}
+	allFieldTokens := make([]string, 0, len(fields)*4)
+	for _, field := range fields {
+		allFieldTokens = append(allFieldTokens, searchTokens(field)...)
+	}
+	if len(allFieldTokens) == 0 {
+		return 0
+	}
 	matched := 0
 	for _, queryToken := range queryTokens {
 		best := 0.0
-		for _, field := range fields {
-			for _, fieldToken := range searchTokens(field) {
-				if score := scoreSearchToken(queryToken, fieldToken); score > best {
-					best = score
-				}
+		for _, fieldToken := range allFieldTokens {
+			if score := scoreSearchToken(queryToken, fieldToken); score > best {
+				best = score
 			}
 		}
 		if best >= 0.62 {

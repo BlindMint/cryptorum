@@ -487,24 +487,87 @@ func loadOPDSBooks(current *AppUser, scope opdsBookScope) ([]opdsBook, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	books := []opdsBook{}
+	bookIDs := make([]int64, 0)
 	for rows.Next() {
 		var book opdsBook
 		if err := rows.Scan(&book.ID, &book.LibraryID, &book.Title, &book.Authors, &book.Series, &book.SeriesNumber,
 			&book.SeriesNumberDisplay, &book.Publisher, &book.Published, &book.Description, &book.Genres, &book.Tags,
 			&book.Language, &book.CoverPath, &book.PageCount, &book.AddedAt, &book.LastScanned,
 			&book.MetadataUpdatedAt, &book.CoverUpdatedOn); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		files, err := loadOPDSBookFiles(book.ID)
+		books = append(books, book)
+		bookIDs = append(bookIDs, book.ID)
+	}
+	rowsErr := rows.Err()
+	rows.Close()
+	if rowsErr != nil {
+		return nil, rowsErr
+	}
+	filesByBookID, err := loadOPDSBookFilesBatch(bookIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range books {
+		books[i].Files = filesByBookID[books[i].ID]
+	}
+	return books, nil
+}
+
+func loadOPDSBookFilesBatch(bookIDs []int64) (map[int64][]opdsBookFile, error) {
+	result := make(map[int64][]opdsBookFile, len(bookIDs))
+	if len(bookIDs) == 0 {
+		return result, nil
+	}
+	const chunkSize = 400
+	for start := 0; start < len(bookIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(bookIDs) {
+			end = len(bookIDs)
+		}
+		chunk := bookIDs[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]interface{}, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		rows, err := appDB.Query(`
+			SELECT book_id, id, COALESCE(format, ''), size, last_modified
+			FROM book_file
+			WHERE missing_at IS NULL AND book_id IN (`+strings.Join(placeholders, ",")+`)
+		`, args...)
 		if err != nil {
 			return nil, err
 		}
-		book.Files = files
-		books = append(books, book)
+		for rows.Next() {
+			var bookID int64
+			var file opdsBookFile
+			if err := rows.Scan(&bookID, &file.ID, &file.Format, &file.Size, &file.LastModified); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			result[bookID] = append(result[bookID], file)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
 	}
-	return books, rows.Err()
+	for bookID, files := range result {
+		sort.Slice(files, func(i, j int) bool {
+			left, right := opdsFormatPriority(files[i].Format), opdsFormatPriority(files[j].Format)
+			if left == right {
+				return files[i].ID < files[j].ID
+			}
+			return left < right
+		})
+		result[bookID] = files
+	}
+	return result, nil
 }
 
 func loadOPDSBooksByIDs(current *AppUser, ids []int64) ([]opdsBook, error) {

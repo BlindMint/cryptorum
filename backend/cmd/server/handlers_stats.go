@@ -263,43 +263,51 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	stats.TotalSessionMinutes /= 60
 	stats.AverageSessionMinutes /= 60
 
-	// Books by format (count distinct books, not files)
+	// Books by format (count distinct books once per primary format category)
 	rows, err := appDB.Query(`
-		SELECT format, COUNT(DISTINCT book_id) as cnt
+		SELECT
+			CASE
+				WHEN LOWER(bf.format) = 'epub' THEN 'epub'
+				WHEN LOWER(bf.format) = 'pdf' THEN 'pdf'
+				WHEN LOWER(bf.format) IN ('cbz', 'cbr', 'cb7', 'cbt') THEN 'cbx'
+				WHEN LOWER(bf.format) IN ('mp3', 'm4a', 'm4b', 'flac', 'ogg', 'wav', 'opus', 'aac') THEN 'audio'
+				ELSE 'other'
+			END AS format_group,
+			COUNT(DISTINCT bf.book_id) AS cnt
 		FROM book_file bf
 		JOIN book b ON bf.book_id = b.id
 		JOIN library l ON b.library_id = l.id
 		WHERE `+ownerClause+` AND bf.missing_at IS NULL AND `+bookCatalogAudioVisibilitySQL+`
-		GROUP BY format
+		GROUP BY format_group
 	`, ownerArgs...)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
-			var format string
+			var formatGroup string
 			var cnt int64
-			rows.Scan(&format, &cnt)
-			switch format {
+			rows.Scan(&formatGroup, &cnt)
+			switch formatGroup {
 			case "epub":
-				stats.BooksByFormat.EPUB += cnt
+				stats.BooksByFormat.EPUB = cnt
 			case "pdf":
-				stats.BooksByFormat.PDF += cnt
-			case "cbz", "cbr", "cb7":
-				stats.BooksByFormat.CBX += cnt
-			case "mp3", "m4a", "m4b", "flac", "ogg", "wav":
-				stats.BooksByFormat.Audio += cnt
+				stats.BooksByFormat.PDF = cnt
+			case "cbx":
+				stats.BooksByFormat.CBX = cnt
+			case "audio":
+				stats.BooksByFormat.Audio = cnt
 			default:
-				stats.BooksByFormat.Other += cnt
+				stats.BooksByFormat.Other = cnt
 			}
 		}
 	}
 
-	// Reading activity for last 7 days
+	// Reading activity for last 7 days (DST-safe calendar boundaries)
 	stats.ReadingActivity = make([]ActivityDay, 0, 7)
 	now := time.Now()
 	for i := 6; i >= 0; i-- {
 		day := now.AddDate(0, 0, -i)
 		dayStart := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location()).Unix()
-		dayEnd := dayStart + 86400
+		dayEnd := time.Date(day.Year(), day.Month(), day.Day()+1, 0, 0, 0, 0, day.Location()).Unix()
 
 		var sessionCount int
 		var totalSeconds int64
@@ -333,44 +341,35 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
 		return
 	}
-	stats.TagDistribution = []GenreCount{}
+	tagCounts := make(map[string]int64)
 	for genreRows.Next() {
 		var tagsJSON string
 		var genresJSON string
 		genreRows.Scan(&tagsJSON, &genresJSON)
 
 		for _, genre := range mergeMetadataTagLists(parseMetadataJSONList(tagsJSON), parseMetadataJSONList(genresJSON)) {
-			found := false
-			for i, existing := range stats.TagDistribution {
-				if existing.Name == genre {
-					stats.TagDistribution[i].Count++
-					found = true
-					break
-				}
-			}
-			if !found {
-				stats.TagDistribution = append(stats.TagDistribution, GenreCount{Name: genre, Count: 1})
-			}
+			tagCounts[genre]++
 		}
 	}
 	genreRows.Close()
 
-	// Sort tag distribution
-	genreSlice := stats.TagDistribution
-	for i := 0; i < len(genreSlice)-1; i++ {
-		for j := i + 1; j < len(genreSlice); j++ {
-			if genreSlice[i].Count < genreSlice[j].Count {
-				genreSlice[i], genreSlice[j] = genreSlice[j], genreSlice[i]
-			}
-		}
+	genreSlice := make([]GenreCount, 0, len(tagCounts))
+	for name, cnt := range tagCounts {
+		genreSlice = append(genreSlice, GenreCount{Name: name, Count: cnt})
 	}
+	sort.Slice(genreSlice, func(i, j int) bool {
+		if genreSlice[i].Count == genreSlice[j].Count {
+			return genreSlice[i].Name < genreSlice[j].Name
+		}
+		return genreSlice[i].Count > genreSlice[j].Count
+	})
 	if len(genreSlice) > 10 {
 		genreSlice = genreSlice[:10]
 	}
 	stats.TagDistribution = genreSlice
 	stats.GenreDistribution = stats.TagDistribution
 
-	// Author distribution
+	// Author distribution (aggregate all authors after unpacking/normalizing before limiting)
 	authorRows, err := appDB.Query(`
 		SELECT bm.authors, COUNT(*) as cnt
 		FROM book_metadata bm
@@ -378,21 +377,18 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		JOIN library l ON b.library_id = l.id
 		WHERE `+ownerClause+activeBookExists+` AND bm.authors IS NOT NULL AND bm.authors != '[]'
 		GROUP BY bm.authors
-		ORDER BY cnt DESC
-		LIMIT 10
 	`, ownerArgs...)
 	if err != nil {
 		slog.Warn("Stats author distribution query failed", "error", err)
 		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
 		return
 	}
-	stats.AuthorDistribution = []AuthorCount{}
+	authorByKey := make(map[string]*AuthorCount)
 	for authorRows.Next() {
 		var authorsJson string
 		var cnt int64
 		authorRows.Scan(&authorsJson, &cnt)
 
-		// Parse authors JSON and count individually
 		var authors []string
 		json.Unmarshal([]byte(authorsJson), &authors)
 		seenInRow := make(map[string]bool)
@@ -402,31 +398,25 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			seenInRow[key] = true
-			displayName := canonicalAuthorOptionName(author)
-			found := false
-			for i, existing := range stats.AuthorDistribution {
-				if normalizedAuthorMatchKey(existing.Name) == key {
-					stats.AuthorDistribution[i].Count += cnt
-					found = true
-					break
-				}
-			}
-			if !found {
-				stats.AuthorDistribution = append(stats.AuthorDistribution, AuthorCount{Name: displayName, Count: cnt})
+			if existing, ok := authorByKey[key]; ok {
+				existing.Count += cnt
+			} else {
+				authorByKey[key] = &AuthorCount{Name: canonicalAuthorOptionName(author), Count: cnt}
 			}
 		}
 	}
 	authorRows.Close()
 
-	// Sort and limit
-	authorSlice := stats.AuthorDistribution
-	for i := 0; i < len(authorSlice)-1; i++ {
-		for j := i + 1; j < len(authorSlice); j++ {
-			if authorSlice[i].Count < authorSlice[j].Count {
-				authorSlice[i], authorSlice[j] = authorSlice[j], authorSlice[i]
-			}
-		}
+	authorSlice := make([]AuthorCount, 0, len(authorByKey))
+	for _, entry := range authorByKey {
+		authorSlice = append(authorSlice, *entry)
 	}
+	sort.Slice(authorSlice, func(i, j int) bool {
+		if authorSlice[i].Count == authorSlice[j].Count {
+			return authorSlice[i].Name < authorSlice[j].Name
+		}
+		return authorSlice[i].Count > authorSlice[j].Count
+	})
 	if len(authorSlice) > 10 {
 		authorSlice = authorSlice[:10]
 	}
@@ -552,9 +542,9 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		return order[stats.SessionBuckets[i].Label] < order[stats.SessionBuckets[j].Label]
 	})
 
-	// Current reading streak from most recent session days
+	// Current reading streak from most recent session days (resets if latest day is before yesterday)
 	streakRows, err := appDB.Query(`
-		SELECT DISTINCT date(rs.started_at, 'unixepoch') as day
+		SELECT DISTINCT date(rs.started_at, 'unixepoch', 'localtime') as day
 		FROM reading_session rs
 		JOIN book b ON rs.book_id = b.id
 		JOIN library l ON b.library_id = l.id
@@ -574,8 +564,10 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	streakRows.Close()
 	if len(streakDays) > 0 {
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		yesterday := today.AddDate(0, 0, -1)
 		current, err := time.Parse("2006-01-02", streakDays[0])
-		if err == nil {
+		if err == nil && (current.Equal(today) || current.Equal(yesterday)) {
 			streak := int64(1)
 			for i := 1; i < len(streakDays); i++ {
 				day, err := time.Parse("2006-01-02", streakDays[i])
