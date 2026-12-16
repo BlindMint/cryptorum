@@ -5,7 +5,7 @@
 	import { requireReadableFile, fileResponseError } from '$lib/utils/file-availability';
 	import { clampComicZoom, comicZoomScrollDelta } from '$lib/utils/comic-zoom';
 	import { isComicScrollEnd, comicProgressPageAtX } from '$lib/utils/comic-progress';
-	import { resolveComicSettings } from '$lib/utils/comic-settings';
+	import { resolveComicSettings, splitComicPatch } from '$lib/utils/comic-settings';
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
@@ -95,7 +95,13 @@
 	}
 	function imageState(page: number, state: 'loading' | 'ready' | 'error') {
 		imageStates[page] = state;
-		if (state === 'ready') void tick().then(() => saveProgress());
+		if (state !== 'ready') return;
+		const isActivePage = isStripMode()
+			? page === currentPage || page === numPages
+			: (pagerGroups[pagerIndex] ?? [currentPage]).includes(page);
+		if (isActivePage) {
+			void tick().then(() => saveProgress());
+		}
 	}
 	function panBeforeTurn(direction: -1 | 1): boolean {
 		if (!settings.navigateToPan || !viewerEl || isStripMode()) return false;
@@ -345,9 +351,9 @@
 	const progress = $derived(numPages > 1 ? ((displayedPage - 1) / (numPages - 1)) * 100 : (numPages === 1 ? 100 : 0));
 	const readerTitle = $derived(getReaderDisplayTitle(book, readerFiles, loading, requestedFormat));
 
-	async function loadComic(bookId: string, formatParam: string | null) {
+	async function loadComic(bookId: string, formatParam: string | null, fileIdParam: string | null = null) {
 		const nextFormat = normalizeBookFormat(formatParam);
-		const nextKey = `${bookId}:${nextFormat}`;
+		const nextKey = `${bookId}:${nextFormat}:${fileIdParam ?? ''}`;
 		if (loadedComicKey === nextKey && book) return;
 
 		const loadToken = ++activeComicLoadToken;
@@ -489,10 +495,11 @@
 	$effect(() => {
 		const routeBookId = comicBookId;
 		const routeFormat = $page.url.searchParams.get('format');
+		const routeFileId = $page.url.searchParams.get('file_id');
 		if (!routeBookId) return;
 
 		queueMicrotask(() => {
-			void loadComic(routeBookId, routeFormat);
+			void loadComic(routeBookId, routeFormat, routeFileId);
 		});
 	});
 
@@ -809,6 +816,7 @@
 			stripRestoreScrollTimeout = null;
 		}
 		if (!closeTasksStarted) {
+			void saveProgress(true);
 			void endSession(true);
 		}
 		progressController?.destroy();
@@ -1184,15 +1192,36 @@
 
 
 	function saveComicSettings(patch: Partial<CbxReaderSetting>) {
-		if (!updateGlobalDefaults && !seriesName) {
-			sessionSettings = { ...sessionSettings, ...patch };
-		} else {
-			readerSettings.updateComic(patch, seriesName, updateGlobalDefaults);
-			// Earlier temporary changes must not mask an explicitly saved value.
+		const { globalPatch, scopedPatch } = splitComicPatch(patch);
+		if (Object.keys(globalPatch).length > 0) {
+			readerSettings.updateComic(globalPatch, seriesName, true);
 			const remaining = { ...sessionSettings };
-			for (const key of Object.keys(patch)) delete remaining[key as keyof CbxReaderSetting];
+			for (const key of Object.keys(globalPatch)) delete remaining[key as keyof CbxReaderSetting];
 			sessionSettings = remaining;
 		}
+		if (Object.keys(scopedPatch).length > 0) {
+			if (!updateGlobalDefaults && !seriesName) {
+				sessionSettings = { ...sessionSettings, ...scopedPatch };
+			} else {
+				readerSettings.updateComic(scopedPatch, seriesName, updateGlobalDefaults);
+				// Earlier temporary changes must not mask an explicitly saved value.
+				const remaining = { ...sessionSettings };
+				for (const key of Object.keys(scopedPatch)) delete remaining[key as keyof CbxReaderSetting];
+				sessionSettings = remaining;
+			}
+		}
+	}
+
+	function setStripWidthPercent(value: number) {
+		sessionFitMode = 'fit-width';
+		zoomUpdateToken++;
+		zoom = 1;
+		settings = { ...settings, fitMode: 'fit-width', stripMaxWidthPercent: value };
+		saveComicSettings({ fitMode: 'fit-width', stripMaxWidthPercent: value });
+		void tick().then(() => {
+			if (isStripMode()) scrollToStripPage(currentPage, 'auto');
+		});
+		resetTopBarBehavior();
 	}
 
 	$effect(() => {
@@ -1474,7 +1503,7 @@
 							<div class="settings-section">
 								<label class="settings-label" for="comic-strip-width">Strip width: {settings.stripMaxWidthPercent}%</label>
 								<input id="comic-strip-width" type="range" min="50" max="150" value={settings.stripMaxWidthPercent}
-									oninput={(e) => { setFitMode('fit-width'); updateSetting('stripMaxWidthPercent', parseInt(e.currentTarget.value)); }} class="range-input-full" />
+									oninput={(e) => setStripWidthPercent(parseInt(e.currentTarget.value))} class="range-input-full" />
 							</div>
 						{/if}
 						<div class="settings-section">
@@ -1673,6 +1702,8 @@
 
 	.thumbnail-item {
 		aspect-ratio: 3/4;
+		content-visibility: auto;
+		contain-intrinsic-size: 96px 144px;
 		position: relative;
 		display: block;
 		overflow: hidden;

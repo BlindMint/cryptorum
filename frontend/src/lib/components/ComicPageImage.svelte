@@ -1,3 +1,44 @@
+<script module lang="ts">
+	interface ObserverPoolEntry {
+		observer: IntersectionObserver;
+		callbacks: Map<Element, (intersecting: boolean) => void>;
+	}
+
+	const observerPool = new WeakMap<Element | Document, ObserverPoolEntry>();
+
+	function observeComicPage(
+		root: Element | null,
+		target: Element,
+		callback: (intersecting: boolean) => void
+	): () => void {
+		const key: Element | Document = root ?? document;
+		let entry = observerPool.get(key);
+		if (!entry) {
+			const callbacks = new Map<Element, (intersecting: boolean) => void>();
+			const observer = new IntersectionObserver(
+				(entries) => {
+					for (const item of entries) {
+						callbacks.get(item.target)?.(item.isIntersecting);
+					}
+				},
+				{ root, rootMargin: '150% 150%' }
+			);
+			entry = { observer, callbacks };
+			observerPool.set(key, entry);
+		}
+		entry.callbacks.set(target, callback);
+		entry.observer.observe(target);
+		return () => {
+			entry!.observer.unobserve(target);
+			entry!.callbacks.delete(target);
+			if (entry!.callbacks.size === 0) {
+				entry!.observer.disconnect();
+				observerPool.delete(key);
+			}
+		};
+	}
+</script>
+
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	let { src, page, enabled = true, observe = false, eager = false, ratio = 2 / 3,
@@ -28,10 +69,9 @@
 	onMount(() => {
 		if (!observe || !surface) return;
 		const root = surface.closest('.long-strip');
-		const observer = new IntersectionObserver(entries => near = entries[0].isIntersecting,
-			{ root, rootMargin: '150% 150%' });
-		observer.observe(surface);
-		return () => observer.disconnect();
+		return observeComicPage(root, surface, (intersecting) => {
+			near = intersecting;
+		});
 	});
 </script>
 <div bind:this={surface} class="comic-image {className}" data-page={page} data-image-state={status}
