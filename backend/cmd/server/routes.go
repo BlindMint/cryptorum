@@ -4393,6 +4393,23 @@ func updateReaderSettingsHandler(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func isForbiddenSystemDir(path string) bool {
+	cleaned := filepath.Clean(strings.TrimSpace(path))
+	if cleaned == "" || cleaned == "." || cleaned == "/" {
+		return true
+	}
+	forbidden := []string{"/etc", "/proc", "/sys", "/dev", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/root", "/boot", "/run", "/var", "/app"}
+	if appConfig != nil && strings.TrimSpace(appConfig.Server.DataPath) != "" {
+		forbidden = append(forbidden, filepath.Clean(appConfig.Server.DataPath))
+	}
+	for _, dir := range forbidden {
+		if cleaned == dir || strings.HasPrefix(cleaned, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 func updateBookdropHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
 	if !requirePermission(current, PermissionManageLibraries) {
@@ -4408,9 +4425,9 @@ func updateBookdropHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := strings.TrimSpace(req.Path)
-	if path == "" {
-		errorResponse(w, http.StatusBadRequest, "Bookdrop path is required")
+	path := filepath.Clean(strings.TrimSpace(req.Path))
+	if path == "" || path == "." || isForbiddenSystemDir(path) {
+		errorResponse(w, http.StatusBadRequest, "Invalid bookdrop directory path")
 		return
 	}
 
@@ -4419,15 +4436,22 @@ func updateBookdropHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	taskSettingsMu.Lock()
+	previousPath := appConfig.Bookdrop.Path
 	appConfig.Bookdrop.Path = path
-	if err := config.UpdateBookdropPath(path); err != nil {
+	err := config.UpdateBookdropPath(path)
+	if err != nil {
+		appConfig.Bookdrop.Path = previousPath
+		taskSettingsMu.Unlock()
 		slog.Error("Failed to persist bookdrop path", "path", path, "error", err)
 		errorResponse(w, http.StatusInternalServerError, "Failed to save bookdrop path")
 		return
 	}
+	bookdropCfg := appConfig.Bookdrop
+	taskSettingsMu.Unlock()
 
 	jsonResponse(w, http.StatusOK, map[string]any{
-		"bookdrop": appConfig.Bookdrop,
+		"bookdrop": bookdropCfg,
 	})
 }
 
@@ -4866,10 +4890,29 @@ func loginRetryAfter(key string) (time.Duration, bool) {
 	return time.Until(entry.blockedUntil), true
 }
 
+const maxLoginThrottleEntries = 10_000
+
 func recordLoginFailure(key string) {
 	now := time.Now()
 	loginThrottle.Lock()
 	defer loginThrottle.Unlock()
+
+	if len(loginThrottle.entries) >= maxLoginThrottleEntries {
+		for entryKey, e := range loginThrottle.entries {
+			if (!e.blockedUntil.IsZero() && now.After(e.blockedUntil)) ||
+				(e.blockedUntil.IsZero() && now.Sub(e.firstFailure) >= loginAttemptWindow) {
+				delete(loginThrottle.entries, entryKey)
+			}
+		}
+		if len(loginThrottle.entries) >= maxLoginThrottleEntries {
+			for entryKey := range loginThrottle.entries {
+				delete(loginThrottle.entries, entryKey)
+				if len(loginThrottle.entries) < maxLoginThrottleEntries {
+					break
+				}
+			}
+		}
+	}
 
 	entry := loginThrottle.entries[key]
 	if entry.firstFailure.IsZero() || now.Sub(entry.firstFailure) > loginAttemptWindow {

@@ -308,3 +308,29 @@ func recoverMetadataRefreshJobs() {
 		slog.Warn("Failed to recover interrupted metadata refreshes", "error", err)
 	}
 }
+
+// Recover any non-resumable background jobs that were left active when the
+// server stopped or crashed so they cannot stay permanently stuck.
+func recoverInterruptedBackgroundJobs() {
+	now := time.Now().Unix()
+	if _, err := appDB.Exec(`
+		UPDATE metadata_job
+		SET status = 'cancelled',
+		    error = COALESCE(NULLIF(error, ''), 'Cancelled before server restart.'),
+		    completed_at = ?
+		WHERE job_type IN ('metadata_lookup', 'metadata_apply', 'bulk_metadata_update', 'cover_regenerate', 'database_backup')
+		  AND status = 'cancelling'
+	`, now); err != nil {
+		slog.Warn("Failed to recover cancelling background jobs", "error", err)
+	}
+	if _, err := appDB.Exec(`
+		UPDATE metadata_job
+		SET status = 'failed',
+		    error = COALESCE(NULLIF(error, ''), 'Interrupted by server restart.'),
+		    completed_at = ?
+		WHERE job_type IN ('metadata_lookup', 'metadata_apply', 'bulk_metadata_update', 'cover_regenerate', 'database_backup')
+		  AND status IN ('queued', 'running')
+	`, now); err != nil {
+		slog.Warn("Failed to recover interrupted background jobs", "error", err)
+	}
+}

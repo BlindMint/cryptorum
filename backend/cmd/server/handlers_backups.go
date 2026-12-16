@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -363,9 +364,26 @@ func DownloadBackupHandler(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, backupPath)
 }
 
+var backupJobMu sync.Mutex
+
 func queueDatabaseBackupJob(trigger string) (*AdminJob, error) {
 	if appDB == nil {
 		return nil, fmt.Errorf("database not initialized")
+	}
+
+	backupJobMu.Lock()
+	defer backupJobMu.Unlock()
+
+	var existingID int64
+	if err := appDB.QueryRow(`
+		SELECT id FROM metadata_job
+		WHERE job_type = 'database_backup' AND status IN ('queued', 'running')
+		ORDER BY id DESC LIMIT 1
+	`).Scan(&existingID); err == nil && existingID > 0 {
+		job, err := loadAdminJob(existingID)
+		if err == nil {
+			return &job, nil
+		}
 	}
 
 	title := "Database backup"
@@ -406,22 +424,44 @@ func queueDatabaseBackupJob(trigger string) (*AdminJob, error) {
 	return &job, nil
 }
 
+func uniqueBackupFilePath(backupsDir string, now time.Time) string {
+	base := fmt.Sprintf("cryptorum-%s", now.Format("20060102-150405"))
+	candidate := filepath.Join(backupsDir, base+".db")
+	for suffix := 2; ; suffix++ {
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+		candidate = filepath.Join(backupsDir, fmt.Sprintf("%s-%d.db", base, suffix))
+	}
+}
+
 func processDatabaseBackupJob(jobID int64, trigger, title string) {
 	startedAt := time.Now().Unix()
-	_, _ = appDB.Exec(`
+	res, err := appDB.Exec(`
 		UPDATE metadata_job
 		SET status = ?, started_at = ?
-		WHERE id = ?
+		WHERE id = ? AND status = 'queued'
 	`, "running", startedAt, jobID)
+	if err != nil {
+		slog.Error("Failed to start database backup job", "jobID", jobID, "error", err)
+		return
+	}
+	if rows, err := res.RowsAffected(); err == nil && rows == 0 {
+		return
+	}
 
-	if err := os.MkdirAll(appConfig.GetBackupsPath(), 0755); err != nil {
+	backupsDir := appConfig.GetBackupsPath()
+	if err := os.MkdirAll(backupsDir, 0755); err != nil {
 		markDatabaseBackupJobFailed(jobID, title, trigger, err)
 		return
 	}
 
-	filename := fmt.Sprintf("cryptorum-%s.db", time.Now().Format("20060102-150405"))
-	backupPath := filepath.Join(appConfig.GetBackupsPath(), filename)
+	backupPath := uniqueBackupFilePath(backupsDir, time.Now())
+	filename := filepath.Base(backupPath)
 	if err := appDB.Backup(backupPath); err != nil {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			_ = os.Remove(backupPath + suffix)
+		}
 		markDatabaseBackupJobFailed(jobID, title, trigger, err)
 		return
 	}

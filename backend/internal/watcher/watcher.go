@@ -143,17 +143,35 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 		return
 	}
 
-	// Skip directories
+	// Skip directories (but watch newly created/moved directory subtrees and enqueue pre-existing files)
 	info, err := os.Stat(event.Name)
 	if err != nil {
 		return
 	}
 	if info.IsDir() {
-		// New subdirectory added - watch it
 		if event.Op&fsnotify.Create != 0 {
-			if err := w.watcher.Add(event.Name); err != nil {
+			base := filepath.Base(event.Name)
+			if strings.HasPrefix(base, ".") {
+				return
+			}
+			if err := w.addWatch(event.Name, false); err != nil {
 				slog.Debug("Failed to watch new directory", "path", event.Name, "error", err)
 			}
+			_ = filepath.Walk(event.Name, func(p string, fi os.FileInfo, walkErr error) error {
+				if walkErr != nil || fi == nil {
+					return nil
+				}
+				if fi.IsDir() {
+					if p != event.Name && strings.HasPrefix(fi.Name(), ".") {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if isProcessableFile(p) {
+					w.scheduleFile(p, true)
+				}
+				return nil
+			})
 		}
 		return
 	}
@@ -163,26 +181,44 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 		return
 	}
 
-	// Debounce events for the same file
+	w.scheduleFile(event.Name, event.Op&fsnotify.Create != 0)
+}
+
+func (w *Watcher) scheduleFile(path string, isNew bool) {
 	w.mu.Lock()
-	if timer, exists := w.debounceTimers[event.Name]; exists {
-		timer.Stop()
+	if existing, exists := w.debounceTimers[path]; exists {
+		existing.Stop()
 	}
-	w.debounceTimers[event.Name] = time.AfterFunc(3*time.Second, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(3*time.Second, func() {
 		w.mu.Lock()
-		delete(w.debounceTimers, event.Name)
+		if w.debounceTimers[path] == timer {
+			delete(w.debounceTimers, path)
+		}
 		w.mu.Unlock()
 
-		// Process the file
-		w.processFile(event.Name, event.Op&fsnotify.Create != 0)
+		w.processFile(path, isNew)
 	})
+	w.debounceTimers[path] = timer
 	w.mu.Unlock()
+}
+
+func isPathWithinDir(path, dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	cleanPath := filepath.Clean(path)
+	cleanDir := filepath.Clean(dir)
+	if cleanPath == cleanDir {
+		return true
+	}
+	return strings.HasPrefix(cleanPath, cleanDir+string(filepath.Separator))
 }
 
 // processFile processes a file after debounce
 func (w *Watcher) processFile(path string, isNew bool) {
-	// Check if it's in the bookdrop directory
-	if w.bookdropPath != "" && strings.HasPrefix(path, w.bookdropPath) {
+	// Check if it's in the bookdrop directory using a path-separator boundary
+	if isPathWithinDir(path, w.bookdropPath) {
 		w.handleBookdropFile(path)
 		return
 	}
@@ -197,10 +233,10 @@ func (w *Watcher) processFile(path string, isNew bool) {
 func (w *Watcher) handleBookdropFile(path string) {
 	filename := filepath.Base(path)
 
-	// Check if already in bookdrop queue
+	// Check if already pending in bookdrop queue (allow re-dropping previously imported/rejected filenames)
 	var existingID int64
 	err := w.db.QueryRow(`
-		SELECT id FROM bookdrop_file WHERE path = ?
+		SELECT id FROM bookdrop_file WHERE path = ? AND status = 'pending'
 	`, path).Scan(&existingID)
 
 	if err == nil {

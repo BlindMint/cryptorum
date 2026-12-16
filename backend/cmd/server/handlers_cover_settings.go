@@ -197,11 +197,18 @@ func regenerateBookCoversHandler(w http.ResponseWriter, r *http.Request) {
 
 func processCoverRegenerationJob(jobID int64, title, mode string, libraryID int64, missingOnly bool, total int) {
 	startedAt := time.Now().Unix()
-	_, _ = appDB.Exec(`
+	res, err := appDB.Exec(`
 		UPDATE metadata_job
 		SET status = ?, started_at = ?
-		WHERE id = ?
+		WHERE id = ? AND status = 'queued'
 	`, "running", startedAt, jobID)
+	if err != nil {
+		slog.Error("Failed to start cover regeneration job", "jobID", jobID, "error", err)
+		return
+	}
+	if rows, err := res.RowsAffected(); err == nil && rows == 0 {
+		return
+	}
 
 	updated, failed, err := appScanner.RegenerateCoversForLibrary(libraryID, missingOnly, func(processed, updated, failed, total int) {
 		_, _ = appDB.Exec(`
