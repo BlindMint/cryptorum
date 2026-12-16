@@ -55,7 +55,7 @@ func TestParseNumericValues(t *testing.T) {
 }
 
 func TestParseRejectsInvalidRomanNumerals(t *testing.T) {
-	for _, input := range []string{"IIII", "VX", "Volume II", "A", "-1"} {
+	for _, input := range []string{"IIII", "VX", "Volume II", "A", "-1", "NaN", "Inf", "+Inf", "Infinity"} {
 		if _, _, err := Parse(input); err == nil {
 			t.Fatalf("Parse(%q) succeeded, want error", input)
 		}

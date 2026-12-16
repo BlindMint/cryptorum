@@ -14,6 +14,7 @@ func TestAnalyze(t *testing.T) {
 		{"01 - Black Mass - vx-underground (2023).pdf", "01 - Black Mass", "final dash author", "high", []string{"vx-underground (2023)"}},
 		{"Particle Physics - Brian Martin, Graham Shaw.pdf", "Particle Physics", "final dash author", "ambiguous", []string{"Brian Martin, Graham Shaw"}},
 		{"11. Star by Star.mobi", "11. Star by Star", "filename title", "medium", nil},
+		{"İstanbul Chronicle by Orhan Pamuk.epub", "İstanbul Chronicle", "by author", "high", []string{"Orhan Pamuk"}},
 	}
 	for _, test := range tests {
 		t.Run(test.path, func(t *testing.T) {

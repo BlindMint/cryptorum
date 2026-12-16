@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,6 +22,9 @@ func Parse(input string) (float64, string, error) {
 	}
 
 	if number, err := strconv.ParseFloat(value, 64); err == nil {
+		if math.IsNaN(number) || math.IsInf(number, 0) {
+			return 0, "", fmt.Errorf("invalid series number %q", input)
+		}
 		if number < 0 {
 			return 0, "", errors.New("series number cannot be negative")
 		}
@@ -53,6 +57,9 @@ func ParseJSON(raw json.RawMessage) (float64, string, error) {
 
 	var number float64
 	if err := json.Unmarshal(raw, &number); err == nil {
+		if math.IsNaN(number) || math.IsInf(number, 0) {
+			return 0, "", errors.New("series number must be a finite number")
+		}
 		if number < 0 {
 			return 0, "", errors.New("series number cannot be negative")
 		}

@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1007,12 +1009,15 @@ func extractEpubText(filePath string) (string, error) {
 	// Build manifest map: id -> resolved path
 	manifestMap := make(map[string]string)
 	for _, item := range pkg.Manifest {
-		if strings.Contains(item.MediaType, "html") || strings.Contains(item.MediaType, "xml") {
+		if isHTMLMediaType(item.MediaType) {
 			href := item.Href
+			if unescaped, err := url.PathUnescape(href); err == nil {
+				href = unescaped
+			}
 			if opfDir != "" {
 				href = opfDir + "/" + href
 			}
-			manifestMap[item.ID] = href
+			manifestMap[item.ID] = filepath.ToSlash(filepath.Clean(href))
 		}
 	}
 
@@ -1044,83 +1049,110 @@ func extractEpubText(filePath string) (string, error) {
 	return strings.Join(strings.Fields(sb.String()), " "), nil
 }
 
-// stripHTMLTags removes HTML/XML tags and script/style content
+var htmlBlockTags = map[string]bool{
+	"address": true, "article": true, "aside": true, "blockquote": true, "br": true,
+	"caption": true, "dd": true, "div": true, "dl": true, "dt": true,
+	"figcaption": true, "figure": true, "footer": true, "h1": true, "h2": true,
+	"h3": true, "h4": true, "h5": true, "h6": true, "header": true, "hr": true,
+	"li": true, "main": true, "nav": true, "ol": true, "p": true, "pre": true,
+	"section": true, "table": true, "td": true, "th": true, "title": true,
+	"tr": true, "ul": true,
+}
+
+func parseHTMLTagName(raw string) (name string, closing bool) {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "/") {
+		closing = true
+		s = strings.TrimSpace(s[1:])
+	}
+	end := 0
+	for end < len(s) {
+		c := s[end]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == ':' {
+			end++
+			continue
+		}
+		break
+	}
+	return strings.ToLower(s[:end]), closing
+}
+
+// stripHTMLTags removes HTML/XML tags, comments, and script/style blocks while
+// preserving inline word continuity and decoding all HTML entities.
 func stripHTMLTags(s string) string {
 	var result strings.Builder
 	result.Grow(len(s))
-	inTag := false
-	skipContent := false // for script/style blocks
-	i := 0
-	lower := strings.ToLower(s)
+	skipTag := ""
 
-	for i < len(s) {
-		// Check for opening script/style tag
-		if !inTag && i+7 <= len(lower) && (lower[i:i+7] == "<script" || lower[i:i+6] == "<style") {
-			skipContent = true
-			inTag = true
-			result.WriteByte(' ')
-			i++
-			continue
-		}
-		// Check for closing script/style
-		if skipContent {
-			if i+9 <= len(lower) && lower[i:i+9] == "</script>" {
-				skipContent = false
-				inTag = false
-				i += 9
-				continue
-			}
-			if i+8 <= len(lower) && lower[i:i+8] == "</style>" {
-				skipContent = false
-				inTag = false
-				i += 8
-				continue
-			}
-			i++
-			continue
-		}
-
-		c := s[i]
-		if c == '<' {
-			inTag = true
-			result.WriteByte(' ')
-		} else if c == '>' {
-			inTag = false
-		} else if !inTag {
-			// Decode basic HTML entities
-			if c == '&' && i+4 <= len(s) {
-				switch {
-				case strings.HasPrefix(s[i:], "&amp;"):
-					result.WriteByte('&')
-					i += 5
-					continue
-				case strings.HasPrefix(s[i:], "&lt;"):
-					result.WriteByte('<')
-					i += 4
-					continue
-				case strings.HasPrefix(s[i:], "&gt;"):
-					result.WriteByte('>')
-					i += 4
-					continue
-				case strings.HasPrefix(s[i:], "&nbsp;"):
-					result.WriteByte(' ')
-					i += 6
-					continue
-				case strings.HasPrefix(s[i:], "&quot;"):
-					result.WriteByte('"')
-					i += 6
-					continue
-				case strings.HasPrefix(s[i:], "&apos;"):
-					result.WriteByte('\'')
-					i += 6
+	for i := 0; i < len(s); {
+		if s[i] == '<' {
+			// HTML comment
+			if strings.HasPrefix(s[i:], "<!--") {
+				if end := strings.Index(s[i+4:], "-->"); end >= 0 {
+					i += 4 + end + 3
 					continue
 				}
+				break
 			}
-			result.WriteByte(c)
+			// Find closing '>' respecting quoted attribute values
+			gt := -1
+			var quote byte
+			for j := i + 1; j < len(s); j++ {
+				ch := s[j]
+				if quote != 0 {
+					if ch == quote {
+						quote = 0
+					}
+				} else if ch == '"' || ch == '\'' {
+					quote = ch
+				} else if ch == '>' {
+					gt = j
+					break
+				}
+			}
+			if gt == -1 {
+				break
+			}
+
+			rawTag := s[i+1 : gt]
+			name, closing := parseHTMLTagName(rawTag)
+			i = gt + 1
+
+			if skipTag != "" {
+				if closing && name == skipTag {
+					skipTag = ""
+				}
+				continue
+			}
+
+			if !closing && (name == "script" || name == "style") && !strings.HasSuffix(strings.TrimSpace(rawTag), "/") {
+				skipTag = name
+				result.WriteByte(' ')
+				continue
+			}
+
+			if htmlBlockTags[name] {
+				result.WriteByte(' ')
+			}
+			continue
 		}
-		i++
+
+		if skipTag != "" {
+			i++
+			continue
+		}
+
+		nextTag := strings.IndexByte(s[i:], '<')
+		if nextTag == -1 {
+			result.WriteString(s[i:])
+			break
+		}
+		result.WriteString(s[i : i+nextTag])
+		i += nextTag
 	}
-	return result.String()
+
+	decoded := html.UnescapeString(result.String())
+	return strings.ReplaceAll(decoded, "\u00a0", " ")
 }
 
 // extractPdfText extracts text from a PDF file, using a per-book cache when possible.
@@ -1225,7 +1257,8 @@ func extractPdfTextWithPdftotext(filePath string) (string, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, pdftotextPath, "-enc", "UTF-8", "-layout", "-nopgbrk", filePath, "-")
+	// Avoid -layout so multi-column PDFs extract in reading order instead of interleaving columns.
+	cmd := exec.CommandContext(ctx, pdftotextPath, "-enc", "UTF-8", "-nopgbrk", filePath, "-")
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

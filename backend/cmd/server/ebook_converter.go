@@ -11,6 +11,7 @@ import (
 	"html"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -511,6 +512,9 @@ func resolveContainedPath(rootDir, baseDir, relPath string) (string, error) {
 	if strings.TrimSpace(relPath) == "" {
 		return "", fmt.Errorf("empty relative path")
 	}
+	if unescaped, err := url.PathUnescape(relPath); err == nil {
+		relPath = unescaped
+	}
 	cleanedRoot := filepath.Clean(rootDir)
 	joined := filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(relPath)))
 	if joined != cleanedRoot && !strings.HasPrefix(joined, cleanedRoot+string(filepath.Separator)) {
@@ -596,7 +600,7 @@ func buildConversionResultFromExploded(bookID string, paths textBookCachePaths) 
 
 	metadata := extractMetadataFromOPF(pkg)
 
-	htmlContent, plainText, err := aggregateSpineContent(paths.ExplodedDir, opfPath, pkg, bookID)
+	htmlContent, plainText, fileAnchors, err := aggregateSpineContent(paths.ExplodedDir, opfPath, pkg, bookID)
 	if err != nil {
 		return nil, err
 	}
@@ -604,7 +608,7 @@ func buildConversionResultFromExploded(bookID string, paths textBookCachePaths) 
 		htmlContent, plainText = aggregateAllHTMLContent(paths.ExplodedDir, bookID)
 	}
 
-	toc, err := buildTOC(paths.ExplodedDir, opfPath, pkg, htmlContent)
+	toc, err := buildTOC(paths.ExplodedDir, opfPath, pkg, htmlContent, fileAnchors)
 	if err != nil {
 		log.Printf("Warning: failed to build TOC: %v\n", err)
 		toc = []TocItem{}
@@ -673,7 +677,7 @@ func extractMetadataFromOPF(pkg *OPFDocument) BookMetadata {
 	return metadata
 }
 
-func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID string) (string, string, error) {
+func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID string) (string, string, map[string]string, error) {
 	manifest := make(map[string]ManifestItem)
 	for _, item := range pkg.Manifest.Items {
 		manifest[item.ID] = item
@@ -682,8 +686,9 @@ func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID
 	opfDir := filepath.Dir(opfPath)
 	var combinedHTML strings.Builder
 	var plainText strings.Builder
+	fileAnchors := make(map[string]string)
 
-	for _, ref := range pkg.Spine.ItemRefs {
+	for idx, ref := range pkg.Spine.ItemRefs {
 		item, ok := manifest[ref.IDRef]
 		if !ok {
 			continue
@@ -708,14 +713,20 @@ func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID
 			sectionDirRel = ""
 		}
 
+		anchorID := fmt.Sprintf("spine-section-%d", idx+1)
+		if relFile, relErr := filepath.Rel(explodedDir, sectionPath); relErr == nil {
+			fileAnchors[filepath.ToSlash(filepath.Clean(relFile))] = anchorID
+		}
+
 		rewrittenBody := sanitizeContinuousHTML(rewriteHTMLResourcePaths(bodyContent, bookID, filepath.ToSlash(sectionDirRel)))
+		combinedHTML.WriteString(fmt.Sprintf(`<section id="%s">`, anchorID))
 		combinedHTML.WriteString(rewrittenBody)
-		combinedHTML.WriteString("\n")
+		combinedHTML.WriteString("</section>\n")
 		plainText.WriteString(stripHTMLTags(rewrittenBody))
 		plainText.WriteString(" ")
 	}
 
-	return combinedHTML.String(), strings.Join(strings.Fields(plainText.String()), " "), nil
+	return combinedHTML.String(), strings.Join(strings.Fields(plainText.String()), " "), fileAnchors, nil
 }
 
 func aggregateAllHTMLContent(explodedDir, bookID string) (string, string) {
@@ -756,7 +767,7 @@ func aggregateAllHTMLContent(explodedDir, bookID string) (string, string) {
 	return combinedHTML.String(), strings.Join(strings.Fields(plainText.String()), " ")
 }
 
-func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string) ([]TocItem, error) {
+func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string, fileAnchors map[string]string) ([]TocItem, error) {
 	opfDir := filepath.Dir(opfPath)
 	manifest := make(map[string]ManifestItem)
 	for _, item := range pkg.Manifest.Items {
@@ -769,7 +780,7 @@ func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string)
 			if err != nil {
 				continue
 			}
-			if toc, err := parseNCXFile(ncxPath); err == nil {
+			if toc, err := parseNCXFile(explodedDir, ncxPath, fileAnchors); err == nil {
 				return toc, nil
 			}
 		}
@@ -781,7 +792,7 @@ func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string)
 			if err != nil {
 				continue
 			}
-			if toc, err := parseNavDocument(navPath); err == nil && len(toc) > 0 {
+			if toc, err := parseNavDocument(explodedDir, navPath, fileAnchors); err == nil && len(toc) > 0 {
 				return toc, nil
 			}
 		}
@@ -790,7 +801,7 @@ func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string)
 	return extractTocFromHTML(htmlContent), nil
 }
 
-func parseNCXFile(ncxPath string) ([]TocItem, error) {
+func parseNCXFile(explodedDir, ncxPath string, fileAnchors map[string]string) ([]TocItem, error) {
 	data, err := os.ReadFile(ncxPath)
 	if err != nil {
 		return nil, err
@@ -801,23 +812,46 @@ func parseNCXFile(ncxPath string) ([]TocItem, error) {
 		return nil, err
 	}
 
-	return buildTocFromNavPoints(ncx.NavMap.NavPoints, 1), nil
+	return buildTocFromNavPoints(explodedDir, filepath.Dir(ncxPath), ncx.NavMap.NavPoints, 1, fileAnchors), nil
 }
 
-func buildTocFromNavPoints(navPoints []NavPoint, level int) []TocItem {
+func buildTocFromNavPoints(explodedDir, baseDir string, navPoints []NavPoint, level int, fileAnchors map[string]string) []TocItem {
 	var toc []TocItem
 	for _, np := range navPoints {
 		item := TocItem{
-			ID:    sanitizeTOCID(np.Content.Src),
+			ID:    resolveTOCID(explodedDir, baseDir, np.Content.Src, fileAnchors),
 			Label: strings.TrimSpace(np.NavLabel.Text),
 			Level: level,
 		}
 		if len(np.Children) > 0 {
-			item.Children = buildTocFromNavPoints(np.Children, level+1)
+			item.Children = buildTocFromNavPoints(explodedDir, baseDir, np.Children, level+1, fileAnchors)
 		}
 		toc = append(toc, item)
 	}
 	return toc
+}
+
+func resolveTOCID(explodedDir, baseDir, src string, fileAnchors map[string]string) string {
+	if id := sanitizeTOCID(src); id != "" {
+		return id
+	}
+	if len(fileAnchors) == 0 {
+		return ""
+	}
+	filePart := src
+	if idx := strings.Index(filePart, "#"); idx >= 0 {
+		filePart = filePart[:idx]
+	}
+	resolved, err := resolveContainedPath(explodedDir, baseDir, filePart)
+	if err != nil {
+		return ""
+	}
+	if rel, err := filepath.Rel(explodedDir, resolved); err == nil {
+		if anchor, ok := fileAnchors[filepath.ToSlash(filepath.Clean(rel))]; ok {
+			return anchor
+		}
+	}
+	return ""
 }
 
 func sanitizeTOCID(src string) string {
@@ -827,29 +861,39 @@ func sanitizeTOCID(src string) string {
 	return ""
 }
 
-func parseNavDocument(navPath string) ([]TocItem, error) {
+var (
+	epubNavRe              = regexp.MustCompile(`(?is)<nav[^>]*?>.*?<ol>(.*?)</ol>.*?</nav>`)
+	epubNavLiRe            = regexp.MustCompile(`(?is)<li[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?</li>`)
+	htmlAttrRe             = regexp.MustCompile(`(?i)(src|href)=("([^"]+)"|'([^']+)')`)
+	cssURLRe               = regexp.MustCompile(`url\(([^)]+)\)`)
+	cssImportRe            = regexp.MustCompile(`(?is)@import\s+[^;]+;?`)
+	cssDangerousPropertyRe = regexp.MustCompile(`(?is)(behavior|-moz-binding)\s*:\s*[^;]+;?`)
+	cssExpressionRe        = regexp.MustCompile(`(?is)expression\s*\([^)]*\)`)
+	htmlBodyOpenRe         = regexp.MustCompile(`(?i)<body(?:\s[^>]*)?>`)
+	htmlBodyCloseRe        = regexp.MustCompile(`(?i)</body\s*>`)
+)
+
+func parseNavDocument(explodedDir, navPath string, fileAnchors map[string]string) ([]TocItem, error) {
 	data, err := os.ReadFile(navPath)
 	if err != nil {
 		return nil, err
 	}
 
 	content := string(data)
-	navRe := regexp.MustCompile(`(?is)<nav[^>]*?>.*?<ol>(.*?)</ol>.*?</nav>`)
-	liRe := regexp.MustCompile(`(?is)<li[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?</li>`)
-
-	navMatch := navRe.FindStringSubmatch(content)
+	navMatch := epubNavRe.FindStringSubmatch(content)
 	if len(navMatch) < 2 {
 		return nil, fmt.Errorf("no nav ol found")
 	}
 
+	baseDir := filepath.Dir(navPath)
 	var toc []TocItem
-	for _, match := range liRe.FindAllStringSubmatch(navMatch[1], -1) {
+	for _, match := range epubNavLiRe.FindAllStringSubmatch(navMatch[1], -1) {
 		label := strings.TrimSpace(stripHTMLTags(match[2]))
 		if label == "" {
 			continue
 		}
 		toc = append(toc, TocItem{
-			ID:    sanitizeTOCID(match[1]),
+			ID:    resolveTOCID(explodedDir, baseDir, match[1], fileAnchors),
 			Label: label,
 			Level: 1,
 		})
@@ -900,14 +944,16 @@ func buildCombinedStylesheet(explodedDir, opfPath string, pkg *OPFDocument, outp
 }
 
 func isHTMLMediaType(mediaType string) bool {
-	mediaType = strings.ToLower(mediaType)
-	return strings.Contains(mediaType, "html") || strings.Contains(mediaType, "xhtml") || strings.Contains(mediaType, "xml")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	if idx := strings.Index(mediaType, ";"); idx >= 0 {
+		mediaType = strings.TrimSpace(mediaType[:idx])
+	}
+	return mediaType == "text/html" || mediaType == "application/xhtml+xml" || mediaType == "application/x-dtbook+xml"
 }
 
 func rewriteHTMLResourcePaths(content, bookID, sectionDir string) string {
-	attrRe := regexp.MustCompile(`(?i)(src|href)=("([^"]+)"|'([^']+)')`)
-	return attrRe.ReplaceAllStringFunc(content, func(match string) string {
-		sub := attrRe.FindStringSubmatch(match)
+	return htmlAttrRe.ReplaceAllStringFunc(content, func(match string) string {
+		sub := htmlAttrRe.FindStringSubmatch(match)
 		if len(sub) < 5 {
 			return match
 		}
@@ -957,9 +1003,8 @@ func rewriteHTMLResourcePaths(content, bookID, sectionDir string) string {
 }
 
 func rewriteCSSResourcePaths(content, bookID, sectionDir string) string {
-	urlRe := regexp.MustCompile(`url\(([^)]+)\)`)
-	return urlRe.ReplaceAllStringFunc(content, func(match string) string {
-		sub := urlRe.FindStringSubmatch(match)
+	return cssURLRe.ReplaceAllStringFunc(content, func(match string) string {
+		sub := cssURLRe.FindStringSubmatch(match)
 		if len(sub) < 2 {
 			return match
 		}
@@ -1011,15 +1056,9 @@ func sanitizeContinuousHTML(content string) string {
 }
 
 func sanitizeContinuousCSS(content string) string {
-	importRe := regexp.MustCompile(`(?is)@import\s+[^;]+;?`)
-	content = importRe.ReplaceAllString(content, "")
-
-	dangerousPropertyRe := regexp.MustCompile(`(?is)(behavior|-moz-binding)\s*:\s*[^;]+;?`)
-	content = dangerousPropertyRe.ReplaceAllString(content, "")
-
-	expressionRe := regexp.MustCompile(`(?is)expression\s*\([^)]*\)`)
-	content = expressionRe.ReplaceAllString(content, "")
-
+	content = cssImportRe.ReplaceAllString(content, "")
+	content = cssDangerousPropertyRe.ReplaceAllString(content, "")
+	content = cssExpressionRe.ReplaceAllString(content, "")
 	return content
 }
 
@@ -1034,19 +1073,17 @@ func isHTMLLikePath(path string) bool {
 	return strings.HasSuffix(path, ".html") || strings.HasSuffix(path, ".xhtml") || strings.HasSuffix(path, ".xml")
 }
 
-// extractBodyContent extracts content between <body> and </body> tags.
-func extractBodyContent(html string) string {
-	bodyStart := strings.Index(strings.ToLower(html), "<body")
-	bodyEnd := strings.LastIndex(strings.ToLower(html), "</body>")
-
-	if bodyStart == -1 || bodyEnd == -1 {
-		return html
+// extractBodyContent extracts content between <body> and </body> tags
+// without slicing original UTF-8 strings by indices computed on strings.ToLower.
+func extractBodyContent(content string) string {
+	openLoc := htmlBodyOpenRe.FindStringIndex(content)
+	if openLoc == nil {
+		return content
 	}
-
-	bodyTagEnd := strings.Index(html[bodyStart:], ">")
-	if bodyTagEnd == -1 {
-		return html
+	closeMatches := htmlBodyCloseRe.FindAllStringIndex(content[openLoc[1]:], -1)
+	if len(closeMatches) == 0 {
+		return content[openLoc[1]:]
 	}
-
-	return html[bodyStart+bodyTagEnd+1 : bodyEnd]
+	lastClose := closeMatches[len(closeMatches)-1]
+	return content[openLoc[1] : openLoc[1]+lastClose[0]]
 }
