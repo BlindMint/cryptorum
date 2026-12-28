@@ -272,8 +272,8 @@
 		const bookId = options.bookId || $page.params.bookID;
 		try {
 			const [bookResult, filesResult] = await Promise.allSettled([
-				fetch(`/api/books/${bookId}`, { credentials: 'same-origin' }),
-				fetch(`/api/books/${bookId}/files`, { credentials: 'same-origin' })
+				fetch(`/api/books/${bookId}`, { credentials: 'same-origin', cache: 'no-store' }),
+				fetch(`/api/books/${bookId}/files`, { credentials: 'same-origin', cache: 'no-store' })
 			]);
 			if (requestToken !== bookRequestToken) return;
 			const bookRes = bookResult.status === 'fulfilled' ? bookResult.value : null;

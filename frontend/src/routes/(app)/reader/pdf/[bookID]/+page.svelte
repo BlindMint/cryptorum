@@ -85,7 +85,7 @@
 	let activeProgressPointerId: number | null = null;
 	let currentZoomPercent = $state<number | null>(null);
 	let currentZoomLevel = $state<number | string | null>(null);
-	let loadedBookId = '';
+	let loadedBookKey = '';
 	let bookLoadToken = 0;
 
 	const progress = $derived(numPages > 1 ? ((currentPage - 1) / (numPages - 1)) * 100 : numPages === 1 ? 100 : 0);
@@ -738,7 +738,25 @@
 	}
 
 	function handleEmbedPdfPageChange(pageNum: number, total?: number) {
+		const previousNumPages = numPages;
 		applyDocumentPageCount(total);
+
+		if (
+			previousNumPages <= 0 &&
+			numPages > 0 &&
+			!embedPdfRestoringInitialPage &&
+			embedPdfInitialPage <= 1 &&
+			savedProgress?.percent > 0
+		) {
+			const deferredTarget = getSavedProgressPage();
+			if (deferredTarget > 1) {
+				embedPdfInitialPage = deferredTarget;
+				embedPdfRestoringInitialPage = true;
+				pdfResumeSettled = false;
+				restoreEmbedPdfSavedPage();
+				return;
+			}
+		}
 
 		if (embedPdfRestoringInitialPage && pageNum !== embedPdfInitialPage) {
 			return;
@@ -859,17 +877,18 @@
 		readerClosing = false;
 	}
 
-	async function loadPdfBook(bookId: string) {
+	async function loadPdfBook(bookId: string, routeFormat: string | null = null, routeFileId: string | null = null) {
 		const token = ++bookLoadToken;
-		if (loadedBookId && loadedBookId !== bookId) {
+		const nextKey = `${bookId}:${normalizeBookFormat(routeFormat) || 'pdf'}:${routeFileId ?? ''}`;
+		if (loadedBookKey && loadedBookKey !== nextKey) {
 			resetPdfBookState();
 		}
-		loadedBookId = bookId;
-		requestedFormat = normalizeBookFormat($page.url.searchParams.get('format')) || 'pdf';
+		loadedBookKey = nextKey;
+		requestedFormat = normalizeBookFormat(routeFormat) || 'pdf';
 		try {
 			const [bookRes, filesRes] = await Promise.all([
-				fetch(`/api/books/${bookId}`),
-				fetch(`/api/books/${bookId}/files`)
+				fetch(`/api/books/${bookId}`, { cache: 'no-store' }),
+				fetch(`/api/books/${bookId}/files`, { cache: 'no-store' })
 			]);
 			if (token !== bookLoadToken) return;
 			if (bookRes.ok) {
@@ -879,7 +898,7 @@
 					readerFiles = await filesRes.json();
 				}
 				if (token !== bookLoadToken) return;
-				activeFile = selectReaderFile(readerFiles, requestedFormat, ['pdf']);
+				activeFile = selectReaderFile(readerFiles, requestedFormat, ['pdf'], routeFileId);
 				requireReadableFile(activeFile);
 				numPages = book.page_count || 0;
 				await startSession();
@@ -894,7 +913,7 @@
 				currentPage = getSavedProgressPage();
 				embedPdfInitialPage = currentPage;
 				embedPdfRestoringInitialPage = embedPdfInitialPage > 1;
-				pdfResumeSettled = embedPdfInitialPage <= 1;
+				pdfResumeSettled = embedPdfInitialPage <= 1 && (numPages > 0 || !(savedProgress?.percent > 0));
 				embedPdfProgressReady = true;
 			} else {
 				error = await fileResponseError(bookRes);
@@ -912,8 +931,11 @@
 
 	$effect(() => {
 		const bookId = $page.params.bookID;
-		if (!browser || !bookId || bookId === loadedBookId) return;
-		void loadPdfBook(bookId);
+		const routeFormat = $page.url.searchParams.get('format');
+		const routeFileId = $page.url.searchParams.get('file_id');
+		const nextKey = `${bookId || ''}:${normalizeBookFormat(routeFormat) || 'pdf'}:${routeFileId ?? ''}`;
+		if (!browser || !bookId || nextKey === loadedBookKey) return;
+		void loadPdfBook(bookId, routeFormat, routeFileId);
 	});
 
 	onMount(() => {

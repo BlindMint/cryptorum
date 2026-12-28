@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	ReadingProgressController,
 	readingPositionAsLegacy,
+	selectReaderFile,
 	shouldApplyLocalCheckpoint,
 	type ReadingPosition
 } from './reading-progress';
@@ -452,5 +453,17 @@ describe('ReadingProgressController', () => {
 		await cpPromise;
 		expect(controller.state).toBe('synced');
 		controller.destroy();
+	});
+
+	it('selectReaderFile prefers explicit file_id over format order', () => {
+		const files = [
+			{ id: 10, format: 'epub', path: '/books/first.epub' },
+			{ id: 11, format: 'epub', path: '/books/second.epub' },
+			{ id: 12, format: 'pdf', path: '/books/scan.pdf' }
+		];
+		expect(selectReaderFile(files, 'epub', ['epub'], '11')?.id).toBe(11);
+		expect(selectReaderFile(files, 'epub', ['epub'], 12)?.id).toBe(12);
+		expect(selectReaderFile(files, 'pdf', ['epub'], null)?.id).toBe(12);
+		expect(selectReaderFile(files, '', ['pdf'], undefined)?.id).toBe(12);
 	});
 });

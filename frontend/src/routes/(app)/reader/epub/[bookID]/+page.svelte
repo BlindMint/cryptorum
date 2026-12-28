@@ -58,7 +58,7 @@
 	let closeTasksStarted = false;
 	let readerReady = $state(false);
 	let showCurrentSection = $state(true);
-	let loadedBookId = '';
+	let loadedBookKey = '';
 	let bookLoadToken = 0;
 	let unsubReaderSettings: (() => void) | null = null;
 	let scrollPreloadHandler: (() => void) | null = null;
@@ -290,16 +290,17 @@
 		closeTasksStarted = false;
 	}
 
-	async function loadBookById(bookId: string) {
+	async function loadBookById(bookId: string, routeFormat: string | null = null, routeFileId: string | null = null) {
 		const token = ++bookLoadToken;
-		if (loadedBookId && loadedBookId !== bookId) {
+		const nextKey = `${bookId}:${normalizeBookFormat(routeFormat)}:${routeFileId ?? ''}`;
+		if (loadedBookKey && loadedBookKey !== nextKey) {
 			resetBookStateForReload();
 		}
-		loadedBookId = bookId;
+		loadedBookKey = nextKey;
 		try {
 			const [bookRes, filesRes] = await Promise.all([
-				fetch(`/api/books/${bookId}`),
-				fetch(`/api/books/${bookId}/files`)
+				fetch(`/api/books/${bookId}`, { cache: 'no-store' }),
+				fetch(`/api/books/${bookId}/files`, { cache: 'no-store' })
 			]);
 			if (token !== bookLoadToken) return;
 			if (bookRes.ok) {
@@ -311,13 +312,16 @@
 			const files = await filesRes.json();
 			if (token !== bookLoadToken) return;
 			readerFiles = files;
-			const requestedFormat = normalizeBookFormat($page.url.searchParams.get('format'));
+			const requestedFormat = normalizeBookFormat(routeFormat);
 			const preferredFormat = getPreferredTextFormat(files);
 			bookFormat = requestedFormat && getReaderRouteKind(requestedFormat) === 'epub'
 				? requestedFormat
 				: preferredFormat || 'epub';
-			activeFile = selectReaderFile(files, bookFormat, preferredFormat ? [preferredFormat, 'epub'] : ['epub']);
+			activeFile = selectReaderFile(files, bookFormat, preferredFormat ? [preferredFormat, 'epub'] : ['epub'], routeFileId);
 			requireReadableFile(activeFile);
+			void loadBookmarks(book.id);
+			await startSession();
+			if (token !== bookLoadToken) return;
 		} catch (e) {
 			if (token !== bookLoadToken) return;
 			console.error('Failed to load book:', e);
@@ -327,12 +331,6 @@
 				loading = false;
 				bookLoaded = true;
 			}
-		}
-
-		if (token !== bookLoadToken) return;
-		if (book && book.id && !error) {
-			void loadBookmarks(book.id);
-			await startSession();
 		}
 	}
 
@@ -352,8 +350,11 @@
 
 	$effect(() => {
 		const bookId = $page.params.bookID;
-		if (!browser || !bookId || bookId === loadedBookId) return;
-		void loadBookById(bookId);
+		const routeFormat = $page.url.searchParams.get('format');
+		const routeFileId = $page.url.searchParams.get('file_id');
+		const nextKey = `${bookId || ''}:${normalizeBookFormat(routeFormat)}:${routeFileId ?? ''}`;
+		if (!browser || !bookId || nextKey === loadedBookKey) return;
+		void loadBookById(bookId, routeFormat, routeFileId);
 	});
 
 	async function preloadBookContent() {
@@ -415,6 +416,10 @@
 		});
 		const position = await progressController.start();
 		savedProgress = readingPositionAsLegacy(position, mode);
+		if (typeof savedProgress?.percent === 'number') {
+			setCurrentProgress(savedProgress.percent);
+			lastSavedProgress = currentProgress;
+		}
 		progressController.startPeriodicCheckpoint(() => {
 			if (!readerReady || isRestoringContinuousProgress || isRestoringPaginatedProgress) return null;
 			const paginated = bookFormat === 'epub' && !settings.continuousMode;
@@ -1739,7 +1744,7 @@
 	}
 
 	function queueProgressSave(cfi?: string, immediate = false) {
-		if (!book || isRestoringContinuousProgress) return;
+		if (!book || !readerReady || isRestoringContinuousProgress || isRestoringPaginatedProgress) return;
 		pendingProgressCfi = cfi || pendingProgressCfi;
 
 		if (!immediate && lastSavedProgress !== null) {
@@ -1773,13 +1778,13 @@
 			progressSaveTimer = null;
 		}
 
-		if (!book || isRestoringContinuousProgress) return;
+		if (!book || !readerReady || isRestoringContinuousProgress || isRestoringPaginatedProgress) return;
 		void saveProgressNow(pendingProgressCfi);
 		pendingProgressCfi = undefined;
 	}
 
 	async function saveProgressNow(cfi?: string, _timeoutMs = 3500) {
-		if (!book || !progressController || error) return;
+		if (!book || !progressController || error || !readerReady || isRestoringContinuousProgress || isRestoringPaginatedProgress) return;
 		const percent = currentProgress;
 		const paginated = bookFormat === 'epub' && !settings.continuousMode;
 		const mode: ReaderMode = paginated ? 'epub_paginated' : 'continuous_text';
@@ -2087,28 +2092,6 @@
 					initialProcessing = false;
 				}
 			});
-		}
-	});
-
-	$effect(() => {
-		const cm = settings.continuousMode;
-		const b = book;
-		const bl = bookLoaded;
-		const loading2 = loading;
-		const cc = continuousContent;
-		const ip = initialProcessing;
-		// Only use cache when not initial processing
-		if (cm && b && bl && !loading2 && !cc && !ip) {
-			const cached = getCachedBook(b.id, bookCacheFormat);
-			if (cached) {
-				continuousContent = cached;
-				tick().then(async () => {
-					applyContinuousContentStyles();
-					await restoreContinuousProgress();
-				});
-			} else {
-				loadContinuousContent();
-			}
 		}
 	});
 </script>

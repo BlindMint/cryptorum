@@ -100,6 +100,7 @@ function createAudioPlayerStore() {
 	let progress: ReadingProgressController | null = null;
 	let unsubscribeSettings: (() => void) | null = null;
 	let pendingSeek: number | null = null;
+	let pendingSeekPercent: number | null = null;
 	let initializedPromise: Promise<void> | null = null;
 	let sleepTimerInterval: ReturnType<typeof setInterval> | null = null;
 	let listeningInterval: ReturnType<typeof setInterval> | null = null;
@@ -364,13 +365,19 @@ function createAudioPlayerStore() {
 		}, 30_000);
 	}
 
+	function hasPendingAudioRestore(): boolean {
+		return pendingSeek !== null || pendingSeekPercent !== null;
+	}
+
 	function flushUnloadProgress() {
-		if (progress && audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+		if (progress && audio && !hasPendingAudioRestore() && Number.isFinite(audio.duration) && audio.duration > 0) {
 			void progress.checkpoint({
 				readerMode: 'audio',
 				percent: (audio.currentTime / audio.duration) * 100,
 				locator: { type: 'audio_time', seconds: audio.currentTime, duration: audio.duration }
 			});
+			void progress.end(true);
+		} else if (progress) {
 			void progress.end(true);
 		} else if (listeningItem) {
 			void saveListeningState(false, true);
@@ -383,7 +390,7 @@ function createAudioPlayerStore() {
 		const controller = progress;
 		progress = null;
 		if (!controller) { await saveListeningState(reachedEnd); listeningItem = null; return; }
-		if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+		if (audio && !hasPendingAudioRestore() && Number.isFinite(audio.duration) && audio.duration > 0) {
 			await controller.checkpoint({
 				readerMode: 'audio',
 				percent: reachedEnd ? 100 : (audio.currentTime / audio.duration) * 100,
@@ -395,7 +402,7 @@ function createAudioPlayerStore() {
 		controller.destroy();
 	}
 
-	async function startAudiobookProgress(item: AudioQueueItem, token: number): Promise<number> {
+	async function startAudiobookProgress(item: AudioQueueItem, token: number): Promise<{ seconds: number; percent: number }> {
 		const controller = new ReadingProgressController({
 			bookId: item.book_id,
 			file: { id: item.file_id, format: item.format },
@@ -409,19 +416,22 @@ function createAudioPlayerStore() {
 		if (token !== prepareToken) {
 			await controller.end();
 			controller.destroy();
-			return 0;
+			return { seconds: 0, percent: 0 };
 		}
 		progress = controller;
 		const legacy = readingPositionAsLegacy(position, 'audio');
 		controller.startPeriodicCheckpoint(() => {
-			if (!audio || audio.paused || audio.ended || !Number.isFinite(audio.duration) || audio.duration <= 0) return null;
+			if (!audio || audio.paused || audio.ended || hasPendingAudioRestore() || !Number.isFinite(audio.duration) || audio.duration <= 0) return null;
 			return {
 				readerMode: 'audio',
 				percent: (audio.currentTime / audio.duration) * 100,
 				locator: { type: 'audio_time', seconds: audio.currentTime, duration: audio.duration }
 			};
 		});
-		return Number(legacy?.seconds) || 0;
+		return {
+			seconds: Number(legacy?.seconds) || 0,
+			percent: Number(position?.percent) || 0
+		};
 	}
 
 	async function prepareCurrent(autoplay: boolean, forceRestart = false) {
@@ -435,6 +445,7 @@ function createAudioPlayerStore() {
 		if (token !== prepareToken) return;
 		if (!keepPrimedPlayback) audio.pause();
 		pendingSeek = null;
+		pendingSeekPercent = null;
 		lastMediaPositionSecond = -1;
 		updateMediaSessionMetadata(item);
 		update((state) => ({ ...state, isPlaying: false, isLoading: !!item, currentTime: 0, duration: 0, error: '' }));
@@ -463,17 +474,37 @@ function createAudioPlayerStore() {
 		const speed = item.playback_speed ?? (item.category === 'music' ? get(readerSettings).audio.musicPlaybackSpeed : get(readerSettings).audio.playbackSpeed);
 		update((state) => ({ ...state, playbackSpeed: speed }));
 		if (!item.category || item.category === 'audiobook') {
-			const restoredSeconds = await startAudiobookProgress(item, token);
+			const restored = await startAudiobookProgress(item, token);
 			if (token !== prepareToken) return;
-			pendingSeek = forceRestart ? 0 : restoredSeconds;
+			if (forceRestart) {
+				pendingSeek = 0;
+				pendingSeekPercent = null;
+			} else if (restored.seconds > 0) {
+				pendingSeek = restored.seconds;
+				pendingSeekPercent = null;
+			} else if (restored.percent > 0 && restored.percent < 100) {
+				pendingSeek = null;
+				pendingSeekPercent = restored.percent;
+			} else {
+				pendingSeek = null;
+				pendingSeekPercent = null;
+			}
 		} else {
 			pendingSeek = forceRestart || (item.category === 'music' && autoplay) ? 0 : Number(item.position_seconds) || 0;
+			pendingSeekPercent = null;
 			startListeningCheckpoints(item);
 		}
 		if (token !== prepareToken) return;
 		if (keepPrimedPlayback) {
-			if (pendingSeek !== null && pendingSeek > 0 && Number.isFinite(audio.duration) && pendingSeek < audio.duration) audio.currentTime = pendingSeek;
-			pendingSeek = null;
+			if (Number.isFinite(audio.duration) && audio.duration > 0) {
+				if (pendingSeek !== null && pendingSeek > 0 && pendingSeek < audio.duration) {
+					audio.currentTime = pendingSeek;
+				} else if (pendingSeekPercent !== null && pendingSeekPercent > 0 && pendingSeekPercent < 100) {
+					audio.currentTime = (pendingSeekPercent / 100) * audio.duration;
+				}
+				pendingSeek = null;
+				pendingSeekPercent = null;
+			}
 			audio.playbackRate = speed;
 			update((state) => ({ ...state, isPlaying: true, isLoading: audio?.readyState === 0, currentTime: audio?.currentTime ?? 0, duration: Number.isFinite(audio?.duration) ? audio!.duration : state.duration }));
 			return;
@@ -531,8 +562,15 @@ function createAudioPlayerStore() {
 
 	function handleLoadedMetadata() {
 		if (!audio) return;
-		if (pendingSeek !== null && pendingSeek > 0 && pendingSeek < audio.duration) audio.currentTime = pendingSeek;
+		if (Number.isFinite(audio.duration) && audio.duration > 0) {
+			if (pendingSeek !== null && pendingSeek > 0 && pendingSeek < audio.duration) {
+				audio.currentTime = pendingSeek;
+			} else if (pendingSeekPercent !== null && pendingSeekPercent > 0 && pendingSeekPercent < 100) {
+				audio.currentTime = (pendingSeekPercent / 100) * audio.duration;
+			}
+		}
 		pendingSeek = null;
+		pendingSeekPercent = null;
 		update((state) => ({ ...state, duration: Number.isFinite(audio?.duration) ? audio!.duration : 0, currentTime: audio?.currentTime ?? 0, isLoading: false }));
 		syncMediaSessionPosition(true);
 	}
@@ -561,7 +599,7 @@ function createAudioPlayerStore() {
 	function handlePause() {
 		update((state) => ({ ...state, isPlaying: false }));
 		if (browser && 'mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
-		if (progress && audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+		if (progress && audio && !hasPendingAudioRestore() && Number.isFinite(audio.duration) && audio.duration > 0) {
 			void progress.checkpoint({
 				readerMode: 'audio',
 				percent: (audio.currentTime / audio.duration) * 100,

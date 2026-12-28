@@ -718,13 +718,21 @@ export function readingPositionAsLegacy(position: ReadingPosition | null | undef
 	};
 }
 
-export function selectReaderFile(files: ReaderFile[], requestedFormat: string, fallbackFormats: string[] = []): ReaderFile | null {
-	if (browser) {
-		const requestedFileId = Number(new URLSearchParams(window.location.search).get('file_id'));
-		if (requestedFileId > 0) {
-			const exactFile = files.find((file) => file.id === requestedFileId);
-			if (exactFile) return exactFile;
-		}
+export function selectReaderFile(
+	files: ReaderFile[],
+	requestedFormat: string,
+	fallbackFormats: string[] = [],
+	explicitFileId?: string | number | null
+): ReaderFile | null {
+	const rawFileId = explicitFileId !== undefined && explicitFileId !== null && String(explicitFileId).trim() !== ''
+		? explicitFileId
+		: browser
+			? new URLSearchParams(window.location.search).get('file_id')
+			: null;
+	const requestedFileId = Number(rawFileId);
+	if (requestedFileId > 0) {
+		const exactFile = files.find((file) => file.id === requestedFileId);
+		if (exactFile) return exactFile;
 	}
 	const normalized = requestedFormat.trim().toLowerCase();
 	if (normalized) {

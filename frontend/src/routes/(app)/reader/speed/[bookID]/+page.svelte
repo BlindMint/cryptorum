@@ -47,8 +47,9 @@
 	let wpmMenuRef: HTMLDivElement | null = $state(null);
 	let wordContainerEl = $state<HTMLDivElement | null>(null);
 	let fontsLoadedVersion = $state(0);
-	let loadedBookId = '';
+	let loadedBookKey = '';
 	let bookLoadToken = 0;
+	let textRestored = false;
 	let lastWheelNavigationAt = 0;
 	let sessionEnded = false;
 	let handlePageExit: (() => void) | null = null;
@@ -295,23 +296,26 @@
 		wordPickerParagraphs = [];
 		currentIndex = 0;
 		savedProgress = null;
+		textRestored = false;
 		showWordPicker = false;
 		showWpmMenu = false;
 		sessionEnded = false;
 		closeTasksStarted = false;
 	}
 
-	async function loadSpeedBook(bookId: string) {
+	async function loadSpeedBook(bookId: string, routeFormat: string | null = null, routeFileId: string | null = null) {
 		const token = ++bookLoadToken;
-		if (loadedBookId && loadedBookId !== bookId) {
+		const nextKey = `${bookId}:${normalizeBookFormat(routeFormat)}:${routeFileId ?? ''}`;
+		if (loadedBookKey && loadedBookKey !== nextKey) {
 			resetSpeedBookState();
 		}
-		loadedBookId = bookId;
-		requestedFormat = normalizeBookFormat($page.url.searchParams.get('format'));
+		loadedBookKey = nextKey;
+		requestedFormat = normalizeBookFormat(routeFormat);
+		textRestored = false;
 		try {
 			const [res, filesRes] = await Promise.all([
-				fetch(`/api/books/${bookId}`),
-				fetch(`/api/books/${bookId}/files`)
+				fetch(`/api/books/${bookId}`, { cache: 'no-store' }),
+				fetch(`/api/books/${bookId}/files`, { cache: 'no-store' })
 			]);
 			if (token !== bookLoadToken) return;
 			if (!res.ok) throw new Error(await fileResponseError(res));
@@ -322,7 +326,7 @@
 			activeFile = selectReaderFile(readerFiles, requestedFormat, [
 				'epub', 'pdf', 'txt', 'text', 'html', 'htm', 'mobi', 'azw', 'azw3', 'azw4',
 				'fb2', 'docx', 'rtf', 'odt', 'pdb', 'lrf'
-			]);
+			], routeFileId);
 			requireReadableFile(activeFile);
 			await startSession();
 			if (token !== bookLoadToken) return;
@@ -340,8 +344,11 @@
 
 	$effect(() => {
 		const bookId = $page.params.bookID;
-		if (!browser || !bookId || bookId === loadedBookId) return;
-		void loadSpeedBook(bookId);
+		const routeFormat = $page.url.searchParams.get('format');
+		const routeFileId = $page.url.searchParams.get('file_id');
+		const nextKey = `${bookId || ''}:${normalizeBookFormat(routeFormat)}:${routeFileId ?? ''}`;
+		if (!browser || !bookId || nextKey === loadedBookKey) return;
+		void loadSpeedBook(bookId, routeFormat, routeFileId);
 	});
 
 	onMount(() => {
@@ -522,6 +529,9 @@
 				} else {
 					loadError = '';
 				}
+				if (words.length > 0 && !loadError) {
+					textRestored = true;
+				}
 			} else {
 				loadError = await responseErrorMessage(res, 'Failed to load text for speed reading.');
 			}
@@ -542,7 +552,7 @@
 	}
 
 	function getSpeedCheckpoint(reachedEnd = false) {
-		if (words.length === 0) return null;
+		if (words.length === 0 || !textRestored || loadError) return null;
 		const denominator = Math.max(1, words.length - 1);
 		return {
 			readerMode: 'speed' as const,

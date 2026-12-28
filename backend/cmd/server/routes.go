@@ -1394,6 +1394,7 @@ func fetchBookDetail(bookID int64, user *AppUser) (BookDetail, error) {
 		return book, err
 	}
 
+	book.Opened = opened == 1
 	book.LibraryProtection = libraryProtection == 1
 	book.LockedFields = metaprotection.NormalizeFields(parseMetadataJSONList(lockedFieldsJSON))
 	book.Tags = mergeMetadataTagJSON(book.Genres, book.Tags)

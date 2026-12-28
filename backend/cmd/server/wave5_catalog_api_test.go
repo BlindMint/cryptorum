@@ -254,3 +254,22 @@ func TestWave5LoadOPDSBookFilesBatch(t *testing.T) {
 		t.Fatalf("expected missing file for book 2 to be excluded, got %+v", filesByBook[2])
 	}
 }
+
+func TestFetchBookDetailSetsOpenedTrueWhenProgressExists(t *testing.T) {
+	setupShelfHandlerTestDB(t)
+	mustExec(t, `UPDATE reading_progress SET percent = 42.5, file_id = 1 WHERE book_id = 1 AND owner_user_id = 1`)
+
+	detail, err := fetchBookDetail(1, &AppUser{ID: 1, IsAdmin: true})
+	if err != nil {
+		t.Fatalf("fetchBookDetail error: %v", err)
+	}
+	if !detail.Opened {
+		t.Fatalf("detail.Opened = false, want true when reading_progress row exists")
+	}
+	if detail.Percent != 42.5 {
+		t.Fatalf("detail.Percent = %v, want 42.5", detail.Percent)
+	}
+	if detail.ResumeFileID != 1 {
+		t.Fatalf("detail.ResumeFileID = %d, want 1", detail.ResumeFileID)
+	}
+}

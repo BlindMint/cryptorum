@@ -392,8 +392,8 @@
 
 			try {
 				const [res, filesRes] = await Promise.all([
-					fetch(`/api/books/${bookId}`),
-					fetch(`/api/books/${bookId}/files`)
+					fetch(`/api/books/${bookId}`, { cache: 'no-store' }),
+					fetch(`/api/books/${bookId}/files`, { cache: 'no-store' })
 				]);
 				if (loadToken !== activeComicLoadToken) return;
 				if (!res.ok) throw new Error(await fileResponseError(res));
@@ -404,7 +404,7 @@
 					if (filesRes.ok) {
 						readerFiles = await filesRes.json();
 					}
-					activeFile = selectReaderFile(readerFiles, requestedFormat, ['cbz', 'cbr', 'cb7', 'cbt']);
+					activeFile = selectReaderFile(readerFiles, requestedFormat, ['cbz', 'cbr', 'cb7', 'cbt'], fileIdParam);
 					requireReadableFile(activeFile);
 				if (loadToken !== activeComicLoadToken) return;
 				await startSession();
@@ -504,7 +504,7 @@
 	});
 
 	async function saveProgress(_keepalive = false) {
-		if (!book || !progressController || readerError || numPages <= 0) return;
+		if (!book || !progressController || readerError || numPages <= 0 || loading || isRestoringCbxProgress) return;
 		if (!currentPagesReady) return;
 		const percent = numPages > 1 ? ((readingPage - 1) / (numPages - 1)) * 100 : (numPages === 1 ? 100 : 0);
 		await progressController.checkpoint({
