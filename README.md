@@ -39,21 +39,18 @@ A quick tour of the main library, reader, and settings views:
 
 - Docker and Docker Compose
 - Books stored as files on your server
-- **ebook-convert** (from [Calibre](https://calibre-ebook.com/)) for text-ebook processing in the built-in readers
+- **cryptorum-media** (custom [Blood](https://blood-lang.org/) tool in `tools/cryptorum-media/`) for non-EPUB ebook normalization, conversion, and metadata/cover extraction (EPUBs are processed directly with zero external tools)
 
-### Installing ebook-convert
+### Building cryptorum-media Locally
 
-For local development of text-based ebook processing, install Calibre on your system:
+Docker builds `cryptorum-media` automatically. For local development of non-EPUB text-ebook processing (`mobi`, `azw3`, `fb2`, `rtf`, `docx`, `odt`), install Blood (`https://blood-lang.org/`) and Clang 16+, then build:
 
 ```bash
-# Debian/Ubuntu
-sudo apt-get install calibre
-
-# macOS
-brew install calibre
-
-# Or download from https://calibre-ebook.com/download
+cd tools/cryptorum-media
+blood build -o cryptorum-media
 ```
+
+You can also point the backend to a custom path via `CRYPTORUM_MEDIA_BIN`.
 
 ### Configuration
 
@@ -121,9 +118,10 @@ docker compose logs -f
 
 The app will be available at `http://localhost:6060` (or your configured port).
 
-The Docker image installs a prebuilt Calibre binary and uses `ebook-convert` to preprocess
-text-first ebooks into a cached canonical EPUB package that powers both continuous and
-paginated reading modes.
+The Docker image builds and bundles `cryptorum-media` (a lightweight native Blood binary) to
+extract metadata/covers and normalize non-EPUB text ebooks (`mobi`, `azw3`, `fb2`, `rtf`, `txt`,
+`html`, `docx`, `odt`) into a cached canonical EPUB package that powers both continuous and
+paginated reading modes. Already-valid EPUBs are processed directly without re-encoding.
 
 ## Readers
 
@@ -255,7 +253,7 @@ npm run dev
 - **Backend**: Go + chi router + SQLite
 - **Frontend**: SvelteKit + Tailwind CSS
 - **Readers**: epub.js, EmbedPDF/PDFium, custom CBX/audio/speed readers
-- **Processing**: Calibre `ebook-convert` for text-ebook normalization
+- **Processing**: Custom `cryptorum-media` CLI written in [Blood](https://blood-lang.org/) for ebook metadata, cover extraction, text extraction, and format conversion
 
 ## License
 

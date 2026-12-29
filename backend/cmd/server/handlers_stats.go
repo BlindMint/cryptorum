@@ -24,6 +24,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/ledongthuc/pdf"
+
+	"cryptorum/internal/mediatool"
 )
 
 const statsResponseCacheTTL = 30 * time.Second
@@ -1158,7 +1160,7 @@ func extractPdfText(bookID, filePath string) (string, error) {
 		return text, nil
 	}
 
-	if text, err := extractPdfTextWithCalibre(filePath); err == nil && strings.TrimSpace(text) != "" {
+	if text, err := extractPdfTextWithMediaTool(filePath); err == nil && strings.TrimSpace(text) != "" {
 		_ = saveCachedPdfText(bookID, filePath, text)
 		return text, nil
 	}
@@ -1261,33 +1263,12 @@ func extractPdfTextWithPdftotext(filePath string) (string, error) {
 	return normalizeSpeedReaderText(stdout.String()), nil
 }
 
-func extractPdfTextWithCalibre(filePath string) (string, error) {
-	calibrePath, err := exec.LookPath("ebook-convert")
+func extractPdfTextWithMediaTool(filePath string) (string, error) {
+	raw, err := mediatool.EbookExtractText(context.Background(), filePath)
 	if err != nil {
 		return "", err
 	}
-
-	tempDir, err := os.MkdirTemp("", "cryptorum-pdf-text-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(tempDir)
-
-	outputPath := filepath.Join(tempDir, "book.txt")
-	ctx, cancel := context.WithTimeout(context.Background(), calibreConvertTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, calibrePath, filePath, outputPath)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("ebook-convert failed: %s", strings.TrimSpace(stderr.String()))
-	}
-
-	data, err := os.ReadFile(outputPath)
-	if err != nil {
-		return "", err
-	}
-	return normalizeSpeedReaderText(string(data)), nil
+	return normalizeSpeedReaderText(raw), nil
 }
 
 func normalizeSpeedReaderText(text string) string {

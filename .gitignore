@@ -33,6 +33,9 @@ backups/
 # Local Calibre download cache
 calibre-cache/
 
+# Built Blood media tool binary
+tools/cryptorum-media/cryptorum-media
+
 # Generated docs and scratch files; keep checked-in screenshots
 docs/*
 !docs/resumable-scans.md

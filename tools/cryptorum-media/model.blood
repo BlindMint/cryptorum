@@ -1,0 +1,714 @@
+namespace cryptorum_media
+
+@derive(std.Json, Eq, Show)
+pub struct BookMeta {
+    pub title: str = ""
+    pub authors: Vec<str> = []
+    pub publisher: str = ""
+    pub pub_date: str = ""
+    pub description: str = ""
+    pub tags: Vec<str> = []
+    pub isbn: str = ""
+    pub asin: str = ""
+    pub language: str = ""
+    pub series: str = ""
+    pub series_index: str = ""
+    pub has_cover: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Chapter {
+    pub id: str
+    pub title: str
+    pub html: str
+}
+
+@derive(Eq, Show)
+pub struct MediaAsset {
+    pub path: str
+    pub media_type: str
+    pub data: Vec<u8>
+}
+
+pub struct BookDoc {
+    pub meta: BookMeta
+    pub chapters: Vec<Chapter>
+    pub css: str = ""
+    pub assets: Vec<MediaAsset> = []
+    pub cover: Option<MediaAsset> = .None
+}
+
+@derive(Eq, Show)
+pub enum MediaError {
+    UnsupportedFormat(str)
+    DRMProtected(str)
+    InvalidFormat(str)
+    EmptyContent(str)
+    IoFailed(str)
+}
+
+pub const MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024
+pub const MAX_TEXT_OUTPUT_BYTES: u64 = 128 * 1024 * 1024
+
+pub fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        out.push_byte(ascii_lower_byte(s.byte(i)))
+    }
+    out.into_str_lossy()
+}
+
+pub fn ascii_eq_ignore_case(a: [u8], b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a[i]) != ascii_lower_byte(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn bytes_starts_with(data: [u8], prefix: [u8]) -> bool {
+    if data.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if data[i] != prefix[i] { return false }
+    }
+    true
+}
+
+pub fn bytes_starts_with_ci(data: [u8], prefix: str) -> bool {
+    if data.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if ascii_lower_byte(data[i]) != ascii_lower_byte(prefix.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn file_extension_lower(path: str) -> str {
+    let n = path.len()
+    let slash: u64 = loop (i: u64 = n) {
+        if i == 0 { break 0 }
+        let c = path.byte(i - 1)
+        if c == '/' || c == '\\' { break i }
+        continue(i - 1)
+    }
+    let dot: u64 = loop (i: u64 = n) {
+        if i <= slash { break n }
+        if path.byte(i - 1) == '.' { break i }
+        continue(i - 1)
+    }
+    if dot >= n { return "" }
+    let out = std.bytes.Bytes.with_capacity(n - dot)
+    for i in dot..n {
+        out.push_byte(ascii_lower_byte(path.byte(i)))
+    }
+    out.into_str_lossy()
+}
+
+pub fn filename_stem(path: str) -> str {
+    let n = path.len()
+    let slash: u64 = loop (i: u64 = n) {
+        if i == 0 { break 0 }
+        let c = path.byte(i - 1)
+        if c == '/' || c == '\\' { break i }
+        continue(i - 1)
+    }
+    let dot: u64 = loop (i: u64 = n) {
+        if i <= slash { break n }
+        if path.byte(i - 1) == '.' { break i - 1 }
+        continue(i - 1)
+    }
+    let end = if dot > slash { dot } else { n }
+    if end <= slash { return "Untitled" }
+    let stem: view str = path[slash..end]
+    let trimmed = stem.trim()
+    if trimmed.is_empty() { "Untitled" } else { trimmed }
+}
+
+pub fn sniff_image_mime(data: [u8]) -> Option<(str, str)> {
+    if data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+        return .Some(("jpg", "image/jpeg"))
+    }
+    if data.len() >= 8 && bytes_starts_with(data, b"\x89PNG\r\n\x1a\n") {
+        return .Some(("png", "image/png"))
+    }
+    if data.len() >= 6 && (bytes_starts_with(data, b"GIF87a") || bytes_starts_with(data, b"GIF89a")) {
+        return .Some(("gif", "image/gif"))
+    }
+    if data.len() >= 12 && bytes_starts_with(data, b"RIFF") && bytes_starts_with(data[8..12], b"WEBP") {
+        return .Some(("webp", "image/webp"))
+    }
+    .None
+}
+
+pub fn detect_format(path: str, data: [u8]) -> str {
+    let ext = file_extension_lower(path)
+    if data.len() >= 5 && bytes_starts_with(data, b"%PDF-") {
+        return "pdf"
+    }
+    if data.len() >= 68 && (bytes_starts_with(data[60..68], b"BOOKMOBI") || bytes_starts_with(data[60..68], b"TEXtREAd")) {
+        if ext == "azw3" { return "azw3" }
+        return "mobi"
+    }
+    if data.len() >= 5 && bytes_starts_with(data, b"{\\rtf") {
+        return "rtf"
+    }
+    if data.len() >= 4 && data[0] == 'P' && data[1] == 'K' && (data[2] == 3 || data[2] == 5 || data[2] == 7) {
+        if ext == "docx" || ext == "odt" || ext == "fb2" || ext == "epub" {
+            return ext
+        }
+        return "epub"
+    }
+    // Check leading XML / HTML markers skipping BOM and ASCII whitespace
+    let start = skip_bom_and_space(data)
+    if start < data.len() {
+        let rest = data[start..]
+        if bytes_starts_with_ci(rest, "<fictionbook") {
+            return "fb2"
+        }
+        if bytes_starts_with_ci(rest, "<?xml") {
+            let probe_end = if rest.len() < 512 { rest.len() } else { 512 }
+            let probe = std.text.from_utf8_lossy(rest[..probe_end])
+            let lower = ascii_lower(probe)
+            if lower.contains("<fictionbook") { return "fb2" }
+            if lower.contains("<html") { return "html" }
+        }
+        if bytes_starts_with_ci(rest, "<!doctype html") || bytes_starts_with_ci(rest, "<html") {
+            return "html"
+        }
+    }
+    if ext == "text" { return "txt" }
+    if ext == "htm" || ext == "xhtml" { return "html" }
+    if ext == "azw" || ext == "prc" { return "mobi" }
+    ext
+}
+
+priv fn skip_bom_and_space(data: [u8]) -> u64 {
+    let i: u64 = if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+        3
+    } else {
+        0
+    }
+    loop (pos: u64 = i) {
+        if pos >= data.len() { break pos }
+        let b = data[pos]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            continue(pos + 1)
+        }
+        break pos
+    }
+}
+
+priv fn cp1252_to_scalar(b: u8) -> u32 {
+    if b < 0x80 || b >= 0xA0 {
+        return b.to_u32()
+    }
+    match b {
+        0x80 => 0x20AC
+        0x82 => 0x201A
+        0x83 => 0x0192
+        0x84 => 0x201E
+        0x85 => 0x2026
+        0x86 => 0x2020
+        0x87 => 0x2021
+        0x88 => 0x02C6
+        0x89 => 0x2030
+        0x8A => 0x0160
+        0x8B => 0x2039
+        0x8C => 0x0152
+        0x8E => 0x017D
+        0x91 => 0x2018
+        0x92 => 0x2019
+        0x93 => 0x201C
+        0x94 => 0x201D
+        0x95 => 0x2022
+        0x96 => 0x2013
+        0x97 => 0x2014
+        0x98 => 0x02DC
+        0x99 => 0x2122
+        0x9A => 0x0161
+        0x9B => 0x203A
+        0x9C => 0x0153
+        0x9E => 0x017E
+        0x9F => 0x0178
+        _ => b.to_u32()
+    }
+}
+
+pub fn decode_cp1252(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len() + data.len() / 8)
+    for i in 0..data.len() {
+        let b = data[i]
+        if b < 0x80 {
+            out.push_byte(b)
+        } else {
+            let _ = out.push_scalar(cp1252_to_scalar(b))
+        }
+    }
+    out.into_str_lossy()
+}
+
+pub fn decode_text_bytes(data: [u8], force_cp1252: bool) -> str {
+    let slice = if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+        data[3..]
+    } else {
+        data
+    }
+    if !force_cp1252 && slice.is_valid_utf8() {
+        return std.text.from_utf8_lossy(slice)
+    }
+    if force_cp1252 {
+        return decode_cp1252(slice)
+    }
+    // Fall back to CP1252 when non-UTF8 bytes are present (common in legacy TXT/MOBI)
+    decode_cp1252(slice)
+}
+
+pub fn decode_base64_relaxed(input: [u8]) -> Vec<u8> {
+    let cleaned = std.bytes.Bytes.with_capacity(input.len())
+    for i in 0..input.len() {
+        let b = input[i]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            continue
+        }
+        cleaned.push_byte(b)
+    }
+    std.enc.base64_decode_vec_with(cleaned, .Standard, .Lenient) catch {
+        std.Malformed { .. } => []
+    }
+}
+
+pub fn escape_xml(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    xml.escape_text(mut out, s)
+    out.into_str_lossy()
+}
+
+pub fn escape_xml_attr(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    xml.escape_attr(mut out, s)
+    out.into_str_lossy()
+}
+
+pub fn decode_html_entities(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b != '&' {
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        // Scan up to 16 bytes for ';'
+        let limit = if i + 16 < n { i + 16 } else { n }
+        let semi = loop (j: u64 = i + 1) {
+            if j >= limit { break n }
+            let ch = s.byte(j)
+            if ch == ';' { break j }
+            if ch == '&' || ch == '<' || ch == ' ' { break n }
+            continue(j + 1)
+        }
+        if semi < n {
+            let ent: view str = s[i + 1..semi]
+            if decode_single_entity(ent, mut out) {
+                i = semi + 1
+                continue
+            }
+        }
+        out.push_byte('&')
+        i += 1
+    }
+    out.into_str_lossy()
+}
+
+priv fn decode_single_entity(ent: view str, mut out: std.bytes.Bytes) -> bool {
+    if ent.is_empty() { return false }
+    if ent.byte(0) == '#' {
+        if ent.len() < 2 { return false }
+        let cp: u32 = if ent.byte(1) == 'x' || ent.byte(1) == 'X' {
+            parse_hex_u32(ent[2..])
+        } else {
+            parse_dec_u32(ent[1..])
+        }
+        if cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+            return false
+        }
+        let _ = out.push_scalar(cp)
+        return true
+    }
+    if ent == "amp" { out.push_byte('&'); return true }
+    if ent == "lt" { out.push_byte('<'); return true }
+    if ent == "gt" { out.push_byte('>'); return true }
+    if ent == "quot" { out.push_byte('"'); return true }
+    if ent == "apos" { out.push_byte('\''); return true }
+    if ent == "nbsp" { out.push_byte(' '); return true }
+    if ent == "mdash" { let _ = out.push_scalar(0x2014); return true }
+    if ent == "ndash" { let _ = out.push_scalar(0x2013); return true }
+    if ent == "ldquo" { let _ = out.push_scalar(0x201C); return true }
+    if ent == "rdquo" { let _ = out.push_scalar(0x201D); return true }
+    if ent == "lsquo" { let _ = out.push_scalar(0x2018); return true }
+    if ent == "rsquo" { let _ = out.push_scalar(0x2019); return true }
+    if ent == "hellip" { let _ = out.push_scalar(0x2026); return true }
+    if ent == "copy" { let _ = out.push_scalar(0x00A9); return true }
+    if ent == "reg" { let _ = out.push_scalar(0x00AE); return true }
+    if ent == "trade" { let _ = out.push_scalar(0x2122); return true }
+    if ent == "bull" { let _ = out.push_scalar(0x2022); return true }
+    if ent == "middot" { let _ = out.push_scalar(0x00B7); return true }
+    if ent == "laquo" { let _ = out.push_scalar(0x00AB); return true }
+    if ent == "raquo" { let _ = out.push_scalar(0x00BB); return true }
+    false
+}
+
+priv fn parse_dec_u32(s: view str) -> u32 {
+    if s.is_empty() { return 0 }
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return 0 }
+        acc = acc * 10 + (b - '0').to_u64()
+        if acc > 0x10FFFF { return 0 }
+    }
+    acc.to_u32()
+}
+
+priv fn parse_hex_u32(s: view str) -> u32 {
+    if s.is_empty() { return 0 }
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        let .Some(nib) = std.enc.hex_nibble(s.byte(i)) else { return 0 }
+        acc = acc * 16 + nib.to_u64()
+        if acc > 0x10FFFF { return 0 }
+    }
+    acc.to_u32()
+}
+
+priv fn is_block_tag(name: str) -> bool {
+    name == "p" || name == "div" || name == "br" || name == "hr" ||
+    name == "h1" || name == "h2" || name == "h3" || name == "h4" ||
+    name == "h5" || name == "h6" || name == "li" || name == "tr" ||
+    name == "blockquote" || name == "section" || name == "article" ||
+    name == "pre" || name == "dt" || name == "dd" || name == "table"
+}
+
+pub fn strip_html_to_text(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let n = input.len()
+    let i: u64 = 0
+    let skip_tag: str = ""
+    while i < n {
+        if input.byte(i) == '<' {
+            // HTML comment
+            if i + 4 <= n && input[i..i + 4] == "<!--" {
+                let end = find_bytes_from(input, b"-->", i + 4)
+                if end < n {
+                    i = end + 3
+                } else {
+                    i = n
+                }
+                continue
+            }
+            let close = find_tag_close(input, i + 1)
+            let tag_raw: view str = input[i + 1..close]
+            let trimmed = tag_raw.trim()
+            let closing = trimmed.starts_with("/")
+            let after_slash = if closing {
+                let sub: view str = trimmed[1..]
+                sub.trim()
+            } else {
+                trimmed
+            }
+            let name = extract_tag_name(after_slash)
+            if !skip_tag.is_empty() {
+                if closing && name == skip_tag {
+                    skip_tag = ""
+                }
+                i = if close < n { close + 1 } else { n }
+                continue
+            }
+            if !closing && (name == "script" || name == "style") && !trimmed.ends_with("/") {
+                skip_tag = name
+                out.push_byte(' ')
+            } else if is_block_tag(name) {
+                if name == "br" {
+                    out.push_byte('\n')
+                } else {
+                    out.push_str("\n\n")
+                }
+            }
+            i = if close < n { close + 1 } else { n }
+            continue
+        }
+        if !skip_tag.is_empty() {
+            i += 1
+            continue
+        }
+        let next_lt = find_byte_from(input, '<', i)
+        out.push_str_range(input, i, next_lt - i)
+        i = next_lt
+    }
+    let decoded = decode_html_entities(out.into_str_lossy())
+    normalize_paragraphs(decoded)
+}
+
+priv fn find_byte_from(s: str, needle: u8, start: u64) -> u64 {
+    let n = s.len()
+    loop (i: u64 = start) {
+        if i >= n { break n }
+        if s.byte(i) == needle { break i }
+        continue(i + 1)
+    }
+}
+
+pub fn find_bytes_from(haystack: [u8], needle: [u8], start: u64) -> u64 {
+    let n = haystack.len()
+    let m = needle.len()
+    if m == 0 || m > n || start > n - m { return n }
+    let limit = n - m
+    let first = needle[0]
+    loop (i: u64 = start) {
+        if i > limit { break n }
+        if haystack[i] == first {
+            let matched = loop (j: u64 = 1) {
+                if j >= m { break true }
+                if haystack[i + j] != needle[j] { break false }
+                continue(j + 1)
+            }
+            if matched { break i }
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn find_bytes_ci_from(haystack: [u8], needle_lower: str, start: u64) -> u64 {
+    let n = haystack.len()
+    let m = needle_lower.len()
+    if m == 0 || m > n || start > n - m { return n }
+    let limit = n - m
+    let first = needle_lower.byte(0)
+    loop (i: u64 = start) {
+        if i > limit { break n }
+        if ascii_lower_byte(haystack[i]) == first {
+            let matched = loop (j: u64 = 1) {
+                if j >= m { break true }
+                if ascii_lower_byte(haystack[i + j]) != needle_lower.byte(j) { break false }
+                continue(j + 1)
+            }
+            if matched { break i }
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn find_tag_close(s: str, start: u64) -> u64 {
+    let n = s.len()
+    let quote: u8 = 0
+    loop (i: u64 = start) {
+        if i >= n { break n }
+        let b = s.byte(i)
+        if quote != 0 {
+            if b == quote {
+                quote = 0
+            }
+            continue(i + 1)
+        }
+        if b == '"' || b == '\'' {
+            quote = b
+            continue(i + 1)
+        }
+        if b == '>' { break i }
+        continue(i + 1)
+    }
+}
+
+priv fn extract_tag_name(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(16)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let is_ident = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+                       (b >= '0' && b <= '9') || b == ':' || b == '-' || b == '_'
+        if !is_ident { break }
+        out.push_byte(ascii_lower_byte(b))
+    }
+    out.into_str_lossy()
+}
+
+pub fn normalize_paragraphs(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let n = input.len()
+    let i: u64 = 0
+    let pending_newlines: u64 = 0
+    let pending_space = false
+    let wrote_any = false
+    while i < n {
+        let b = input.byte(i)
+        if b == '\r' {
+            i += 1
+            if i < n && input.byte(i) == '\n' { i += 1 }
+            pending_newlines += 1
+            pending_space = false
+            continue
+        }
+        if b == '\n' {
+            pending_newlines += 1
+            pending_space = false
+            i += 1
+            continue
+        }
+        if b == ' ' || b == '\t' || b == 12 {
+            if pending_newlines == 0 {
+                pending_space = true
+            }
+            i += 1
+            continue
+        }
+        if wrote_any {
+            if pending_newlines >= 2 {
+                out.push_str("\n\n")
+            } else if pending_newlines == 1 {
+                out.push_byte('\n')
+            } else if pending_space {
+                out.push_byte(' ')
+            }
+        }
+        pending_newlines = 0
+        pending_space = false
+        wrote_any = true
+        out.push_byte(b)
+        i += 1
+    }
+    out.into_str_lossy()
+}
+
+pub fn plain_text_to_html_paragraphs(text: str) -> str {
+    let norm = normalize_paragraphs(text)
+    if norm.is_empty() { return "" }
+    let out = std.bytes.Bytes.with_capacity(norm.len() + norm.len() / 8 + 32)
+    let blocks = norm.split("\n\n")
+    for block in blocks {
+        let trimmed = block.trim()
+        if trimmed.is_empty() { continue }
+        out.push_str("<p>")
+        let lines = trimmed.split("\n")
+        for idx in 0..lines.len() {
+            if idx > 0 { out.push_str("<br/>") }
+            xml.escape_text(mut out, lines[idx].trim())
+        }
+        out.push_str("</p>\n")
+    }
+    out.into_str_lossy()
+}
+
+pub fn plain_text_to_chapters(text: str, fallback_title: str) -> Vec<Chapter> {
+    let norm = normalize_paragraphs(text)
+    if norm.is_empty() { return [] }
+    let blocks = norm.split("\n\n")
+    let chapters: Vec<Chapter> = []
+    let cur_title: str = fallback_title.clone()
+    let cur_html = std.bytes.Bytes.with_capacity(4096)
+    let chap_num: u64 = 1
+
+    for block in blocks {
+        let trimmed = block.trim()
+        if trimmed.is_empty() { continue }
+        if is_chapter_heading_line(trimmed) && !cur_html.is_empty() {
+            chapters.push(Chapter {
+                id: "chapter-${chap_num}"
+                title: cur_title.clone()
+                html: cur_html.to_str() ?? ""
+            })
+            chap_num += 1
+            cur_html.clear()
+            cur_title = trimmed.clone()
+            cur_html.push_str("<h1>")
+            xml.escape_text(mut cur_html, trimmed)
+            cur_html.push_str("</h1>\n")
+            continue
+        }
+        if is_chapter_heading_line(trimmed) && cur_html.is_empty() {
+            cur_title = trimmed.clone()
+            cur_html.push_str("<h1>")
+            xml.escape_text(mut cur_html, trimmed)
+            cur_html.push_str("</h1>\n")
+            continue
+        }
+        cur_html.push_str("<p>")
+        let lines = trimmed.split("\n")
+        for idx in 0..lines.len() {
+            if idx > 0 { cur_html.push_str("<br/>") }
+            xml.escape_text(mut cur_html, lines[idx].trim())
+        }
+        cur_html.push_str("</p>\n")
+    }
+
+    if !cur_html.is_empty() {
+        chapters.push(Chapter {
+            id: "chapter-${chap_num}"
+            title: cur_title
+            html: cur_html.into_str_lossy()
+        })
+    }
+    chapters
+}
+
+priv fn is_chapter_heading_line(line: str) -> bool {
+    if line.len() == 0 || line.len() > 80 || line.contains("\n") {
+        return false
+    }
+    let lower = ascii_lower(line)
+    lower.starts_with("chapter ") || lower.starts_with("part ") ||
+    lower.starts_with("book ") || lower.starts_with("prologue") ||
+    lower.starts_with("epilogue") || lower.starts_with("act ")
+}
+
+pub fn doc_to_plain_text(doc: BookDoc) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096)
+    for i in 0..doc.chapters.len() {
+        let t = strip_html_to_text(doc.chapters[i].html)
+        if t.is_empty() { continue }
+        if !out.is_empty() {
+            out.push_str("\n\n")
+        }
+        out.push_str(t)
+    }
+    out.into_str_lossy()
+}
+
+pub fn dedup_push(mut list: Vec<str>, value: str) {
+    let trimmed = value.trim()
+    if trimmed.is_empty() { return }
+    for existing in list {
+        if ascii_lower(existing) == ascii_lower(trimmed) {
+            return
+        }
+    }
+    list.push(trimmed)
+}
+
+pub fn format_padded_4(n: u64) -> str {
+    let s = std.text.show(n)
+    if s.len() >= 4 { return s }
+    let out = std.bytes.Bytes.with_capacity(4)
+    for _ in 0..(4 - s.len()) {
+        out.push_byte('0')
+    }
+    out.push_str(s)
+    out.into_str_lossy()
+}
+
+pub fn book_zip_options() -> zip.Options {
+    zip.Options {
+        max_entries: 10_000
+        max_archive_bytes: MAX_INPUT_BYTES
+        max_entry_bytes: 64 * 1024 * 1024
+        max_inflated_bytes: 512 * 1024 * 1024
+        max_inflate_bytes: 64 * 1024 * 1024
+    }
+}

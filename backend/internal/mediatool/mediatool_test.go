@@ -1,0 +1,86 @@
+package mediatool
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func writeFakeMediaTool(t *testing.T, script string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub test requires POSIX")
+	}
+	path := filepath.Join(t.TempDir(), "cryptorum-media")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+script+"\n"), 0o755); err != nil {
+		t.Fatalf("write fake media tool: %v", err)
+	}
+	t.Setenv("CRYPTORUM_MEDIA_BIN", path)
+	return path
+}
+
+func TestEbookMetaParsesJSONAndWritesCover(t *testing.T) {
+	writeFakeMediaTool(t, `
+if [ "$1" != "ebook-meta" ]; then exit 2; fi
+if [ "${3:-}" = "--cover-out" ]; then
+  printf '\211PNG\r\n\032\n' > "$4"
+fi
+printf '{"title":"Dune","authors":["Frank Herbert"],"publisher":"Chilton","pub_date":"1965","description":"Arrakis","tags":["Sci-Fi"],"isbn":"9780441172719","asin":"B0001","language":"en","series":"Dune","series_index":"1","has_cover":true}\n'
+`)
+
+	coverOut := filepath.Join(t.TempDir(), "cover.png")
+	meta, err := EbookMeta(context.Background(), "/tmp/dune.mobi", coverOut)
+	if err != nil {
+		t.Fatalf("EbookMeta: %v", err)
+	}
+	if meta.Title != "Dune" || len(meta.Authors) != 1 || meta.Authors[0] != "Frank Herbert" {
+		t.Fatalf("unexpected meta: %+v", meta)
+	}
+	if meta.Series != "Dune" || meta.SeriesIndex != "1" || !meta.HasCover {
+		t.Fatalf("unexpected series/cover flags: %+v", meta)
+	}
+	raw, err := os.ReadFile(coverOut)
+	if err != nil || len(raw) < 8 {
+		t.Fatalf("expected cover bytes written, got len=%d err=%v", len(raw), err)
+	}
+}
+
+func TestEbookConvertAndExtractText(t *testing.T) {
+	writeFakeMediaTool(t, `
+case "$1" in
+  ebook-convert)
+    printf 'converted:%s' "$2" > "$3"
+    ;;
+  ebook-extract-text)
+    printf 'Plain text from %s' "$2"
+    ;;
+  *)
+    echo "bad subcommand" >&2
+    exit 1
+    ;;
+esac
+`)
+
+	outPath := filepath.Join(t.TempDir(), "out.epub")
+	if err := EbookConvert(context.Background(), "/tmp/in.mobi", outPath); err != nil {
+		t.Fatalf("EbookConvert: %v", err)
+	}
+	got, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	if string(got) != "converted:/tmp/in.mobi" {
+		t.Fatalf("output = %q, want converted:/tmp/in.mobi", string(got))
+	}
+
+	text, err := EbookExtractText(context.Background(), "/tmp/in.mobi")
+	if err != nil {
+		t.Fatalf("EbookExtractText: %v", err)
+	}
+	if !strings.Contains(text, "Plain text from /tmp/in.mobi") {
+		t.Fatalf("extracted text = %q", text)
+	}
+}

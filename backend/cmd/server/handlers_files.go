@@ -808,7 +808,7 @@ func ConvertBookFileHandler(w http.ResponseWriter, r *http.Request) {
 	tempFile.Close()
 	defer os.Remove(tempFilePath)
 
-	if err := convertWithCalibreContext(r.Context(), filePath, tempFilePath); err != nil {
+	if err := convertEbookContext(r.Context(), filePath, tempFilePath); err != nil {
 		log.Printf("Book conversion failed for book=%d file=%d: %v\n", bookIDInt, fileIDInt, err)
 		errorResponse(w, http.StatusInternalServerError, "Failed to convert book file")
 		return

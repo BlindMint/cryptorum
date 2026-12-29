@@ -26,6 +26,7 @@ import (
 
 	"cryptorum/internal/coverprefs"
 	"cryptorum/internal/filenameinfo"
+	"cryptorum/internal/mediatool"
 	"cryptorum/internal/seriesnum"
 )
 
@@ -76,8 +77,8 @@ func ExtractWithOptions(filePath string, options ExtractOptions) (*BookMetadata,
 		return extractCBXMetadata(filePath, options)
 	case "mp3", "m4a", "m4b", "flac", "ogg", "wav":
 		return extractAudioMetadata(filePath)
-	case "mobi", "azw3":
-		return extractMOBIMetadata(filePath)
+	case "mobi", "azw3", "fb2", "rtf", "docx", "odt":
+		return extractMediaToolEbookMetadata(filePath)
 	default:
 		return extractFromFilename(filePath), nil
 	}
@@ -1676,13 +1677,15 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// MOBI metadata extraction (simplified)
-func extractMOBIMetadata(filePath string) (*BookMetadata, error) {
-	metadata := extractEbookMetaMetadata(filePath)
+// Ebook metadata & cover extraction via cryptorum-media (Blood tool)
+func extractMediaToolEbookMetadata(filePath string) (*BookMetadata, error) {
+	metadata, coverData := extractWithMediaTool(filePath)
 	if metadata == nil {
 		metadata = extractFromFilename(filePath)
 	}
-	metadata.CoverData = extractEbookMetaCover(filePath)
+	if isRenderableCoverData(coverData) {
+		metadata.CoverData = coverData
+	}
 	if !isRenderableCoverData(metadata.CoverData) {
 		metadata.CoverData = findFolderCoverImage(filePath)
 	}
@@ -1710,65 +1713,53 @@ func stripCalibreSortBrackets(value string) string {
 	return strings.TrimSpace(out.String())
 }
 
-func extractEbookMetaMetadata(filePath string) *BookMetadata {
-	if _, err := exec.LookPath("ebook-meta"); err != nil {
-		return nil
+func extractWithMediaTool(filePath string) (*BookMetadata, []byte) {
+	tempDir, err := os.MkdirTemp("", "cryptorum-ebook-cover-*")
+	if err != nil {
+		return nil, nil
+	}
+	defer os.RemoveAll(tempDir)
+
+	coverPath := filepath.Join(tempDir, "cover.bin")
+	res, err := mediatool.EbookMeta(context.Background(), filePath, coverPath)
+	if err != nil || res == nil {
+		return nil, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ebook-meta", filePath)
-	output, err := cmd.Output()
-	if err != nil {
-		return nil
+	var coverBytes []byte
+	if res.HasCover {
+		if data, readErr := os.ReadFile(coverPath); readErr == nil && isRenderableCoverData(data) {
+			coverBytes = data
+		}
+	}
+
+	authors := []string{}
+	for _, author := range res.Authors {
+		authors = append(authors, splitAuthors(stripCalibreSortBrackets(author))...)
 	}
 
 	metadata := &BookMetadata{
-		Authors: []string{},
-		Genres:  []string{},
-		Source:  "ebook-meta",
+		Title:       strings.TrimSpace(res.Title),
+		Authors:     cleanStringList(authors),
+		Publisher:   strings.TrimSpace(res.Publisher),
+		PubDate:     normalizeISODate(res.PubDate),
+		Description: strings.TrimSpace(res.Description),
+		Genres:      cleanStringList(res.Tags),
+		ISBN:        strings.TrimSpace(res.ISBN),
+		ASIN:        normalizeASIN(res.ASIN),
+		Language:    firstListValue(res.Language),
+		Series:      strings.TrimSpace(res.Series),
+		Source:      "cryptorum-media",
 	}
-
-	for _, line := range strings.Split(string(output), "\n") {
-		key, value, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		key = strings.ToLower(strings.TrimSpace(key))
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-
-		switch key {
-		case "title":
-			metadata.Title = value
-		case "author(s)", "authors", "author":
-			metadata.Authors = splitAuthors(stripCalibreSortBrackets(value))
-		case "publisher":
-			metadata.Publisher = value
-		case "published":
-			metadata.PubDate = normalizeISODate(value)
-		case "comments", "description":
-			metadata.Description = value
-		case "tags":
-			metadata.Genres = splitList(value)
-		case "isbn":
-			metadata.ISBN = value
-		case "languages", "language":
-			metadata.Language = firstListValue(value)
-		case "series":
-			metadata.Series = value
-		case "series index":
-			if number, display, err := seriesnum.Parse(value); err == nil {
-				metadata.SeriesNumber = number
-				metadata.SeriesNumberDisplay = display
-			}
+	if strings.TrimSpace(res.SeriesIndex) != "" {
+		if number, display, parseErr := seriesnum.Parse(res.SeriesIndex); parseErr == nil {
+			metadata.SeriesNumber = number
+			metadata.SeriesNumberDisplay = display
 		}
 	}
 
-	if metadata.Title == "" && len(metadata.Authors) == 0 && metadata.Publisher == "" && metadata.ISBN == "" {
-		return nil
+	if metadata.Title == "" && len(metadata.Authors) == 0 && metadata.Publisher == "" && metadata.ISBN == "" && metadata.ASIN == "" {
+		return nil, coverBytes
 	}
 
 	filenameMetadata := extractFromFilename(filePath)
@@ -1778,32 +1769,7 @@ func extractEbookMetaMetadata(filePath string) *BookMetadata {
 	if len(metadata.Authors) == 0 {
 		metadata.Authors = filenameMetadata.Authors
 	}
-	return metadata
-}
-
-func extractEbookMetaCover(filePath string) []byte {
-	if _, err := exec.LookPath("ebook-meta"); err != nil {
-		return nil
-	}
-
-	tempDir, err := os.MkdirTemp("", "cryptorum-ebook-cover-*")
-	if err != nil {
-		return nil
-	}
-	defer os.RemoveAll(tempDir)
-
-	coverPath := filepath.Join(tempDir, "cover.jpg")
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ebook-meta", filePath, "--get-cover", coverPath)
-	if err := cmd.Run(); err != nil {
-		return nil
-	}
-	data, err := os.ReadFile(coverPath)
-	if err != nil || !isRenderableCoverData(data) {
-		return nil
-	}
-	return data
+	return metadata, coverBytes
 }
 
 // extractFromFilename extracts metadata from filename patterns.

@@ -1,0 +1,240 @@
+namespace cryptorum_media
+
+pub const TOOL_VERSION: str = "0.1.0"
+
+pub fn load_book_meta(path: str, data: [u8]) -> (BookMeta, Option<MediaAsset>) fails { MediaError } {
+    let fmt = detect_format(path, data)
+    let fallback = filename_stem(path)
+    match fmt {
+        "epub" => read_epub_meta(data)?
+        "mobi" | "azw3" => read_mobi_meta(data)?
+        "fb2" => read_fb2_meta(data, fallback)?
+        "rtf" => {
+            let doc = read_rtf(data, fallback)?
+            (doc.meta, .None)
+        }
+        "docx" => {
+            let doc = read_docx(data, fallback)?
+            (doc.meta, .None)
+        }
+        "odt" => {
+            let doc = read_odt(data, fallback)?
+            (doc.meta, .None)
+        }
+        "html" => {
+            let doc = read_html(data, fallback)
+            (doc.meta, .None)
+        }
+        "txt" => (BookMeta { title: fallback }, .None)
+        _ => fail .UnsupportedFormat("unsupported ebook format '$fmt'")
+    }
+}
+
+pub fn load_book_doc(path: str, data: [u8]) -> BookDoc fails { MediaError } {
+    let fmt = detect_format(path, data)
+    let fallback = filename_stem(path)
+    match fmt {
+        "epub" => read_epub(data, fallback)?
+        "mobi" | "azw3" => read_mobi(data, fallback)?
+        "fb2" => read_fb2(data, fallback)?
+        "rtf" => read_rtf(data, fallback)?
+        "txt" => read_txt(data, fallback)
+        "html" => read_html(data, fallback)
+        "docx" => read_docx(data, fallback)?
+        "odt" => read_odt(data, fallback)?
+        "pdf" => read_pdf_input(data, fallback)?
+        _ => fail .UnsupportedFormat("unsupported ebook format '$fmt'")
+    }
+}
+
+pub fn convert_book_bytes(input_path: str, data: [u8], target_ext: str) -> Vec<u8> fails { MediaError } {
+    let target = ascii_lower(target_ext)
+    let source_fmt = detect_format(input_path, data)
+
+    // Fast path: already a valid EPUB requested as EPUB -> validate OPF and pass through losslessly
+    if source_fmt == "epub" && target == "epub" {
+        let _ = read_epub_meta(data)?
+        return data.to_vec()
+    }
+
+    let doc = load_book_doc(input_path, data)?
+    if doc.chapters.is_empty() {
+        fail .EmptyContent("book produced no readable content")
+    }
+
+    match target {
+        "epub" => write_epub(doc)?
+        "fb2" => write_fb2(doc)
+        "rtf" => write_rtf(doc)
+        "txt" | "text" => {
+            let plain = doc_to_plain_text(doc)
+            if plain.trim().is_empty() {
+                fail .EmptyContent("book produced no readable plain text")
+            }
+            std.bytes.of_str(plain)
+        }
+        _ => fail .UnsupportedFormat("unsupported conversion output format '$target'")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            print_usage()
+            return 2
+        }
+        let cmd = args[0]
+        if cmd == "version" || cmd == "--version" || cmd == "-V" {
+            std.sys.Stdio.write_out("cryptorum-media $TOOL_VERSION\n") catch {
+                e => {
+                    std.sys.Stdio.eprintln("cryptorum-media: stdout error: $e")
+                    return 1
+                }
+            }
+            return 0
+        }
+        if cmd == "help" || cmd == "--help" || cmd == "-h" {
+            print_usage()
+            return 0
+        }
+        if cmd == "ebook-meta" {
+            return run_ebook_meta(args)
+        }
+        if cmd == "ebook-convert" {
+            return run_ebook_convert(args)
+        }
+        if cmd == "ebook-extract-text" {
+            return run_ebook_extract_text(args)
+        }
+        std.sys.Stdio.eprintln("cryptorum-media: unknown command '$cmd'")
+        print_usage()
+        2
+    }
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage:")
+    std.sys.Stdio.eprintln("  cryptorum-media version")
+    std.sys.Stdio.eprintln("  cryptorum-media ebook-meta <input> [--cover-out <path>]")
+    std.sys.Stdio.eprintln("  cryptorum-media ebook-convert <input> <output>")
+    std.sys.Stdio.eprintln("  cryptorum-media ebook-extract-text <input>")
+}
+
+priv fn run_ebook_meta(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("ebook-meta requires <input>")
+        return 2
+    }
+    let input_path = args[1]
+    let cover_out: str = ""
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--cover-out" && i + 1 < args.len() {
+            cover_out = args[i + 1]
+            i += 2
+        } else {
+            std.sys.Stdio.eprintln("ebook-meta: unexpected argument '${args[i]}'")
+            return 2
+        }
+    }
+
+    let raw = std.sys.Fs.read_regular_bounded(input_path, MAX_INPUT_BYTES) catch {
+        e => {
+            std.sys.Stdio.eprintln("ebook-meta: failed to read '$input_path': $e")
+            return 1
+        }
+    }
+    let (meta, cover) = load_book_meta(input_path, raw) catch {
+        e => {
+            std.sys.Stdio.eprintln("ebook-meta: $e")
+            return 1
+        }
+    }
+    if !cover_out.is_empty() {
+        if cover is .Some(cov) {
+            if !cov.data.is_empty() {
+                std.sys.Fs.write_atomic(cover_out, cov.data) catch {
+                    e => {
+                        std.sys.Stdio.eprintln("ebook-meta: failed to write cover '$cover_out': $e")
+                        return 1
+                    }
+                }
+            }
+        }
+    }
+    let json_str = std.json.encode(meta)
+    std.sys.Stdio.write_out("$json_str\n") catch {
+        e => {
+            std.sys.Stdio.eprintln("ebook-meta: stdout error: $e")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn run_ebook_convert(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln("ebook-convert requires <input> <output>")
+        return 2
+    }
+    let input_path = args[1]
+    let output_path = args[2]
+    let target_ext = file_extension_lower(output_path)
+    if target_ext.is_empty() {
+        std.sys.Stdio.eprintln("ebook-convert: output path '$output_path' must have a file extension")
+        return 2
+    }
+
+    let raw = std.sys.Fs.read_regular_bounded(input_path, MAX_INPUT_BYTES) catch {
+        e => {
+            std.sys.Stdio.eprintln("ebook-convert: failed to read '$input_path': $e")
+            return 1
+        }
+    }
+    let out_bytes = convert_book_bytes(input_path, raw, target_ext) catch {
+        e => {
+            std.sys.Stdio.eprintln("ebook-convert: $e")
+            return 1
+        }
+    }
+    std.sys.Fs.write_atomic(output_path, out_bytes) catch {
+        e => {
+            std.sys.Stdio.eprintln("ebook-convert: failed to write '$output_path': $e")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn run_ebook_extract_text(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("ebook-extract-text requires <input>")
+        return 2
+    }
+    let input_path = args[1]
+    let raw = std.sys.Fs.read_regular_bounded(input_path, MAX_INPUT_BYTES) catch {
+        e => {
+            std.sys.Stdio.eprintln("ebook-extract-text: failed to read '$input_path': $e")
+            return 1
+        }
+    }
+    let doc = load_book_doc(input_path, raw) catch {
+        e => {
+            std.sys.Stdio.eprintln("ebook-extract-text: $e")
+            return 1
+        }
+    }
+    let plain = doc_to_plain_text(doc)
+    if plain.trim().is_empty() {
+        std.sys.Stdio.eprintln("ebook-extract-text: no readable text extracted")
+        return 1
+    }
+    std.sys.Stdio.write_out(plain) catch {
+        e => {
+            std.sys.Stdio.eprintln("ebook-extract-text: stdout error: $e")
+            return 1
+        }
+    }
+    0
+}

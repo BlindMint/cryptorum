@@ -44,10 +44,12 @@ cookies.txt
 *.pid
 *.out
 
-# Optional Calibre download cache
-calibre-cache/*
-!calibre-cache/
-!calibre-cache/*.txz
+# Local Calibre download cache (no longer used)
+calibre-cache/
+
+# Local Blood build outputs and cache
+tools/cryptorum-media/cryptorum-media
+tools/cryptorum-media/.blood/
 
 # Tool/editor state
 .claude/

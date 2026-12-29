@@ -1,0 +1,320 @@
+namespace cryptorum_media
+
+priv fn tiny_png_bytes() -> Vec<u8> {
+    // Valid 1x1 PNG signature + minimal IHDR/IEND payload for sniffing tests
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"\x89PNG\r\n\x1a\n")
+    b.push_bytes(b"\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde")
+    b.push_bytes(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+    b.into_vec()
+}
+
+priv fn build_synthetic_mobi(encrypted: bool) -> Vec<u8> {
+    // Build a realistic PalmDB + PalmDOC LZ77 + MOBI + EXTH + PNG image record
+    let html_plain = "<html><body><h1>Chapter One</h1><p>Welcome to Arrakis.</p><img recindex=\"0001\"/><mbp:pagebreak/><h2>Chapter Two</h2><p>The sleeper must awaken.</p></body></html>"
+
+    // Compress using PalmDOC: literal chunks + space-shortcut 0xC0 | char
+    let compressed = std.bytes.Bytes.new()
+    let raw = std.bytes.of_str(html_plain)
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == ' ' && i + 1 < raw.len() && raw[i + 1] >= 0x40 && raw[i + 1] <= 0x7F {
+            compressed.push_byte(raw[i + 1] ^ 0x80)
+            i += 2
+        } else {
+            compressed.push_byte(raw[i])
+            i += 1
+        }
+    }
+    let text_rec = compressed.into_vec()
+    let cover_rec = tiny_png_bytes()
+
+    // Build EXTH section
+    let exth = std.bytes.Bytes.new()
+    exth.push_bytes(b"EXTH")
+    exth.push_u32_be(0) // length placeholder
+    exth.push_u32_be(8) // 8 records
+
+    // 100: Author 1
+    push_exth_str(mut exth, 100, "Frank Herbert")
+    // 100: Author 2
+    push_exth_str(mut exth, 100, "Brian Herbert")
+    // 101: Publisher
+    push_exth_str(mut exth, 101, "Chilton Books")
+    // 103: Description
+    push_exth_str(mut exth, 103, "Desert planet epic.")
+    // 104: ISBN
+    push_exth_str(mut exth, 104, "9780441172719")
+    // 105: Subject
+    push_exth_str(mut exth, 105, "Science Fiction")
+    // 201: Cover offset (0 = first image record)
+    exth.push_u32_be(201)
+    exth.push_u32_be(12)
+    exth.push_u32_be(0)
+    // 503: Updated Title
+    push_exth_str(mut exth, 503, "Dune")
+
+    exth.put_u32_be(4, exth.len().to_u32())
+    let exth_vec = exth.into_vec()
+
+    // Build Record 0: 16B PalmDOC + 232B MOBI header + EXTH + full_name
+    let rec0 = std.bytes.Bytes.new()
+    rec0.push_u16_be(2) // PalmDOC LZ77 compression
+    rec0.push_u16_be(0)
+    rec0.push_u32_be(raw.len().to_u32())
+    rec0.push_u16_be(1) // 1 text record
+    rec0.push_u16_be(4096)
+    rec0.push_u16_be(if encrypted { 2 } else { 0 })
+    rec0.push_u16_be(0)
+
+    // MOBI header (232 bytes starting at offset 16)
+    let mobi_hdr_len: u32 = 232
+    rec0.push_bytes(b"MOBI")
+    rec0.push_u32_be(mobi_hdr_len)
+    rec0.push_u32_be(2) // Mobipocket book
+    rec0.push_u32_be(65001) // UTF-8
+    rec0.push_u32_be(12345) // unique id
+    rec0.push_u32_be(6) // MOBI version 6
+    // Pad from offset 40 to 248 (16 + 232)
+    let pad_start = rec0.len()
+    for _ in pad_start..248 {
+        rec0.push_byte(0)
+    }
+    let full_name_off = 248 + exth_vec.len()
+    rec0.put_u32_be(84, full_name_off.to_u32())
+    rec0.put_u32_be(88, 4) // "Dune"
+    rec0.put_u32_be(92, 0x09) // English
+    rec0.put_u32_be(108, 2) // first_image_index = record 2
+    rec0.put_u32_be(128, 0x50) // exth_flags has 0x40 bit set
+    rec0.put_u32_be(240, 0) // extra_data_flags = 0
+
+    rec0.push_bytes(exth_vec)
+    rec0.push_bytes(b"Dune")
+    let rec0_vec = rec0.into_vec()
+
+    // Build PalmDB header (78 bytes) + 3 record entries (24 bytes) = 102 bytes
+    let pdb = std.bytes.Bytes.new()
+    pdb.push_bytes(b"Dune")
+    for _ in 4..32 { pdb.push_byte(0) }
+    for _ in 32..60 { pdb.push_byte(0) }
+    pdb.push_bytes(b"BOOKMOBI")
+    for _ in 68..76 { pdb.push_byte(0) }
+    pdb.push_u16_be(3) // 3 records
+
+    let off0: u32 = 78 + 3 * 8
+    let off1: u32 = off0 + rec0_vec.len().to_u32()
+    let off2: u32 = off1 + text_rec.len().to_u32()
+    pdb.push_u32_be(off0); pdb.push_u32_be(0)
+    pdb.push_u32_be(off1); pdb.push_u32_be(1)
+    pdb.push_u32_be(off2); pdb.push_u32_be(2)
+
+    pdb.push_bytes(rec0_vec)
+    pdb.push_bytes(text_rec)
+    pdb.push_bytes(cover_rec)
+    pdb.into_vec()
+}
+
+priv fn push_exth_str(mut out: std.bytes.Bytes, rec_type: u32, value: str) {
+    let bytes = std.bytes.of_str(value)
+    out.push_u32_be(rec_type)
+    out.push_u32_be((8 + bytes.len()).to_u32())
+    out.push_bytes(bytes)
+}
+
+test "epub write and read round-trip preserves metadata, cover, series, and mimetype" {
+    let png = tiny_png_bytes()
+    let doc = BookDoc {
+        meta: BookMeta {
+            title: "Children of Time"
+            authors: ["Adrian Tchaikovsky"]
+            publisher: "Tor"
+            pub_date: "2015-06-04"
+            description: "Spiders in space."
+            tags: ["Sci-Fi", "Space Opera"]
+            isbn: "9781447273288"
+            language: "en"
+            series: "Children of Time"
+            series_index: "1"
+            has_cover: true
+        }
+        chapters: [
+            Chapter { id: "ch1", title: "Part One", html: "<h1>Part One</h1><p>First paragraph &amp; more.</p>" }
+            Chapter { id: "ch2", title: "Part Two", html: "<h1>Part Two</h1><p>Second paragraph.</p>" }
+        ]
+        css: "p { text-indent: 1em; }"
+        assets: []
+        cover: .Some(MediaAsset {
+            path: "images/cover.png"
+            media_type: "image/png"
+            data: png.clone()
+        })
+    }
+
+    let epub_bytes = write_epub(doc)?
+    let archive = zip.Archive.from_bytes_with(epub_bytes, book_zip_options())?
+    let entries = archive.entries()
+    assert entries.len() >= 6
+    assert entries[0].path == "mimetype"
+    assert entries[0].method == .Stored
+
+    let (meta, cov) = read_epub_meta(epub_bytes)?
+    assert meta.title == "Children of Time"
+    assert meta.authors.len() == 1 && meta.authors[0] == "Adrian Tchaikovsky"
+    assert meta.isbn == "9781447273288"
+    assert meta.series == "Children of Time"
+    assert meta.series_index == "1"
+    assert meta.has_cover
+    assert cov.is_some()
+
+    let round_doc = read_epub(epub_bytes, "Fallback")?
+    assert round_doc.chapters.len() == 2
+    let plain = doc_to_plain_text(round_doc)
+    assert plain.contains("First paragraph & more.")
+    assert plain.contains("Second paragraph.")
+}
+
+test "mobi metadata, cover extraction, palmdoc decompression, and epub conversion" {
+    let mobi = build_synthetic_mobi(false)
+    assert detect_format("dune.mobi", mobi) == "mobi"
+
+    let (meta, cov) = load_book_meta("dune.mobi", mobi)?
+    assert meta.title == "Dune"
+    assert meta.authors.len() == 2
+    assert meta.authors[0] == "Frank Herbert"
+    assert meta.authors[1] == "Brian Herbert"
+    assert meta.publisher == "Chilton Books"
+    assert meta.isbn == "9780441172719"
+    assert meta.tags.len() == 1 && meta.tags[0] == "Science Fiction"
+    assert meta.language == "en"
+    assert meta.has_cover
+    assert cov.is_some()
+
+    let epub_out = convert_book_bytes("dune.mobi", mobi, "epub")?
+    let parsed = read_epub(epub_out, "Fallback")?
+    assert parsed.meta.title == "Dune"
+    assert parsed.chapters.len() == 2
+    assert parsed.chapters[0].html.contains("images/img_0001.png")
+    let plain = doc_to_plain_text(parsed)
+    assert plain.contains("Welcome to Arrakis.")
+    assert plain.contains("The sleeper must awaken.")
+
+    // JSON serialization check
+    let encoded = std.json.encode(meta)
+    assert encoded.contains("\"title\":\"Dune\"")
+    assert encoded.contains("\"has_cover\":true")
+}
+
+test "mobi rejects DRM-encrypted books clearly" {
+    let drm_mobi = build_synthetic_mobi(true)
+    let res = try load_book_doc("locked.azw3", drm_mobi)
+    assert res is .Err(.DRMProtected(_))
+}
+
+test "palmdoc LZ77 back-reference decompression works" {
+    // "abcd" followed by back-ref distance=4 length=4 => "abcdabcd"
+    // combined = (dist << 3) | (len - 3) = (4 << 3) | 1 = 33 = 0x0021
+    // encoded with top bits 10: 0x80, 0x21
+    let input: Vec<u8> = [b"abcd"[0], b"abcd"[1], b"abcd"[2], b"abcd"[3], 0x80, 0x21]
+    let out = std.bytes.Bytes.new()
+    palmdoc_decompress_into(input, mut out)?
+    assert out.into_str_lossy() == "abcdabcd"
+}
+
+test "fb2 read with base64 cover and round-trip conversion" {
+    let png_b64 = std.enc.base64_str(tiny_png_bytes(), .Standard)
+    let fb2_xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+          <description>
+            <title-info>
+              <genre>sf</genre>
+              <author><first-name>Arkady</first-name><last-name>Strugatsky</last-name></author>
+              <book-title>Roadside Picnic</book-title>
+              <annotation><p>Into the Zone.</p></annotation>
+              <coverpage><image l:href="#cover.png"/></coverpage>
+              <lang>en</lang>
+              <sequence name="Noon" number="3"/>
+            </title-info>
+          </description>
+          <body>
+            <section>
+              <title><p>Chapter 1</p></title>
+              <p>Redrick entered the Zone with <emphasis>caution</emphasis>.</p>
+            </section>
+          </body>
+          <binary id="cover.png" content-type="image/png">$png_b64</binary>
+        </FictionBook>
+        """
+    let raw = std.bytes.of_str(fb2_xml)
+    assert detect_format("picnic.fb2", raw) == "fb2"
+
+    let doc = load_book_doc("picnic.fb2", raw)?
+    assert doc.meta.title == "Roadside Picnic"
+    assert doc.meta.authors.len() == 1 && doc.meta.authors[0] == "Arkady Strugatsky"
+    assert doc.meta.series == "Noon" && doc.meta.series_index == "3"
+    assert doc.meta.has_cover
+    assert doc.chapters.len() == 1
+    assert doc.chapters[0].html.contains("<em>caution</em>")
+
+    // Convert FB2 -> EPUB -> FB2 -> TXT
+    let epub_bytes = convert_book_bytes("picnic.fb2", raw, "epub")?
+    let fb2_out = convert_book_bytes("picnic.epub", epub_bytes, "fb2")?
+    let re_doc = load_book_doc("round.fb2", fb2_out)?
+    assert re_doc.meta.title == "Roadside Picnic"
+    assert re_doc.meta.has_cover
+    let txt = doc_to_plain_text(re_doc)
+    assert txt.contains("Redrick entered the Zone with caution.")
+}
+
+test "rtf read and write round-trip with unicode and ignorable destinations" {
+    let rtf_str = "{\\rtf1\\ansi\\uc1{\\fonttbl{\\f0 Georgia;}}{\\info{\\title Neuromancer}{\\author William Gibson}}{\\*\\generator SecretTool}The sky above the port\\u8212?was \\'93television\\'94.\\par Second paragraph.}"
+    let raw = std.bytes.of_str(rtf_str)
+    assert detect_format("neuro.rtf", raw) == "rtf"
+
+    let doc = load_book_doc("neuro.rtf", raw)?
+    assert doc.meta.title == "Neuromancer"
+    assert doc.meta.authors.len() == 1 && doc.meta.authors[0] == "William Gibson"
+    let plain = doc_to_plain_text(doc)
+    assert !plain.contains("Georgia")
+    assert !plain.contains("SecretTool")
+    assert plain.contains("The sky above the port—was “television”.")
+    assert plain.contains("Second paragraph.")
+
+    let rtf_out = convert_book_bytes("neuro.rtf", raw, "rtf")?
+    let re_doc = load_book_doc("re.rtf", rtf_out)?
+    assert re_doc.meta.title == "Neuromancer"
+    assert doc_to_plain_text(re_doc).contains("Second paragraph.")
+}
+
+test "txt and html convert cleanly to epub, fb2, rtf, and txt" {
+    let txt_raw = std.bytes.of_str("Chapter 1\n\nIt was a dark & stormy night.\n\nChapter 2\n\nMorning arrived.")
+    let epub = convert_book_bytes("storm.txt", txt_raw, "epub")?
+    let parsed = read_epub(epub, "Storm")?
+    assert parsed.chapters.len() == 2
+    assert parsed.chapters[0].title == "Chapter 1"
+    assert parsed.chapters[1].title == "Chapter 2"
+    assert doc_to_plain_text(parsed).contains("It was a dark & stormy night.")
+
+    let html_raw = std.bytes.of_str("<html><head><title>Web Story</title></head><body><p>Hello &mdash; world!</p><script>evil()</script></body></html>")
+    let out_txt = convert_book_bytes("story.html", html_raw, "txt")?
+    let txt_s = std.text.from_utf8_lossy(out_txt)
+    assert txt_s.contains("Hello — world!")
+    assert !txt_s.contains("evil()")
+}
+
+test "docx converts cleanly to epub and text" {
+    let z = zip.Archive.new()
+    let core = "<?xml version=\"1.0\"?><cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>My Docx Book</dc:title><dc:creator>Ada Lovelace</dc:creator></cp:coreProperties>"
+    let doc_xml = "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Intro</w:t></w:r></w:p><w:p><w:r><w:t>Analytical engine notes.</w:t></w:r></w:p></w:body></w:document>"
+    z.put("docProps/core.xml", core, .Deflated)?
+    z.put("word/document.xml", doc_xml, .Deflated)?
+    let docx_bytes = z.to_bytes()
+
+    let (meta, _) = load_book_meta("notes.docx", docx_bytes)?
+    assert meta.title == "My Docx Book"
+    assert meta.authors.len() == 1 && meta.authors[0] == "Ada Lovelace"
+
+    let epub = convert_book_bytes("notes.docx", docx_bytes, "epub")?
+    let parsed = read_epub(epub, "Fallback")?
+    assert doc_to_plain_text(parsed).contains("Analytical engine notes.")
+}

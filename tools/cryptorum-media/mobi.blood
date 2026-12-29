@@ -1,0 +1,756 @@
+namespace cryptorum_media
+
+@derive(Copy)
+priv struct PdbRecord {
+    start: u64
+    end: u64
+}
+
+priv struct MobiHeader {
+    compression: u16
+    text_length: u32
+    text_record_count: u16
+    encryption: u16
+    mobi_version: u32
+    encoding: u32
+    first_image_index: u32
+    huff_record_index: u32
+    huff_record_count: u32
+    extra_data_flags: u32
+    full_name: str
+    cover_offset: Option<u32>
+    thumb_offset: Option<u32>
+    meta: BookMeta
+    header_record_index: u64
+}
+
+priv struct HuffDict {
+    cache_codes: Vec<u32>
+    min_codes: Vec<u64>
+    max_codes: Vec<u64>
+    dict_slices: Vec<(u64, u64, bool)>
+    dict_blob: Vec<u8>
+    code_len: u32
+}
+
+pub fn read_mobi_meta(data: [u8]) -> (BookMeta, Option<MediaAsset>) fails { MediaError } {
+    let records = parse_pdb_records(data)?
+    let hdr = select_best_mobi_header(data, records)?
+    let cover = extract_mobi_cover(data, records, hdr)
+    let meta = hdr.meta.clone()
+    if meta.title.is_empty() && !hdr.full_name.is_empty() {
+        meta.title = hdr.full_name.clone()
+    }
+    meta.has_cover = cover.is_some()
+    (meta, cover)
+}
+
+pub fn read_mobi(data: [u8], fallback_title: str) -> BookDoc fails { MediaError } {
+    let records = parse_pdb_records(data)?
+    let hdr = select_best_mobi_header(data, records)?
+    if hdr.encryption != 0 {
+        fail .DRMProtected("DRM-encrypted MOBI/AZW3 files are not supported")
+    }
+    let meta = hdr.meta.clone()
+    if meta.title.is_empty() && !hdr.full_name.is_empty() {
+        meta.title = hdr.full_name.clone()
+    }
+    if meta.title.is_empty() {
+        meta.title = fallback_title.clone()
+    }
+
+    let raw_html_bytes = decompress_mobi_text(data, records, hdr)?
+    let force_cp1252 = hdr.encoding == 1252
+    let html_raw = decode_text_bytes(raw_html_bytes, force_cp1252)
+
+    let (cover, assets, index_to_path) = extract_mobi_images(data, records, hdr)
+    meta.has_cover = cover.is_some()
+
+    let rewritten = rewrite_mobi_html(html_raw, index_to_path)
+    let chapters = split_mobi_chapters(rewritten, meta.title)
+
+    BookDoc {
+        meta: meta
+        chapters: chapters
+        css: ""
+        assets: assets
+        cover: cover
+    }
+}
+
+priv fn parse_pdb_records(data: [u8]) -> Vec<PdbRecord> fails { MediaError } {
+    if data.len() < 78 {
+        fail .InvalidFormat("file too small to be a PalmDB/MOBI container")
+    }
+    let num_records = std.bytes.load_u16_be(data, 76).to_u64()
+    if num_records == 0 {
+        fail .InvalidFormat("PalmDB contains zero records")
+    }
+    let table_end = 78 + num_records * 8
+    if table_end > data.len() {
+        fail .InvalidFormat("PalmDB record table truncated")
+    }
+
+    let offsets: Vec<u64> = Vec.with_capacity(num_records)
+    for i in 0..num_records {
+        let off = std.bytes.load_u32_be(data, 78 + i * 8).to_u64()
+        if off > data.len() {
+            fail .InvalidFormat("PalmDB record offset out of bounds")
+        }
+        offsets.push(off)
+    }
+
+    let records: Vec<PdbRecord> = Vec.with_capacity(num_records)
+    for i in 0..num_records {
+        let start = offsets[i]
+        let end = if i + 1 < num_records { offsets[i + 1] } else { data.len() }
+        let safe_end = if end >= start && end <= data.len() { end } else { start }
+        records.push(PdbRecord { start, end: safe_end })
+    }
+    records
+}
+
+priv fn select_best_mobi_header(data: [u8], records: [PdbRecord]) -> MobiHeader fails { MediaError } {
+    let base = parse_mobi_header_at(data, records, 0)?
+    // Check for joint MOBI6+KF8 BOUNDARY record
+    if base.mobi_version < 8 {
+        for i in 1..records.len() {
+            let r = records[i]
+            if r.end - r.start == 8 && bytes_starts_with(data[r.start..r.end], b"BOUNDARY") {
+                if i + 1 < records.len() {
+                    let kf8_res = try parse_mobi_header_at(data, records, i + 1)
+                    if kf8_res is .Ok(kf8) {
+                        // Prefer KF8 header when unencrypted, preserving EXTH metadata fallback
+                        let merged = merge_mobi_headers(move kf8, move base)
+                        return merged
+                    }
+                }
+                break
+            }
+        }
+    }
+    base
+}
+
+priv fn merge_mobi_headers(move primary: MobiHeader, move fallback: MobiHeader) -> MobiHeader {
+    let out = primary
+    if out.meta.title.is_empty() { out.meta.title = fallback.meta.title }
+    if out.meta.authors.is_empty() { out.meta.authors = fallback.meta.authors }
+    if out.meta.publisher.is_empty() { out.meta.publisher = fallback.meta.publisher }
+    if out.meta.pub_date.is_empty() { out.meta.pub_date = fallback.meta.pub_date }
+    if out.meta.description.is_empty() { out.meta.description = fallback.meta.description }
+    if out.meta.tags.is_empty() { out.meta.tags = fallback.meta.tags }
+    if out.meta.isbn.is_empty() { out.meta.isbn = fallback.meta.isbn }
+    if out.meta.asin.is_empty() { out.meta.asin = fallback.meta.asin }
+    if out.meta.language.is_empty() { out.meta.language = fallback.meta.language }
+    if out.full_name.is_empty() { out.full_name = fallback.full_name }
+    if out.cover_offset.is_none() { out.cover_offset = fallback.cover_offset }
+    if out.thumb_offset.is_none() { out.thumb_offset = fallback.thumb_offset }
+    out
+}
+
+priv fn parse_mobi_header_at(data: [u8], records: [PdbRecord], rec_idx: u64) -> MobiHeader fails { MediaError } {
+    if rec_idx >= records.len() {
+        fail .InvalidFormat("MOBI header record index out of bounds")
+    }
+    let rec = records[rec_idx]
+    if rec.end - rec.start < 16 {
+        fail .InvalidFormat("PalmDOC header truncated")
+    }
+    let buf = data[rec.start..rec.end]
+    let compression = std.bytes.load_u16_be(buf, 0)
+    let text_length = std.bytes.load_u32_be(buf, 4)
+    let text_record_count = std.bytes.load_u16_be(buf, 8)
+    let encryption = std.bytes.load_u16_be(buf, 12)
+
+    let mobi_version: u32 = 0
+    let encoding: u32 = 65001
+    let first_image_index: u32 = 0xFFFFFFFF
+    let huff_record_index: u32 = 0
+    let huff_record_count: u32 = 0
+    let extra_data_flags: u32 = 0
+    let full_name: str = ""
+    let cover_offset: Option<u32> = .None
+    let thumb_offset: Option<u32> = .None
+    let meta = BookMeta {}
+
+    // Fallback title from PalmDB header bytes 0..32
+    let pdb_name = read_nul_terminated_str(data[0..32], false)
+
+    if buf.len() >= 132 && bytes_starts_with(buf[16..20], b"MOBI") {
+        let mobi_hdr_len = std.bytes.load_u32_be(buf, 20).to_u64()
+        encoding = std.bytes.load_u32_be(buf, 28)
+        mobi_version = std.bytes.load_u32_be(buf, 36)
+        let full_name_off = std.bytes.load_u32_be(buf, 84).to_u64()
+        let full_name_len = std.bytes.load_u32_be(buf, 88).to_u64()
+        let lang_code = std.bytes.load_u32_be(buf, 92)
+        first_image_index = std.bytes.load_u32_be(buf, 108)
+        huff_record_index = std.bytes.load_u32_be(buf, 112)
+        huff_record_count = std.bytes.load_u32_be(buf, 116)
+        let exth_flags = std.bytes.load_u32_be(buf, 128)
+
+        if mobi_hdr_len >= 228 && buf.len() >= 244 {
+            extra_data_flags = std.bytes.load_u32_be(buf, 240)
+        }
+
+        let force_cp1252 = encoding == 1252
+        if full_name_len > 0 && full_name_off < buf.len() && full_name_off + full_name_len <= buf.len() {
+            full_name = decode_text_bytes(buf[full_name_off..full_name_off + full_name_len], force_cp1252).trim()
+        }
+
+        let mapped_lang = mobi_language_code(lang_code)
+        if !mapped_lang.is_empty() {
+            meta.language = mapped_lang
+        }
+
+        // Parse EXTH header if flag bit 0x40 is set
+        if (exth_flags & 0x40) != 0 {
+            let exth_off = 16 + mobi_hdr_len
+            if exth_off + 12 <= buf.len() && bytes_starts_with(buf[exth_off..exth_off + 4], b"EXTH") {
+                let (c_off, t_off) = parse_exth(buf[exth_off..], force_cp1252, mut meta)
+                cover_offset = c_off
+                thumb_offset = t_off
+            }
+        }
+    }
+
+    if full_name.is_empty() {
+        full_name = pdb_name
+    }
+    if meta.title.is_empty() {
+        meta.title = full_name.clone()
+    }
+
+    MobiHeader {
+        compression: compression
+        text_length: text_length
+        text_record_count: text_record_count
+        encryption: encryption
+        mobi_version: mobi_version
+        encoding: encoding
+        first_image_index: first_image_index
+        huff_record_index: huff_record_index
+        huff_record_count: huff_record_count
+        extra_data_flags: extra_data_flags
+        full_name: full_name
+        cover_offset: cover_offset
+        thumb_offset: thumb_offset
+        meta: meta
+        header_record_index: rec_idx
+    }
+}
+
+priv fn parse_exth(exth: [u8], force_cp1252: bool, mut meta: BookMeta) -> (Option<u32>, Option<u32>) {
+    let cover_offset: Option<u32> = .None
+    let thumb_offset: Option<u32> = .None
+    if exth.len() < 12 { return (cover_offset, thumb_offset) }
+    let count = std.bytes.load_u32_be(exth, 8).to_u64()
+    let pos: u64 = 12
+    for _ in 0..count {
+        if pos + 8 > exth.len() { break }
+        let rec_type = std.bytes.load_u32_be(exth, pos)
+        let rec_len = std.bytes.load_u32_be(exth, pos + 4).to_u64()
+        if rec_len < 8 || pos + rec_len > exth.len() { break }
+        let val_bytes = exth[pos + 8..pos + rec_len]
+        match rec_type {
+            100 => {
+                let s = decode_text_bytes(val_bytes, force_cp1252).trim()
+                dedup_push(mut meta.authors, s)
+            }
+            101 => {
+                if meta.publisher.is_empty() {
+                    meta.publisher = decode_text_bytes(val_bytes, force_cp1252).trim()
+                }
+            }
+            103 => {
+                if meta.description.is_empty() {
+                    meta.description = decode_text_bytes(val_bytes, force_cp1252).trim()
+                }
+            }
+            104 => {
+                if meta.isbn.is_empty() {
+                    meta.isbn = decode_text_bytes(val_bytes, force_cp1252).trim()
+                }
+            }
+            105 => {
+                let s = decode_text_bytes(val_bytes, force_cp1252).trim()
+                dedup_push(mut meta.tags, s)
+            }
+            106 => {
+                if meta.pub_date.is_empty() {
+                    meta.pub_date = decode_text_bytes(val_bytes, force_cp1252).trim()
+                }
+            }
+            113 | 504 => {
+                if meta.asin.is_empty() {
+                    meta.asin = decode_text_bytes(val_bytes, force_cp1252).trim()
+                }
+            }
+            201 => {
+                if val_bytes.len() == 4 {
+                    let v = std.bytes.load_u32_be(val_bytes, 0)
+                    if v != 0xFFFFFFFF { cover_offset = .Some(v) }
+                }
+            }
+            202 => {
+                if val_bytes.len() == 4 {
+                    let v = std.bytes.load_u32_be(val_bytes, 0)
+                    if v != 0xFFFFFFFF { thumb_offset = .Some(v) }
+                }
+            }
+            503 => {
+                let s = decode_text_bytes(val_bytes, force_cp1252).trim()
+                if !s.is_empty() { meta.title = s }
+            }
+            524 => {
+                let s = decode_text_bytes(val_bytes, force_cp1252).trim()
+                if !s.is_empty() { meta.language = s }
+            }
+            _ => {}
+        }
+        pos += rec_len
+    }
+    (cover_offset, thumb_offset)
+}
+
+priv fn decompress_mobi_text(data: [u8], records: [PdbRecord], hdr: MobiHeader) -> Vec<u8> fails { MediaError } {
+    let huff: Option<HuffDict> = if hdr.compression == 17480 {
+        .Some(build_huff_dict(data, records, hdr)?)
+    } else {
+        .None
+    }
+
+    let out = std.bytes.Bytes.with_capacity(if hdr.text_length.to_u64() < 16_000_000 { hdr.text_length.to_u64() + 1024 } else { 4096 })
+    let start_idx = hdr.header_record_index + 1
+    let count = hdr.text_record_count.to_u64()
+    for i in 0..count {
+        let rec_idx = start_idx + i
+        if rec_idx >= records.len() { break }
+        let rec = records[rec_idx]
+        if rec.end <= rec.start { continue }
+        let raw = strip_mobi_trailing(data[rec.start..rec.end], hdr.extra_data_flags)
+        if hdr.compression == 1 {
+            out.push_bytes(raw)
+        } else if hdr.compression == 2 {
+            palmdoc_decompress_into(raw, mut out)?
+        } else if hdr.compression == 17480 {
+            if huff is .Some(dict) {
+                huffcdic_decompress_into(raw, dict, mut out, 0)?
+            }
+        } else {
+            fail .UnsupportedFormat("unsupported MOBI compression type ${hdr.compression}")
+        }
+        if out.len() > MAX_TEXT_OUTPUT_BYTES {
+            fail .InvalidFormat("MOBI decompressed text exceeds safety limit")
+        }
+    }
+    out.into_vec()
+}
+
+priv fn strip_mobi_trailing(raw: [u8], flags: u32) -> [u8] {
+    let end = raw.len()
+    // Strip trailing entries for bits 1..15 in high-to-low order
+    let shift: u32 = 1
+    while shift < 16 {
+        if ((flags >> shift) & 1) != 0 {
+            let trail_size = read_trailing_varint(raw[..end])
+            if trail_size > 0 && trail_size <= end {
+                end -= trail_size
+            } else {
+                break
+            }
+        }
+        shift += 1
+    }
+    // Bit 0: multibyte character overlap indicator
+    if (flags & 1) != 0 && end > 0 {
+        let mb = (raw[end - 1] & 3).to_u64() + 1
+        if mb <= end {
+            end -= mb
+        }
+    }
+    raw[..end]
+}
+
+priv fn read_trailing_varint(buf: [u8]) -> u64 {
+    let n = buf.len()
+    if n == 0 { return 0 }
+    let start = if n > 4 { n - 4 } else { 0 }
+    let acc: u64 = 0
+    for i in start..n {
+        let b = buf[i]
+        if (b & 0x80) != 0 {
+            acc = 0
+        }
+        acc = (acc << 7) | (b & 0x7F).to_u64()
+    }
+    acc
+}
+
+pub fn palmdoc_decompress_into(input: [u8], mut out: std.bytes.Bytes) fails { MediaError } {
+    let n = input.len()
+    let i: u64 = 0
+    while i < n {
+        let b = input[i]
+        i += 1
+        if b == 0 || (b >= 9 && b <= 0x7F) {
+            out.push_byte(b)
+        } else if b >= 1 && b <= 8 {
+            let count = b.to_u64()
+            let end = if i + count <= n { i + count } else { n }
+            out.push_bytes(input[i..end])
+            i = end
+        } else if b >= 0xC0 {
+            out.push_byte(' ')
+            out.push_byte(b ^ 0x80)
+        } else {
+            // 0x80..0xBF: 2-byte LZ77 back-reference
+            if i >= n { break }
+            let next_b = input[i]
+            i += 1
+            let combined: u32 = ((b.to_u32() << 8) | next_b.to_u32()) & 0x3FFF
+            let dist = (combined >> 3).to_u64()
+            let length = (combined & 7).to_u64() + 3
+            if dist == 0 || dist > out.len() {
+                continue
+            }
+            if out.len() + length > MAX_TEXT_OUTPUT_BYTES {
+                fail .InvalidFormat("PalmDOC expansion exceeds safety limit")
+            }
+            let src = out.len() - dist
+            for k in 0..length {
+                let c = out.byte(src + k)
+                out.push_byte(c)
+            }
+        }
+    }
+}
+
+priv fn build_huff_dict(data: [u8], records: [PdbRecord], hdr: MobiHeader) -> HuffDict fails { MediaError } {
+    let base_idx = hdr.header_record_index + hdr.huff_record_index.to_u64()
+    let count = hdr.huff_record_count.to_u64()
+    if count < 2 || base_idx + count > records.len() {
+        fail .InvalidFormat("invalid HUFF/CDIC record range")
+    }
+    let huff_rec = records[base_idx]
+    let huff = data[huff_rec.start..huff_rec.end]
+    if huff.len() < 24 || !bytes_starts_with(huff[0..4], b"HUFF") {
+        fail .InvalidFormat("missing HUFF header")
+    }
+    let off1 = std.bytes.load_u32_be(huff, 16).to_u64()
+    let off2 = std.bytes.load_u32_be(huff, 20).to_u64()
+    if off1 + 256 * 4 > huff.len() || off2 + 64 * 4 > huff.len() {
+        fail .InvalidFormat("truncated HUFF lookup tables")
+    }
+
+    let cache_codes: Vec<u32> = Vec.with_capacity(256)
+    for i in 0..256 {
+        cache_codes.push(std.bytes.load_u32_le(huff, off1 + i * 4))
+    }
+
+    let min_codes: Vec<u64> = Vec.with_capacity(33)
+    let max_codes: Vec<u64> = Vec.with_capacity(33)
+    min_codes.push(0)
+    max_codes.push(0)
+    for codelen in 1..33 {
+        let idx = (codelen - 1) * 2
+        let min_c = std.bytes.load_u32_le(huff, off2 + idx * 4).to_u64()
+        let max_c = std.bytes.load_u32_le(huff, off2 + (idx + 1) * 4).to_u64()
+        let shift = 32 - codelen
+        min_codes.push(min_c << shift)
+        max_codes.push(((max_c + 1) << shift) - 1)
+    }
+
+    let dict_slices: Vec<(u64, u64, bool)> = []
+    let dict_blob = std.bytes.Bytes.new()
+    let code_len: u32 = 0
+
+    for c_i in 1..count {
+        let cdic_rec = records[base_idx + c_i]
+        let cdic = data[cdic_rec.start..cdic_rec.end]
+        if cdic.len() < 16 || !bytes_starts_with(cdic[0..4], b"CDIC") {
+            fail .InvalidFormat("missing CDIC header")
+        }
+        let phrases = std.bytes.load_u32_be(cdic, 8).to_u64()
+        let bits = std.bytes.load_u32_be(cdic, 12)
+        if code_len == 0 { code_len = bits }
+        let entries_here = 1 << bits.to_u64()
+        let remaining = if phrases > dict_slices.len() { phrases - dict_slices.len() } else { 0 }
+        let to_read = if entries_here < remaining { entries_here } else { remaining }
+        let slice_base = 16
+        for j in 0..to_read {
+            if slice_base + j * 2 + 2 > cdic.len() { break }
+            let entry_off = slice_base + std.bytes.load_u16_be(cdic, slice_base + j * 2).to_u64()
+            if entry_off + 2 > cdic.len() { break }
+            let blen_raw = std.bytes.load_u16_be(cdic, entry_off)
+            let is_leaf = (blen_raw & 0x8000) != 0
+            let blen = (blen_raw & 0x7FFF).to_u64()
+            let blob_start = dict_blob.len()
+            if entry_off + 2 + blen <= cdic.len() {
+                dict_blob.push_bytes(cdic[entry_off + 2..entry_off + 2 + blen])
+            }
+            dict_slices.push((blob_start, blen, is_leaf))
+        }
+    }
+
+    HuffDict {
+        cache_codes: cache_codes
+        min_codes: min_codes
+        max_codes: max_codes
+        dict_slices: dict_slices
+        dict_blob: dict_blob.into_vec()
+        code_len: code_len
+    }
+}
+
+priv fn huffcdic_decompress_into(input: [u8], dict: HuffDict, mut out: std.bytes.Bytes, depth: u64) fails { MediaError } {
+    if depth > 32 {
+        fail .InvalidFormat("HuffCDIC recursion depth exceeded")
+    }
+    let bits_left: i64 = (input.len() * 8).to_i64()
+    let pos: u64 = 0
+    let x: u64 = load_u64_be_padded(input, 0)
+    let n: i64 = 32
+    pos = 4
+
+    while true {
+        if n <= 0 {
+            pos += 4
+            x = load_u64_be_padded(input, pos - 4)
+            n += 32
+        }
+        let code = (x >> n.to_u64()) & 0xFFFFFFFF
+        let t1 = dict.cache_codes[code >> 24]
+        let codelen = (t1 & 0x1F).to_u64()
+        let is_term = (t1 & 0x80) != 0
+        let maxcode = (t1 >> 8).to_u64()
+        if !is_term {
+            // Walk up codelen until code <= max_codes[codelen]
+            let found_len = loop (cl: u64 = codelen) {
+                if cl >= 33 { break 32 }
+                if code >= dict.min_codes[cl] && code <= dict.max_codes[cl] {
+                    break cl
+                }
+                continue(cl + 1)
+            }
+            codelen = found_len
+            maxcode = dict.max_codes[codelen] >> (32 - codelen)
+        }
+        if codelen == 0 { break }
+        n -= codelen.to_i64()
+        bits_left -= codelen.to_i64()
+        if bits_left < 0 { break }
+
+        let r_shift = 32 - codelen
+        let shifted = code >> r_shift
+        if maxcode < shifted { break }
+        let r = maxcode - shifted
+        if r >= dict.dict_slices.len() { break }
+        let (b_start, b_len, is_leaf) = dict.dict_slices[r]
+        let slice = dict.dict_blob[b_start..b_start + b_len]
+        if is_leaf {
+            if out.len() + slice.len() > MAX_TEXT_OUTPUT_BYTES {
+                fail .InvalidFormat("HuffCDIC output exceeds safety limit")
+            }
+            out.push_bytes(slice)
+        } else {
+            huffcdic_decompress_into(slice, dict, mut out, depth + 1)?
+        }
+    }
+}
+
+priv fn load_u64_be_padded(buf: [u8], at: u64) -> u64 {
+    let acc: u64 = 0
+    for i in 0..8 {
+        acc = acc << 8
+        if at + i < buf.len() {
+            acc = acc | buf[at + i].to_u64()
+        }
+    }
+    acc
+}
+
+priv fn extract_mobi_cover(data: [u8], records: [PdbRecord], hdr: MobiHeader) -> Option<MediaAsset> {
+    if hdr.first_image_index == 0xFFFFFFFF { return .None }
+    let img_base = hdr.first_image_index.to_u64()
+    if hdr.cover_offset is .Some(off) {
+        let idx = img_base + off.to_u64()
+        if idx < records.len() {
+            let r = records[idx]
+            let slice = data[r.start..r.end]
+            if sniff_image_mime(slice) is .Some((ext, mt)) {
+                return .Some(MediaAsset {
+                    path: "images/cover.$ext"
+                    media_type: mt
+                    data: slice.to_vec()
+                })
+            }
+        }
+    }
+    if hdr.thumb_offset is .Some(off) {
+        let idx = img_base + off.to_u64()
+        if idx < records.len() {
+            let r = records[idx]
+            let slice = data[r.start..r.end]
+            if sniff_image_mime(slice) is .Some((ext, mt)) {
+                return .Some(MediaAsset {
+                    path: "images/cover.$ext"
+                    media_type: mt
+                    data: slice.to_vec()
+                })
+            }
+        }
+    }
+    // Fallback: first valid image record
+    for i in img_base..records.len() {
+        let r = records[i]
+        let slice = data[r.start..r.end]
+        if sniff_image_mime(slice) is .Some((ext, mt)) {
+            return .Some(MediaAsset {
+                path: "images/cover.$ext"
+                media_type: mt
+                data: slice.to_vec()
+            })
+        }
+    }
+    .None
+}
+
+priv fn extract_mobi_images(data: [u8], records: [PdbRecord], hdr: MobiHeader) -> (Option<MediaAsset>, Vec<MediaAsset>, Map<u64, str>) {
+    let cover = extract_mobi_cover(data, records, hdr)
+    let assets: Vec<MediaAsset> = []
+    let index_to_path: Map<u64, str> = Map.new()
+    if hdr.first_image_index == 0xFFFFFFFF {
+        return (cover, assets, index_to_path)
+    }
+    let img_base = hdr.first_image_index.to_u64()
+    let img_num: u64 = 1
+    for i in img_base..records.len() {
+        let r = records[i]
+        if r.end <= r.start { continue }
+        let slice = data[r.start..r.end]
+        if sniff_image_mime(slice) is .Some((ext, mt)) {
+            let pad = format_padded_4(img_num)
+            let rel = "images/img_$pad.$ext"
+            assets.push(MediaAsset {
+                path: rel.clone()
+                media_type: mt
+                data: slice.to_vec()
+            })
+            index_to_path.insert(img_num, rel)
+            img_num += 1
+        }
+    }
+    (cover, assets, index_to_path)
+}
+
+priv fn rewrite_mobi_html(raw: str, index_to_path: Map<u64, str>) -> str {
+    // Rewrite recindex="NNNN" attributes on <img ...> tags to src="images/img_NNNN.ext"
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 256)
+    let n = raw.len()
+    let i: u64 = 0
+    while i < n {
+        let found = find_bytes_ci_from(raw, "recindex=", i)
+        if found >= n {
+            out.push_str_range(raw, i, n - i)
+            break
+        }
+        out.push_str_range(raw, i, found - i)
+        let val_start = found + 9
+        let quote: u8 = if val_start < n && (raw.byte(val_start) == '"' || raw.byte(val_start) == '\'') {
+            raw.byte(val_start)
+        } else {
+            0
+        }
+        let d_start = if quote != 0 { val_start + 1 } else { val_start }
+        let d_end = loop (j: u64 = d_start) {
+            if j >= n { break j }
+            let b = raw.byte(j)
+            if b >= '0' && b <= '9' { continue(j + 1) }
+            break j
+        }
+        let num_str: view str = raw[d_start..d_end]
+        let num = std.num.parse_u64(num_str.to_owned()) catch {
+            std.Malformed { .. } | std.Overflow { .. } => 0
+        }
+        let after = if quote != 0 && d_end < n && raw.byte(d_end) == quote { d_end + 1 } else { d_end }
+        if index_to_path.get_view(num) is .Some(rel) {
+            out.push_str("src=\"")
+            out.push_str(rel)
+            out.push_byte('"')
+        } else {
+            out.push_str_range(raw, found, after - found)
+        }
+        i = after
+    }
+    out.into_str_lossy()
+}
+
+priv fn split_mobi_chapters(html_doc: str, fallback_title: str) -> Vec<Chapter> {
+    let body = extract_html_body(html_doc)
+    let chapters: Vec<Chapter> = []
+    let n = body.len()
+    let pos: u64 = 0
+    let chap_idx: u64 = 1
+    while pos < n {
+        let brk = find_bytes_ci_from(body, "<mbp:pagebreak", pos)
+        let chunk_end = if brk < n { brk } else { n }
+        let chunk_v: view str = body[pos..chunk_end]
+        let chunk = chunk_v.trim()
+        if !chunk.is_empty() && !strip_html_to_text(chunk).is_empty() {
+            let heading = extract_first_heading(chunk)
+            let title = if !heading.is_empty() {
+                heading
+            } else if chap_idx == 1 {
+                fallback_title.clone()
+            } else {
+                "Section $chap_idx"
+            }
+            chapters.push(Chapter {
+                id: "chapter-${chap_idx}"
+                title: title
+                html: chunk
+            })
+            chap_idx += 1
+        }
+        if brk >= n { break }
+        let close = find_tag_close(body, brk + 14)
+        pos = if close < n { close + 1 } else { n }
+    }
+    if chapters.is_empty() && !body.trim().is_empty() {
+        chapters.push(Chapter {
+            id: "chapter-1"
+            title: fallback_title.clone()
+            html: body.trim()
+        })
+    }
+    chapters
+}
+
+priv fn read_nul_terminated_str(slice: [u8], force_cp1252: bool) -> str {
+    let end = loop (i: u64 = 0) {
+        if i >= slice.len() { break i }
+        if slice[i] == 0 { break i }
+        continue(i + 1)
+    }
+    decode_text_bytes(slice[..end], force_cp1252).trim()
+}
+
+priv fn mobi_language_code(code: u32) -> str {
+    match code & 0xFF {
+        0x09 => "en"
+        0x0C => "fr"
+        0x07 => "de"
+        0x0A => "es"
+        0x10 => "it"
+        0x16 => "pt"
+        0x19 => "ru"
+        0x11 => "ja"
+        0x04 => "zh"
+        0x12 => "ko"
+        0x13 => "nl"
+        0x15 => "pl"
+        0x1D => "sv"
+        _ => ""
+    }
+}
