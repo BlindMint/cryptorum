@@ -462,6 +462,7 @@
 
 			unsubscribeLayoutReady?.();
 			unsubscribeLayoutReady = scroll.onLayoutReady((event) => {
+				chromePatch.queueBurst();
 				if (event.isInitial) {
 					layoutReadySeen = true;
 					restoreInitialPage(scroll, event.totalPages);
@@ -470,6 +471,7 @@
 
 			registry.pluginsReady().then(() => {
 				if (destroyed) return;
+				chromePatch.queueBurst();
 				const activeDocument = documentManager?.getActiveDocument?.();
 				const timer = setTimeout(() => {
 					if (destroyed) return;
@@ -572,6 +574,7 @@
 	$effect(() => {
 		toolbarVisible;
 		viewMode;
+		chromePatch.apply();
 		chromePatch.schedule();
 	});
 </script>

@@ -1,0 +1,233 @@
+namespace cryptorum_media
+
+@derive(std.Json, Eq, Show)
+pub struct BatchResponse {
+    pub ok: bool = false
+    pub error: str = ""
+    pub ebook_meta: Option<BookMeta> = .None
+    pub audio_probe: Option<AudioProbeResult> = .None
+    pub pdf_meta: Option<PdfMetaResult> = .None
+    pub archive_list: Option<ArchiveListResult> = .None
+    pub text: str = ""
+}
+
+priv struct ParsedBatchReq {
+    op: str
+    input: str
+    output: str
+    cover_out: str
+    entry: str
+    max_w: u32
+    max_h: u32
+    quality: u32
+}
+
+pub fn run_batch_worker() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let pending = std.bytes.Bytes.with_capacity(4096)
+    let chunk = std.bytes.Bytes.with_capacity(4096)
+
+    while true {
+        // Process any complete newline-terminated lines already buffered
+        while true {
+            let nl = find_byte_u8(pending, '\n', 0)
+            if nl >= pending.len() { break }
+            let line = std.text.from_utf8_lossy(pending.view_range(0, nl)).trim()
+            pending.consume(nl + 1)
+            if line.is_empty() { continue }
+            let resp = handle_batch_line(line)
+            let encoded = std.json.encode(resp)
+            std.sys.Stdio.write_out("$encoded\n") catch { std.sys.IoError { .. } => return 0 }
+        }
+
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) catch { std.sys.IoError { .. } => return 1 }
+        if n == 0 {
+            // Handle any final trailing line without newline
+            let rem = (pending.to_str() ?? "").trim()
+            if !rem.is_empty() {
+                let resp = handle_batch_line(rem)
+                let encoded = std.json.encode(resp)
+                std.sys.Stdio.write_out("$encoded\n") catch { std.sys.IoError { .. } => return 0 }
+            }
+            return 0
+        }
+        pending.push_bytes(chunk)
+    }
+    0
+}
+
+pub fn handle_batch_line(line: str) -> BatchResponse needs { std.sys.Fs } {
+    let req = parse_batch_request(line) catch {
+        e => return BatchResponse { ok: false, error: "invalid request JSON: $e" }
+    }
+    match req.op {
+        "ping" => BatchResponse { ok: true, text: "pong" }
+        "ebook-meta" => batch_ebook_meta(req)
+        "ebook-convert" => batch_ebook_convert(req)
+        "ebook-extract-text" => batch_ebook_extract_text(req)
+        "image-thumb" => batch_image_thumb(req)
+        "audio-probe" => batch_audio_probe(req)
+        "pdf-meta" => batch_pdf_meta(req)
+        "pdf-text" => batch_pdf_text(req)
+        "archive-list" => batch_archive_list(req)
+        "archive-extract" => batch_archive_extract(req)
+        _ => BatchResponse { ok: false, error: "unknown batch op '${req.op}'" }
+    }
+}
+
+priv fn parse_batch_request(line: str) -> ParsedBatchReq fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(line)
+    let op = cur.field("op")?.as_str()?
+    let input = try_cursor_str(cur, "input")
+    let output = try_cursor_str(cur, "output")
+    let cover_out = try_cursor_str(cur, "cover_out")
+    let entry = try_cursor_str(cur, "entry")
+    let max_w = try_cursor_u64(cur, "max_w", 0).to_u32()
+    let max_h = try_cursor_u64(cur, "max_h", 0).to_u32()
+    let quality = try_cursor_u64(cur, "quality", DEFAULT_THUMB_QUALITY.to_u64()).to_u32()
+    ParsedBatchReq {
+        op: op
+        input: input
+        output: output
+        cover_out: cover_out
+        entry: entry
+        max_w: max_w
+        max_h: max_h
+        quality: quality
+    }
+}
+
+priv fn try_cursor_str(cur: std.json.Cursor, key: str) -> str {
+    let field_res = try cur.field(key)
+    let .Ok(fc) = field_res else { return "" }
+    (try fc.as_str()).ok() ?? ""
+}
+
+priv fn try_cursor_u64(cur: std.json.Cursor, key: str, fallback: u64) -> u64 {
+    let field_res = try cur.field(key)
+    let .Ok(fc) = field_res else { return fallback }
+    (try fc.as_u64()).ok() ?? fallback
+}
+
+priv fn batch_ebook_meta(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let (meta, cover) = load_book_meta(req.input, raw) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    if !req.cover_out.is_empty() {
+        if cover is .Some(cov) {
+            if !cov.data.is_empty() {
+                std.sys.Fs.write_atomic(req.cover_out, cov.data) catch {
+                    e => return BatchResponse { ok: false, error: "write cover: $e" }
+                }
+            }
+        }
+    }
+    BatchResponse { ok: true, ebook_meta: .Some(meta) }
+}
+
+priv fn batch_ebook_convert(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let target_ext = file_extension_lower(req.output)
+    if target_ext.is_empty() {
+        return BatchResponse { ok: false, error: "output path must have an extension" }
+    }
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let out_bytes = convert_book_bytes(req.input, raw, target_ext) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    std.sys.Fs.write_atomic(req.output, out_bytes) catch {
+        e => return BatchResponse { ok: false, error: "write '${req.output}': $e" }
+    }
+    BatchResponse { ok: true }
+}
+
+priv fn batch_ebook_extract_text(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let doc = load_book_doc(req.input, raw) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    let plain = doc_to_plain_text(doc)
+    if plain.trim().is_empty() {
+        return BatchResponse { ok: false, error: "no readable text extracted" }
+    }
+    BatchResponse { ok: true, text: plain }
+}
+
+priv fn batch_image_thumb(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let out_ext = file_extension_lower(req.output)
+    let thumb = make_thumbnail_bytes(raw, req.max_w, req.max_h, out_ext, req.quality) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    std.sys.Fs.write_atomic(req.output, thumb) catch {
+        e => return BatchResponse { ok: false, error: "write '${req.output}': $e" }
+    }
+    BatchResponse { ok: true }
+}
+
+priv fn batch_audio_probe(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let (res, cover) = probe_audio_file(req.input) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    if !req.cover_out.is_empty() {
+        if cover is .Some(cov) {
+            if !cov.is_empty() {
+                std.sys.Fs.write_atomic(req.cover_out, cov) catch {
+                    e => return BatchResponse { ok: false, error: "write cover: $e" }
+                }
+            }
+        }
+    }
+    BatchResponse { ok: true, audio_probe: .Some(res) }
+}
+
+priv fn batch_pdf_meta(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let meta = probe_pdf_bytes(raw) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    BatchResponse { ok: true, pdf_meta: .Some(meta) }
+}
+
+priv fn batch_pdf_text(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let text = extract_pdf_text_bytes(raw) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    BatchResponse { ok: true, text: text }
+}
+
+priv fn batch_archive_list(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let list = list_comic_archive_bytes(req.input, raw) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    BatchResponse { ok: true, archive_list: .Some(list) }
+}
+
+priv fn batch_archive_extract(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let bytes = extract_comic_entry_bytes(req.input, raw, req.entry) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    std.sys.Fs.write_atomic(req.output, bytes) catch {
+        e => return BatchResponse { ok: false, error: "write '${req.output}': $e" }
+    }
+    BatchResponse { ok: true }
+}

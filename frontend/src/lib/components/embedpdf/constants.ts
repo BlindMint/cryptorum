@@ -46,6 +46,7 @@ export const embedPdfSelectors = {
 		'[data-epdf-i="right-group"]',
 		'[data-epdf-i="sidebar-panel"]',
 		'[data-epdf-i="search-panel"]',
+		'[data-sidebar-id]',
 		'[data-epdf-cat~="panel-sidebar"]',
 		'[data-epdf-cat~="panel-search"]'
 	].join(', '),

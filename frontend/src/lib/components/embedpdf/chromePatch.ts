@@ -1,21 +1,68 @@
 import { embedPdfSelectors } from './constants';
 import { queryAllDeep, queryFirstDeep, removeStyle, setStyle } from './dom';
 
+export type EmbedPdfViewMode = 'light' | 'dark' | 'trueDark';
+
+export function buildEmbedPdfViewModeCss(viewMode: EmbedPdfViewMode) {
+	const viewportBg = viewMode === 'light' ? '#e5e7eb' : viewMode === 'trueDark' ? '#000000' : '#1a1a1a';
+	const pageFilter = viewMode === 'light'
+		? 'none'
+		: viewMode === 'trueDark'
+			? 'invert(1) hue-rotate(180deg) contrast(1.05)'
+			: 'invert(0.88) hue-rotate(180deg)';
+	const css = `
+		#document-content {
+			position: relative !important;
+		}
+		#document-content > [data-sidebar-id] {
+			position: absolute !important;
+			top: var(--reader-top-bar-height, 64px) !important;
+			bottom: var(--pdf-sidebar-bottom, var(--reader-bottom-bar-height, 0px)) !important;
+			left: 0 !important;
+			height: auto !important;
+			z-index: 60 !important;
+			width: 300px !important;
+			max-width: min(300px, 85vw) !important;
+			box-shadow: 12px 0 40px rgb(0 0 0 / 0.24) !important;
+		}
+		#document-content .bg-bg-app { background-color: ${viewportBg} !important; }
+		#document-content canvas,
+		#document-content img { filter: ${pageFilter} !important; }
+	`;
+	return { viewportBg, pageFilter, css };
+}
+
+function collectShadowRoots(root: ParentNode): ShadowRoot[] {
+	const roots: ShadowRoot[] = [];
+	const children = Array.from(root.querySelectorAll('*'));
+	for (const child of children) {
+		const shadowRoot = (child as HTMLElement).shadowRoot;
+		if (shadowRoot) {
+			roots.push(shadowRoot);
+			roots.push(...collectShadowRoots(shadowRoot));
+		}
+	}
+	return roots;
+}
+
 interface ChromePatchOptions {
 	getRoot: () => HTMLElement | null;
 	getToolbarVisible: () => boolean;
 	getSidebarOpen: () => boolean;
-	getViewMode?: () => 'light' | 'dark' | 'trueDark';
+	getViewMode?: () => EmbedPdfViewMode;
 	getScrollTargetCount: () => number;
 	updateScrollListeners: () => void;
 }
 
 export function createEmbedPdfChromePatchController(options: ChromePatchOptions) {
 	let chromePatchObserver: MutationObserver | null = null;
+	let shadowPatchObserver: MutationObserver | null = null;
+	let observedShadowRoot: ShadowRoot | null = null;
 	let chromePatchTimer: ReturnType<typeof setTimeout> | null = null;
 	let chromePatchRetryTimers: ReturnType<typeof setTimeout>[] = [];
 	let lastToolbarRoot: HTMLElement | null = null;
 	let stableChromePatchCount = 0;
+	let stabilized = false;
 	const stableChromePatchLimit = 3;
 
 	function clearTimer() {
@@ -54,48 +101,67 @@ export function createEmbedPdfChromePatchController(options: ChromePatchOptions)
 		return toolbarRoot;
 	}
 
+	function upsertShadowStyles(styleRoot: Document | ShadowRoot, viewModeCss: string) {
+		if (!styleRoot.querySelector('style[data-reader-scrollbars]')) {
+			const style = document.createElement('style');
+			style.dataset.readerScrollbars = 'true';
+			style.textContent = '#document-content .bg-bg-app::-webkit-scrollbar { display: none !important; }';
+			if ('head' in styleRoot && styleRoot.head) styleRoot.head.appendChild(style);
+			else styleRoot.appendChild(style);
+		}
+		let viewModeStyle = styleRoot.querySelector('style[data-cryptorum-view-mode]') as HTMLStyleElement | null;
+		if (!viewModeStyle) {
+			viewModeStyle = document.createElement('style');
+			viewModeStyle.dataset.cryptorumViewMode = 'true';
+			if ('head' in styleRoot && styleRoot.head) styleRoot.head.appendChild(viewModeStyle);
+			else styleRoot.appendChild(viewModeStyle);
+		}
+		if (viewModeStyle.textContent !== viewModeCss) {
+			viewModeStyle.textContent = viewModeCss;
+		}
+	}
+
+	function ensureShadowObserver(shadowRoots: ShadowRoot[]) {
+		if (stabilized || typeof MutationObserver === 'undefined') return;
+		const primaryShadow = shadowRoots[0] ?? null;
+		if (!primaryShadow || primaryShadow === observedShadowRoot) return;
+		shadowPatchObserver?.disconnect();
+		observedShadowRoot = primaryShadow;
+		shadowPatchObserver = new MutationObserver(() => schedule());
+		shadowPatchObserver.observe(primaryShadow, { childList: true, subtree: true });
+	}
+
 	function apply() {
 		if (typeof document === 'undefined') return;
 
 		const root = options.getRoot();
 		if (!root) return;
 		const viewMode = options.getViewMode?.() ?? 'dark';
-		const viewportBg = viewMode === 'light' ? '#e5e7eb' : viewMode === 'trueDark' ? '#000000' : '#1a1a1a';
-		const pageFilter = viewMode === 'light'
-			? 'none'
-			: viewMode === 'trueDark'
-				? 'invert(1) hue-rotate(180deg) contrast(1.05)'
-				: 'invert(0.88) hue-rotate(180deg)';
+		const { viewportBg, css: viewModeCss } = buildEmbedPdfViewModeCss(viewMode);
+
+		// Inject view-mode and overlay-sidebar rules into EmbedPDF's shadow root(s)
+		// immediately so pages render in the active mode as soon as they mount,
+		// even if document layout finishes after initial patch bursts.
+		const shadowRoots = collectShadowRoots(root);
+		ensureShadowObserver(shadowRoots);
+		const styleRoots = new Set<Document | ShadowRoot>(shadowRoots);
+
 		// The document viewport lives inside EmbedPDF's shadow root. Scope this
 		// to its reading surface so sidebar/search lists keep their scrollbars.
-		for (const viewport of queryAllDeep('#document-content .bg-bg-app', root)) {
+		const viewports = queryAllDeep('#document-content .bg-bg-app', root);
+		for (const viewport of viewports) {
 			if (!(viewport instanceof HTMLElement)) continue;
 			setStyle(viewport, 'scrollbar-width', 'none', 'important');
 			setStyle(viewport, 'background-color', viewportBg, 'important');
 			const styleRoot = viewport.getRootNode() as Document | ShadowRoot;
-			if (!styleRoot.querySelector('style[data-reader-scrollbars]')) {
-				const style = document.createElement('style');
-				style.dataset.readerScrollbars = 'true';
-				style.textContent = '#document-content .bg-bg-app::-webkit-scrollbar { display: none !important; }';
-				if (styleRoot instanceof ShadowRoot) styleRoot.appendChild(style);
-				else styleRoot.head.appendChild(style);
-			}
-			let viewModeStyle = styleRoot.querySelector('style[data-cryptorum-view-mode]') as HTMLStyleElement | null;
-			if (!viewModeStyle) {
-				viewModeStyle = document.createElement('style');
-				viewModeStyle.dataset.cryptorumViewMode = 'true';
-				if (styleRoot instanceof ShadowRoot) styleRoot.appendChild(viewModeStyle);
-				else styleRoot.head.appendChild(viewModeStyle);
-			}
-			viewModeStyle.textContent = `
-				#document-content .bg-bg-app { background-color: ${viewportBg} !important; }
-				#document-content canvas,
-				#document-content img { filter: ${pageFilter} !important; }
-			`;
+			if (styleRoot) styleRoots.add(styleRoot);
+		}
+
+		for (const styleRoot of styleRoots) {
+			upsertShadowStyles(styleRoot, viewModeCss);
 		}
 
 		const toolbarVisible = options.getToolbarVisible();
-		const sidebarOpen = options.getSidebarOpen();
 		const leftGroup = queryFirstDeep(embedPdfSelectors.leftGroup, root);
 		const centerGroup = queryFirstDeep(embedPdfSelectors.centerGroup, root);
 		const rightGroup = queryFirstDeep(embedPdfSelectors.rightGroup, root);
@@ -169,15 +235,9 @@ export function createEmbedPdfChromePatchController(options: ChromePatchOptions)
 
 		const documentContent = queryFirstDeep('#document-content', root);
 		if (documentContent) {
-			if (sidebarOpen && toolbarVisible) {
-				setStyle(documentContent, 'margin-top', 'var(--reader-top-bar-height, 56px)', 'important');
-				setStyle(documentContent, 'height', 'calc(100% - var(--reader-top-bar-height, 56px))', 'important');
-				setStyle(documentContent, 'flex', '0 0 calc(100% - var(--reader-top-bar-height, 56px))', 'important');
-			} else {
-				removeStyle(documentContent, 'margin-top');
-				removeStyle(documentContent, 'height');
-				removeStyle(documentContent, 'flex');
-			}
+			removeStyle(documentContent, 'margin-top');
+			removeStyle(documentContent, 'height');
+			removeStyle(documentContent, 'flex');
 		}
 
 		for (const element of queryAllDeep(embedPdfSelectors.pageControls, root)) {
@@ -215,11 +275,20 @@ export function createEmbedPdfChromePatchController(options: ChromePatchOptions)
 		}
 
 		options.updateScrollListeners();
-		if (activeToolbarRoot && options.getScrollTargetCount() > 0) {
+		if (
+			activeToolbarRoot &&
+			options.getScrollTargetCount() > 0 &&
+			viewports.length > 0 &&
+			styleRoots.size > 0
+		) {
 			stableChromePatchCount += 1;
 			if (stableChromePatchCount >= stableChromePatchLimit) {
+				stabilized = true;
 				chromePatchObserver?.disconnect();
 				chromePatchObserver = null;
+				shadowPatchObserver?.disconnect();
+				shadowPatchObserver = null;
+				observedShadowRoot = null;
 			}
 		} else {
 			stableChromePatchCount = 0;
@@ -257,6 +326,7 @@ export function createEmbedPdfChromePatchController(options: ChromePatchOptions)
 		}
 
 		stableChromePatchCount = 0;
+		stabilized = false;
 		chromePatchObserver = new MutationObserver(() => schedule());
 		chromePatchObserver.observe(root, { childList: true, subtree: true });
 		queueBurst();
@@ -267,8 +337,12 @@ export function createEmbedPdfChromePatchController(options: ChromePatchOptions)
 		clearRetries();
 		chromePatchObserver?.disconnect();
 		chromePatchObserver = null;
+		shadowPatchObserver?.disconnect();
+		shadowPatchObserver = null;
+		observedShadowRoot = null;
 		lastToolbarRoot = null;
 		stableChromePatchCount = 0;
+		stabilized = false;
 	}
 
 	return {

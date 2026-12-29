@@ -1,0 +1,1440 @@
+namespace cryptorum_media
+
+pub const MAX_AUDIO_META_BYTES: u64 = 32 * 1024 * 1024
+
+@derive(std.Json, Eq, Show)
+pub struct AudioChapter {
+    pub title: str = ""
+    pub start: f64 = 0.0
+    pub end: f64 = 0.0
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AudioProbeResult {
+    pub title: str = ""
+    pub artists: Vec<str> = []
+    pub album_artist: str = ""
+    pub album: str = ""
+    pub publisher: str = ""
+    pub release_date: str = ""
+    pub genre: str = ""
+    pub description: str = ""
+    pub language: str = ""
+    pub isbn: str = ""
+    pub asin: str = ""
+    pub track_number: i64 = 0
+    pub disc_number: i64 = 0
+    pub duration_seconds: f64 = 0.0
+    pub show_title: str = ""
+    pub episode_number: i64 = 0
+    pub published_at: str = ""
+    pub chapters: Vec<AudioChapter> = []
+    pub has_cover: bool = false
+}
+
+pub fn probe_audio_file(path: str) -> (AudioProbeResult, Option<Vec<u8>>) needs { std.sys.Fs } fails { MediaError } {
+    let fd = std.sys.Fs.open(path, .Read) catch {
+        e => fail .IoFailed("open '$path': $e")
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+
+    let st = std.sys.Fs.stat_fd(fd) catch {
+        e => fail .IoFailed("stat '$path': $e")
+    }
+    let file_size = st.len
+    if file_size < 12 {
+        fail .InvalidFormat("audio file too small")
+    }
+
+    let head_len = if file_size < 32 { file_size } else { 32 }
+    let head = std.sys.Fs.read_exact_at(fd, 0, head_len) catch {
+        e => fail .IoFailed("read header '$path': $e")
+    }
+
+    let ext = file_extension_lower(path)
+    // Sniff container by magic bytes first, then fall back to extension
+    if head.len() >= 12 && bytes_starts_with(head[4..8], b"ftyp") {
+        return probe_mp4_fd(fd, file_size)
+    }
+    if head.len() >= 4 && bytes_starts_with(head[0..4], b"fLaC") {
+        return probe_flac_fd(fd, file_size, 0)?
+    }
+    if head.len() >= 4 && bytes_starts_with(head[0..4], b"OggS") {
+        return probe_ogg_fd(fd, file_size)
+    }
+    if head.len() >= 12 && bytes_starts_with(head[0..4], b"RIFF") && bytes_starts_with(head[8..12], b"WAVE") {
+        return probe_wav_fd(fd, file_size)
+    }
+    if head.len() >= 3 && bytes_starts_with(head[0..3], b"ID3") {
+        // Could be MP3 or FLAC-with-leading-ID3v2
+        let tag_size = decode_synchsafe_u32(head, 6).to_u64()
+        let after_id3 = 10 + tag_size
+        if after_id3 + 4 <= file_size {
+            let probe = read_slice_at(fd, after_id3, 4)
+            if probe.len() == 4 && bytes_starts_with(probe, b"fLaC") {
+                return probe_flac_fd(fd, file_size, after_id3)?
+            }
+        }
+        return probe_mp3_fd(fd, file_size)
+    }
+
+    match ext {
+        "mp3" => probe_mp3_fd(fd, file_size)
+        "m4a" | "m4b" | "mp4" | "aac" => probe_mp4_fd(fd, file_size)
+        "flac" => probe_flac_fd(fd, file_size, 0)?
+        "ogg" | "oga" | "opus" => probe_ogg_fd(fd, file_size)
+        "wav" => probe_wav_fd(fd, file_size)
+        _ => fail .UnsupportedFormat("unsupported audio format '$ext'")
+    }
+}
+
+priv fn read_slice_at(fd: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if len == 0 { return [] }
+    let capped = if len > MAX_AUDIO_META_BYTES { MAX_AUDIO_META_BYTES } else { len }
+    std.sys.Fs.read_exact_at(fd, at, capped) ?? []
+}
+
+// ============================================================================
+// MP3 (ID3v2.2/2.3/2.4 + ID3v1 + MPEG frame / Xing / VBRI duration)
+// ============================================================================
+
+priv fn probe_mp3_fd(fd: std.os.Fd, file_size: u64) -> (AudioProbeResult, Option<Vec<u8>>) needs { std.sys.Fs } {
+    let res = AudioProbeResult {}
+    let cover: Option<Vec<u8>> = .None
+    let audio_start: u64 = 0
+
+    let hdr = read_slice_at(fd, 0, if file_size < 10 { file_size } else { 10 })
+    if hdr.len() == 10 && bytes_starts_with(hdr[0..3], b"ID3") {
+        let ver_major = hdr[3]
+        let flags = hdr[5]
+        let tag_size = decode_synchsafe_u32(hdr, 6).to_u64()
+        let footer_size: u64 = if (flags & 0x10) != 0 { 10 } else { 0 }
+        audio_start = if 10 + tag_size + footer_size <= file_size { 10 + tag_size + footer_size } else { file_size }
+        if tag_size > 0 && tag_size <= MAX_AUDIO_META_BYTES && 10 + tag_size <= file_size {
+            let tag_bytes = read_slice_at(fd, 10, tag_size)
+            let unsync = (flags & 0x80) != 0
+            let ext_hdr = (flags & 0x40) != 0
+            cover = parse_id3v2_body(tag_bytes, ver_major, unsync, ext_hdr, mut res)
+        }
+    }
+
+    // ID3v1 fallback in last 128 bytes
+    let audio_end = file_size
+    if file_size >= 128 {
+        let tail = read_slice_at(fd, file_size - 128, 128)
+        if tail.len() == 128 && bytes_starts_with(tail[0..3], b"TAG") {
+            audio_end = file_size - 128
+            parse_id3v1(tail, mut res)
+        }
+    }
+
+    // Scan up to 64 KB after ID3v2 for MPEG frame + Xing/Info/VBRI header
+    if audio_start < audio_end {
+        let audio_bytes = audio_end - audio_start
+        let scan_len = if audio_bytes < 65536 { audio_bytes } else { 65536 }
+        let frame_buf = read_slice_at(fd, audio_start, scan_len)
+        res.duration_seconds = compute_mp3_duration(frame_buf, audio_bytes)
+    }
+
+    sort_and_finalize_chapters(mut res.chapters, res.duration_seconds)
+    res.has_cover = cover.is_some()
+    (res, cover)
+}
+
+priv fn decode_synchsafe_u32(buf: [u8], at: u64) -> u32 {
+    if at + 4 > buf.len() { return 0 }
+    ((buf[at] & 0x7F).to_u32() << 21) |
+    ((buf[at + 1] & 0x7F).to_u32() << 14) |
+    ((buf[at + 2] & 0x7F).to_u32() << 7) |
+    (buf[at + 3] & 0x7F).to_u32()
+}
+
+priv fn remove_id3_unsync(raw: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        out.push_byte(b)
+        if b == 0xFF && i + 1 < raw.len() && raw[i + 1] == 0x00 {
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    out.into_vec()
+}
+
+priv fn parse_id3v2_body(raw_body: [u8], ver_major: u8, unsync: bool, has_ext_hdr: bool, mut res: AudioProbeResult) -> Option<Vec<u8>> {
+    let body: Vec<u8> = if unsync && ver_major < 4 { remove_id3_unsync(raw_body) } else { raw_body.to_vec() }
+    let pos: u64 = 0
+    let cover: Option<Vec<u8>> = .None
+
+    if has_ext_hdr && pos + 4 <= body.len() {
+        let ext_size = if ver_major == 4 {
+            decode_synchsafe_u32(body, pos).to_u64()
+        } else {
+            std.bytes.load_u32_be(body, pos).to_u64() + 4
+        }
+        if ext_size <= body.len() - pos {
+            pos += ext_size
+        }
+    }
+
+    if ver_major == 2 {
+        // ID3v2.2: 3-byte ID + 3-byte big-endian size
+        while pos + 6 <= body.len() {
+            if body[pos] == 0 { break }
+            let id = std.text.from_utf8_lossy(body[pos..pos + 3])
+            let fsize = std.bytes.load_u24_be(body, pos + 3).to_u64()
+            pos += 6
+            if fsize == 0 || pos + fsize > body.len() { break }
+            let payload = body[pos..pos + fsize]
+            pos += fsize
+            if id == "PIC" && cover.is_none() {
+                cover = parse_id3v22_pic(payload)
+            } else {
+                apply_id3_frame(id, payload, mut res)
+            }
+        }
+        return cover
+    }
+
+    // ID3v2.3 / ID3v2.4: 4-byte ID + 4-byte size + 2-byte flags
+    while pos + 10 <= body.len() {
+        if body[pos] == 0 { break }
+        let id = std.text.from_utf8_lossy(body[pos..pos + 4])
+        if !is_valid_id3_frame_id(id) { break }
+        let fsize = if ver_major == 4 {
+            let ss = decode_synchsafe_u32(body, pos + 4).to_u64()
+            if ss > body.len() - (pos + 10) {
+                std.bytes.load_u32_be(body, pos + 4).to_u64()
+            } else {
+                ss
+            }
+        } else {
+            std.bytes.load_u32_be(body, pos + 4).to_u64()
+        }
+        let frame_flags = std.bytes.load_u16_be(body, pos + 8)
+        pos += 10
+        if fsize == 0 || pos + fsize > body.len() { break }
+        let raw_payload = body[pos..pos + fsize]
+        pos += fsize
+
+        let frame_unsync = ver_major == 4 && ((frame_flags & 0x0002) != 0 || unsync)
+        let data_len_ind = ver_major == 4 && (frame_flags & 0x0001) != 0
+        let decoded_payload: Vec<u8> = if frame_unsync {
+            remove_id3_unsync(raw_payload)
+        } else {
+            raw_payload.to_vec()
+        }
+        let payload = if data_len_ind && decoded_payload.len() >= 4 {
+            decoded_payload[4..]
+        } else {
+            decoded_payload[..]
+        }
+
+        if id == "APIC" && cover.is_none() {
+            cover = parse_id3_apic(payload)
+        } else if id == "CHAP" {
+            parse_id3_chap(payload, ver_major, mut res)
+        } else {
+            apply_id3_frame(id, payload, mut res)
+        }
+    }
+    cover
+}
+
+priv fn is_valid_id3_frame_id(id: str) -> bool {
+    if id.len() != 4 { return false }
+    for i in 0..4 {
+        let b = id.byte(i)
+        if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn apply_id3_frame(id: str, payload: [u8], mut res: AudioProbeResult) {
+    if id == "TXXX" || id == "TXX" {
+        let (k, v) = decode_id3_txxx(payload)
+        apply_audio_tag(k, v, mut res)
+        return
+    }
+    if id == "COMM" || id == "COM" {
+        let text = decode_id3_comm(payload)
+        if !text.is_empty() && res.description.is_empty() {
+            res.description = text
+        }
+        return
+    }
+    let val = decode_id3_text(payload)
+    if val.is_empty() { return }
+    match id {
+        "TIT2" | "TT2" => if res.title.is_empty() { res.title = val }
+        "TPE1" | "TP1" => push_split_artists(mut res.artists, val)
+        "TPE2" | "TP2" => if res.album_artist.is_empty() { res.album_artist = val }
+        "TALB" | "TAL" => if res.album.is_empty() { res.album = val }
+        "TPUB" | "TPB" => if res.publisher.is_empty() { res.publisher = val }
+        "TDRC" | "TYER" | "TYE" => if res.release_date.is_empty() { res.release_date = val }
+        "TCON" | "TCO" => if res.genre.is_empty() { res.genre = normalize_id3_genre(val) }
+        "TLAN" | "TLA" => if res.language.is_empty() { res.language = val }
+        "TRCK" | "TRK" => if res.track_number == 0 { res.track_number = parse_leading_pos_int(val) }
+        "TPOS" | "TPA" => if res.disc_number == 0 { res.disc_number = parse_leading_pos_int(val) }
+        "TCOM" | "TCM" => if res.artists.is_empty() { push_split_artists(mut res.artists, val) }
+        _ => {}
+    }
+}
+
+priv fn decode_id3_text(payload: [u8]) -> str {
+    if payload.len() < 2 { return "" }
+    let enc = payload[0]
+    decode_id3_encoded_str(enc, payload[1..]).trim()
+}
+
+priv fn decode_id3_encoded_str(enc: u8, bytes: [u8]) -> str {
+    if bytes.is_empty() { return "" }
+    match enc {
+        0 => {
+            // ISO-8859-1 / CP1252, stop at first NUL
+            let end = find_byte_u8(bytes, 0, 0)
+            decode_cp1252(bytes[..end])
+        }
+        1 => {
+            // UTF-16 with BOM
+            decode_utf16_bytes(bytes, true, true)
+        }
+        2 => {
+            // UTF-16BE without BOM
+            decode_utf16_bytes(bytes, false, false)
+        }
+        3 => {
+            // UTF-8, stop at first NUL
+            let end = find_byte_u8(bytes, 0, 0)
+            std.text.from_utf8_lossy(bytes[..end])
+        }
+        _ => {
+            let end = find_byte_u8(bytes, 0, 0)
+            decode_text_bytes(bytes[..end], false)
+        }
+    }
+}
+
+priv fn decode_utf16_bytes(bytes: [u8], check_bom: bool, default_le: bool) -> str {
+    let pos: u64 = 0
+    let le = default_le
+    if check_bom && bytes.len() >= 2 {
+        if bytes[0] == 0xFF && bytes[1] == 0xFE {
+            le = true
+            pos = 2
+        } else if bytes[0] == 0xFE && bytes[1] == 0xFF {
+            le = false
+            pos = 2
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    while pos + 1 < bytes.len() {
+        let unit = if le {
+            std.bytes.load_u16_le(bytes, pos)
+        } else {
+            std.bytes.load_u16_be(bytes, pos)
+        }
+        pos += 2
+        if unit == 0 { break }
+        if unit >= 0xD800 && unit <= 0xDBFF && pos + 1 < bytes.len() {
+            let lo = if le {
+                std.bytes.load_u16_le(bytes, pos)
+            } else {
+                std.bytes.load_u16_be(bytes, pos)
+            }
+            if lo >= 0xDC00 && lo <= 0xDFFF {
+                pos += 2
+                let cp: u32 = 0x10000 + ((unit - 0xD800).to_u32() << 10) + (lo - 0xDC00).to_u32()
+                let _ = out.push_scalar(cp)
+                continue
+            }
+        }
+        let _ = out.push_scalar(unit.to_u32())
+    }
+    out.into_str_lossy()
+}
+
+priv fn decode_id3_txxx(payload: [u8]) -> (str, str) {
+    if payload.len() < 2 { return ("", "") }
+    let enc = payload[0]
+    let rest = payload[1..]
+    let (sep_start, sep_end) = find_id3_nul(enc, rest)
+    let key = decode_id3_encoded_str(enc, rest[..sep_start]).trim()
+    let val = if sep_end < rest.len() {
+        decode_id3_encoded_str(enc, rest[sep_end..]).trim()
+    } else {
+        ""
+    }
+    (key, val)
+}
+
+priv fn decode_id3_comm(payload: [u8]) -> str {
+    if payload.len() < 5 { return "" }
+    let enc = payload[0]
+    let rest = payload[4..] // skip 3-byte language
+    let (_, sep_end) = find_id3_nul(enc, rest)
+    if sep_end < rest.len() {
+        return decode_id3_encoded_str(enc, rest[sep_end..]).trim()
+    }
+    ""
+}
+
+priv fn find_id3_nul(enc: u8, bytes: [u8]) -> (u64, u64) {
+    if enc == 1 || enc == 2 {
+        let i: u64 = 0
+        while i + 1 < bytes.len() {
+            if bytes[i] == 0 && bytes[i + 1] == 0 {
+                return (i, i + 2)
+            }
+            i += 2
+        }
+        return (bytes.len(), bytes.len())
+    }
+    let idx = find_byte_u8(bytes, 0, 0)
+    if idx < bytes.len() { (idx, idx + 1) } else { (bytes.len(), bytes.len()) }
+}
+
+priv fn parse_id3_apic(payload: [u8]) -> Option<Vec<u8>> {
+    if payload.len() < 5 { return .None }
+    let enc = payload[0]
+    let mime_end = find_byte_u8(payload, 0, 1)
+    if mime_end + 2 >= payload.len() { return .None }
+    let after_pic_type = mime_end + 2
+    let (_, desc_end) = find_id3_nul(enc, payload[after_pic_type..])
+    let img_start = after_pic_type + desc_end
+    if img_start >= payload.len() { return .None }
+    let img = payload[img_start..]
+    if sniff_image_mime(img).is_some() {
+        return .Some(img.to_vec())
+    }
+    .None
+}
+
+priv fn parse_id3v22_pic(payload: [u8]) -> Option<Vec<u8>> {
+    if payload.len() < 6 { return .None }
+    let enc = payload[0]
+    // 1..4 = 3-byte image format, 4 = pic type, 5.. = desc + NUL + image
+    let (_, desc_end) = find_id3_nul(enc, payload[5..])
+    let img_start = 5 + desc_end
+    if img_start >= payload.len() { return .None }
+    let img = payload[img_start..]
+    if sniff_image_mime(img).is_some() {
+        return .Some(img.to_vec())
+    }
+    .None
+}
+
+priv fn parse_id3_chap(payload: [u8], ver_major: u8, mut res: AudioProbeResult) {
+    let id_end = find_byte_u8(payload, 0, 0)
+    if id_end + 17 > payload.len() { return }
+    let start_ms = std.bytes.load_u32_be(payload, id_end + 1)
+    let end_ms = std.bytes.load_u32_be(payload, id_end + 5)
+    let sub_pos = id_end + 17
+    let title: str = ""
+    // Scan embedded sub-frames for TIT2
+    let p = sub_pos
+    while p + 10 <= payload.len() {
+        if payload[p] == 0 { break }
+        let fid = std.text.from_utf8_lossy(payload[p..p + 4])
+        let fsize = if ver_major == 4 {
+            decode_synchsafe_u32(payload, p + 4).to_u64()
+        } else {
+            std.bytes.load_u32_be(payload, p + 4).to_u64()
+        }
+        p += 10
+        if fsize == 0 || p + fsize > payload.len() { break }
+        if fid == "TIT2" {
+            title = decode_id3_text(payload[p..p + fsize])
+            break
+        }
+        p += fsize
+    }
+    let start_s = start_ms.to_f64() / 1000.0
+    let end_s = if end_ms > start_ms { end_ms.to_f64() / 1000.0 } else { 0.0 }
+    res.chapters.push(AudioChapter { title: title, start: start_s, end: end_s })
+}
+
+priv fn parse_id3v1(tail: [u8], mut res: AudioProbeResult) {
+    if res.title.is_empty() { res.title = read_nul_padded(tail[3..33]) }
+    if res.artists.is_empty() {
+        let a = read_nul_padded(tail[33..63])
+        if !a.is_empty() { push_split_artists(mut res.artists, a) }
+    }
+    if res.album.is_empty() { res.album = read_nul_padded(tail[63..93]) }
+    if res.release_date.is_empty() { res.release_date = read_nul_padded(tail[93..97]) }
+    if res.description.is_empty() { res.description = read_nul_padded(tail[97..125]) }
+    if res.track_number == 0 && tail[125] == 0 && tail[126] > 0 {
+        res.track_number = tail[126].to_i64()
+    }
+}
+
+priv fn read_nul_padded(slice: [u8]) -> str {
+    let end = find_byte_u8(slice, 0, 0)
+    decode_cp1252(slice[..end]).trim()
+}
+
+priv fn compute_mp3_duration(buf: [u8], total_audio_bytes: u64) -> f64 {
+    if buf.len() < 4 || total_audio_bytes == 0 { return 0.0 }
+    let i: u64 = 0
+    while i + 4 <= buf.len() {
+        if buf[i] == 0xFF && (buf[i + 1] & 0xE0) == 0xE0 {
+            let ver_bits = (buf[i + 1] >> 3) & 0x03
+            let layer_bits = (buf[i + 1] >> 1) & 0x03
+            let br_idx = (buf[i + 2] >> 4) & 0x0F
+            let sr_idx = (buf[i + 2] >> 2) & 0x03
+            let ch_mode = (buf[i + 3] >> 6) & 0x03
+            if ver_bits != 1 && layer_bits != 0 && br_idx != 0 && br_idx != 15 && sr_idx != 3 {
+                let sr = mpeg_sample_rate(ver_bits, sr_idx)
+                let br = mpeg_bitrate_kbps(ver_bits, layer_bits, br_idx)
+                let spf = mpeg_samples_per_frame(ver_bits, layer_bits)
+                if sr > 0 && br > 0 && spf > 0 {
+                    // Check Xing / Info header
+                    let xing_off: u64 = i + 4 + if ver_bits == 3 {
+                        if ch_mode == 3 { 17 } else { 32 }
+                    } else {
+                        if ch_mode == 3 { 9 } else { 17 }
+                    }
+                    if xing_off + 12 <= buf.len() &&
+                       (bytes_starts_with(buf[xing_off..xing_off + 4], b"Xing") ||
+                        bytes_starts_with(buf[xing_off..xing_off + 4], b"Info")) {
+                        let flags = std.bytes.load_u32_be(buf, xing_off + 4)
+                        if (flags & 1) != 0 {
+                            let frames = std.bytes.load_u32_be(buf, xing_off + 8).to_f64()
+                            if frames > 0.0 {
+                                return (frames * spf.to_f64()) / sr.to_f64()
+                            }
+                        }
+                    }
+                    // Check VBRI header at offset +36 from frame start
+                    let vbri_off = i + 36
+                    if vbri_off + 18 <= buf.len() && bytes_starts_with(buf[vbri_off..vbri_off + 4], b"VBRI") {
+                        let frames = std.bytes.load_u32_be(buf, vbri_off + 14).to_f64()
+                        if frames > 0.0 {
+                            return (frames * spf.to_f64()) / sr.to_f64()
+                        }
+                    }
+                    // CBR fallback
+                    return (total_audio_bytes.to_f64() * 8.0) / (br.to_f64() * 1000.0)
+                }
+            }
+        }
+        i += 1
+    }
+    0.0
+}
+
+priv fn mpeg_sample_rate(ver_bits: u8, sr_idx: u8) -> u64 {
+    let base: u64 = match sr_idx {
+        0 => 44100
+        1 => 48000
+        2 => 32000
+        _ => 0
+    }
+    match ver_bits {
+        3 => base // MPEG 1
+        2 => base / 2 // MPEG 2
+        0 => base / 4 // MPEG 2.5
+        _ => 0
+    }
+}
+
+priv fn mpeg_samples_per_frame(ver_bits: u8, layer_bits: u8) -> u64 {
+    match layer_bits {
+        3 => 384 // Layer I
+        2 => 1152 // Layer II
+        1 => if ver_bits == 3 { 1152 } else { 576 } // Layer III
+        _ => 0
+    }
+}
+
+priv fn mpeg_bitrate_kbps(ver_bits: u8, layer_bits: u8, idx: u8) -> u64 {
+    if ver_bits == 3 && layer_bits == 1 {
+        // MPEG1 Layer III
+        match idx {
+            1 => 32, 2 => 40, 3 => 48, 4 => 56, 5 => 64, 6 => 80, 7 => 96,
+            8 => 112, 9 => 128, 10 => 160, 11 => 192, 12 => 224, 13 => 256, 14 => 320,
+            _ => 0
+        }
+    } else if ver_bits != 3 && layer_bits == 1 {
+        // MPEG2/2.5 Layer III
+        match idx {
+            1 => 8, 2 => 16, 3 => 24, 4 => 32, 5 => 40, 6 => 48, 7 => 56,
+            8 => 64, 9 => 80, 10 => 96, 11 => 112, 12 => 128, 13 => 144, 14 => 160,
+            _ => 0
+        }
+    } else if ver_bits == 3 && layer_bits == 2 {
+        match idx {
+            1 => 32, 2 => 48, 3 => 56, 4 => 64, 5 => 80, 6 => 96, 7 => 112,
+            8 => 128, 9 => 160, 10 => 192, 11 => 224, 12 => 256, 13 => 320, 14 => 384,
+            _ => 0
+        }
+    } else {
+        match idx {
+            1 => 32, 2 => 64, 3 => 96, 4 => 128, 5 => 160, 6 => 192, 7 => 224,
+            8 => 256, 9 => 288, 10 => 320, 11 => 352, 12 => 384, 13 => 416, 14 => 448,
+            _ => 0
+        }
+    }
+}
+
+// ============================================================================
+// MP4 / M4A / M4B (ISO BMFF atoms + iTunes ilst + Nero chpl + QT chap track)
+// ============================================================================
+
+priv fn probe_mp4_fd(fd: std.os.Fd, file_size: u64) -> (AudioProbeResult, Option<Vec<u8>>) needs { std.sys.Fs } {
+    let res = AudioProbeResult {}
+    let cover: Option<Vec<u8>> = .None
+
+    // Walk top-level boxes without reading mdat
+    let pos: u64 = 0
+    while pos + 8 <= file_size {
+        let hdr = read_slice_at(fd, pos, if pos + 16 <= file_size { 16 } else { 8 })
+        if hdr.len() < 8 { break }
+        let size32 = std.bytes.load_u32_be(hdr, 0).to_u64()
+        let box_type = hdr[4..8]
+        let (box_size, header_len): (u64, u64) = if size32 == 1 {
+            if hdr.len() < 16 { break }
+            (std.bytes.load_u64_be(hdr, 8), 16)
+        } else if size32 == 0 {
+            (file_size - pos, 8)
+        } else {
+            (size32, 8)
+        }
+        if box_size < header_len || pos + box_size > file_size { break }
+
+        if bytes_starts_with(box_type, b"moov") {
+            let payload_len = box_size - header_len
+            if payload_len <= MAX_AUDIO_META_BYTES {
+                let moov = read_slice_at(fd, pos + header_len, payload_len)
+                cover = parse_mp4_moov(fd, file_size, moov, mut res)
+            }
+            break
+        }
+        pos += box_size
+    }
+
+    sort_and_finalize_chapters(mut res.chapters, res.duration_seconds)
+    res.has_cover = cover.is_some()
+    (res, cover)
+}
+
+priv fn parse_mp4_moov(fd: std.os.Fd, file_size: u64, moov: [u8], mut res: AudioProbeResult) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let cover: Option<Vec<u8>> = .None
+    let pos: u64 = 0
+    let qt_chapters: Vec<AudioChapter> = []
+
+    while pos + 8 <= moov.len() {
+        let (btype, bstart, bend, next_pos) = read_mp4_box_mem(moov, pos)
+        if next_pos <= pos { break }
+        let payload = moov[bstart..bend]
+        if bytes_starts_with(btype, b"mvhd") {
+            res.duration_seconds = parse_mp4_mvhd(payload)
+        } else if bytes_starts_with(btype, b"udta") {
+            let c = parse_mp4_udta(payload, mut res)
+            if cover.is_none() && c.is_some() { cover = c }
+        } else if bytes_starts_with(btype, b"meta") {
+            let c = parse_mp4_meta(payload, mut res)
+            if cover.is_none() && c.is_some() { cover = c }
+        } else if bytes_starts_with(btype, b"trak") {
+            let chaps = parse_mp4_chapter_trak(fd, file_size, payload)
+            if !chaps.is_empty() && qt_chapters.is_empty() {
+                qt_chapters = chaps
+            }
+        }
+        pos = next_pos
+    }
+
+    if res.chapters.is_empty() && !qt_chapters.is_empty() {
+        res.chapters = qt_chapters
+    }
+    cover
+}
+
+priv fn read_mp4_box_mem(buf: [u8], pos: u64) -> ([u8], u64, u64, u64) {
+    if pos + 8 > buf.len() { return (buf[0..0], pos, pos, pos) }
+    let size32 = std.bytes.load_u32_be(buf, pos).to_u64()
+    let btype = buf[pos + 4..pos + 8]
+    let (bsize, hlen): (u64, u64) = if size32 == 1 {
+        if pos + 16 > buf.len() { return (btype, pos, pos, pos) }
+        (std.bytes.load_u64_be(buf, pos + 8), 16)
+    } else if size32 == 0 {
+        (buf.len() - pos, 8)
+    } else {
+        (size32, 8)
+    }
+    if bsize < hlen || pos + bsize > buf.len() {
+        return (btype, pos, pos, pos)
+    }
+    (btype, pos + hlen, pos + bsize, pos + bsize)
+}
+
+priv fn parse_mp4_mvhd(buf: [u8]) -> f64 {
+    if buf.len() < 20 { return 0.0 }
+    let ver = buf[0]
+    if ver == 0 && buf.len() >= 20 {
+        let scale = std.bytes.load_u32_be(buf, 12)
+        let dur = std.bytes.load_u32_be(buf, 16)
+        if scale > 0 { return dur.to_f64() / scale.to_f64() }
+    } else if ver == 1 && buf.len() >= 32 {
+        let scale = std.bytes.load_u32_be(buf, 20)
+        let dur = std.bytes.load_u64_be(buf, 24)
+        if scale > 0 { return dur.to_f64() / scale.to_f64() }
+    }
+    0.0
+}
+
+priv fn parse_mp4_udta(udta: [u8], mut res: AudioProbeResult) -> Option<Vec<u8>> {
+    let cover: Option<Vec<u8>> = .None
+    let pos: u64 = 0
+    while pos + 8 <= udta.len() {
+        let (btype, bstart, bend, next_pos) = read_mp4_box_mem(udta, pos)
+        if next_pos <= pos { break }
+        let payload = udta[bstart..bend]
+        if bytes_starts_with(btype, b"meta") {
+            let c = parse_mp4_meta(payload, mut res)
+            if cover.is_none() && c.is_some() { cover = c }
+        } else if bytes_starts_with(btype, b"chpl") {
+            parse_mp4_chpl(payload, mut res)
+        }
+        pos = next_pos
+    }
+    cover
+}
+
+priv fn parse_mp4_meta(meta: [u8], mut res: AudioProbeResult) -> Option<Vec<u8>> {
+    // meta is a FullBox (4-byte version+flags) before child boxes
+    let pos: u64 = if meta.len() >= 4 { 4 } else { return .None }
+    while pos + 8 <= meta.len() {
+        let (btype, bstart, bend, next_pos) = read_mp4_box_mem(meta, pos)
+        if next_pos <= pos { break }
+        if bytes_starts_with(btype, b"ilst") {
+            return parse_mp4_ilst(meta[bstart..bend], mut res)
+        }
+        pos = next_pos
+    }
+    .None
+}
+
+priv fn parse_mp4_ilst(ilst: [u8], mut res: AudioProbeResult) -> Option<Vec<u8>> {
+    let cover: Option<Vec<u8>> = .None
+    let pos: u64 = 0
+    while pos + 8 <= ilst.len() {
+        let (atom_type, astart, aend, next_pos) = read_mp4_box_mem(ilst, pos)
+        if next_pos <= pos { break }
+        let atom = ilst[astart..aend]
+
+        if bytes_starts_with(atom_type, b"----") {
+            let (name, val) = parse_mp4_freeform(atom)
+            apply_audio_tag(name, val, mut res)
+            pos = next_pos
+            continue
+        }
+
+        // Find child `data` box
+        let (data_type, data_bytes) = find_mp4_data_child(atom)
+        if data_bytes.is_empty() {
+            pos = next_pos
+            continue
+        }
+
+        if bytes_starts_with(atom_type, b"covr") {
+            if cover.is_none() && sniff_image_mime(data_bytes).is_some() {
+                cover = .Some(data_bytes.to_vec())
+            }
+        } else if bytes_starts_with(atom_type, b"trkn") {
+            if data_bytes.len() >= 4 && res.track_number == 0 {
+                res.track_number = std.bytes.load_u16_be(data_bytes, 2).to_i64()
+            }
+        } else if bytes_starts_with(atom_type, b"disk") {
+            if data_bytes.len() >= 4 && res.disc_number == 0 {
+                res.disc_number = std.bytes.load_u16_be(data_bytes, 2).to_i64()
+            }
+        } else if bytes_starts_with(atom_type, b"tves") {
+            if data_bytes.len() >= 4 && res.episode_number == 0 {
+                res.episode_number = std.bytes.load_u32_be(data_bytes, 0).to_i64()
+            }
+        } else if bytes_starts_with(atom_type, b"gnre") {
+            if data_bytes.len() >= 2 && res.genre.is_empty() {
+                let g = std.bytes.load_u16_be(data_bytes, 0)
+                if g > 0 { res.genre = id3v1_genre_name((g - 1).to_u8()) }
+            }
+        } else if data_type == 1 || data_type == 0 {
+            let text = std.text.from_utf8_lossy(data_bytes).trim()
+            if !text.is_empty() {
+                if atom_type[0] == 0xA9 && bytes_starts_with(atom_type[1..4], b"nam") {
+                    if res.title.is_empty() { res.title = text }
+                } else if atom_type[0] == 0xA9 && bytes_starts_with(atom_type[1..4], b"ART") {
+                    push_split_artists(mut res.artists, text)
+                } else if bytes_starts_with(atom_type, b"aART") {
+                    if res.album_artist.is_empty() { res.album_artist = text }
+                } else if atom_type[0] == 0xA9 && bytes_starts_with(atom_type[1..4], b"alb") {
+                    if res.album.is_empty() { res.album = text }
+                } else if atom_type[0] == 0xA9 && bytes_starts_with(atom_type[1..4], b"day") {
+                    if res.release_date.is_empty() { res.release_date = text }
+                } else if atom_type[0] == 0xA9 && bytes_starts_with(atom_type[1..4], b"gen") {
+                    if res.genre.is_empty() { res.genre = text }
+                } else if (atom_type[0] == 0xA9 && bytes_starts_with(atom_type[1..4], b"cmt")) ||
+                          bytes_starts_with(atom_type, b"desc") ||
+                          bytes_starts_with(atom_type, b"ldes") {
+                    if res.description.is_empty() { res.description = text }
+                } else if bytes_starts_with(atom_type, b"tvsh") {
+                    if res.show_title.is_empty() { res.show_title = text }
+                } else if bytes_starts_with(atom_type, b"cprt") && res.publisher.is_empty() {
+                    res.publisher = text
+                }
+            }
+        }
+
+        pos = next_pos
+    }
+    cover
+}
+
+priv fn find_mp4_data_child(atom: [u8]) -> (u32, [u8]) {
+    let pos: u64 = 0
+    while pos + 8 <= atom.len() {
+        let (btype, bstart, bend, next_pos) = read_mp4_box_mem(atom, pos)
+        if next_pos <= pos { break }
+        if bytes_starts_with(btype, b"data") && bend - bstart >= 8 {
+            let dtype = std.bytes.load_u32_be(atom, bstart) & 0x00FFFFFF
+            return (dtype, atom[bstart + 8..bend])
+        }
+        pos = next_pos
+    }
+    (0, atom[0..0])
+}
+
+priv fn parse_mp4_freeform(atom: [u8]) -> (str, str) {
+    let name: str = ""
+    let val: str = ""
+    let pos: u64 = 0
+    while pos + 8 <= atom.len() {
+        let (btype, bstart, bend, next_pos) = read_mp4_box_mem(atom, pos)
+        if next_pos <= pos { break }
+        if bytes_starts_with(btype, b"name") && bend - bstart >= 4 {
+            name = std.text.from_utf8_lossy(atom[bstart + 4..bend]).trim()
+        } else if bytes_starts_with(btype, b"data") && bend - bstart >= 8 {
+            val = std.text.from_utf8_lossy(atom[bstart + 8..bend]).trim()
+        }
+        pos = next_pos
+    }
+    (name, val)
+}
+
+priv fn parse_mp4_chpl(chpl: [u8], mut res: AudioProbeResult) {
+    if chpl.len() < 9 { return }
+    let ver = chpl[0]
+    let (count, pos_init): (u64, u64) = if ver == 1 {
+        (chpl[8].to_u64(), 9)
+    } else {
+        (std.bytes.load_u32_be(chpl, 4).to_u64(), 8)
+    }
+    let pos = pos_init
+    for _ in 0..count {
+        if pos + 9 > chpl.len() { break }
+        let start_100ns = std.bytes.load_u64_be(chpl, pos)
+        let title_len = chpl[pos + 8].to_u64()
+        pos += 9
+        if pos + title_len > chpl.len() { break }
+        let title = std.text.from_utf8_lossy(chpl[pos..pos + title_len]).trim()
+        pos += title_len
+        res.chapters.push(AudioChapter {
+            title: title
+            start: start_100ns.to_f64() / 10_000_000.0
+            end: 0.0
+        })
+    }
+}
+
+priv fn parse_mp4_chapter_trak(fd: std.os.Fd, file_size: u64, trak: [u8]) -> Vec<AudioChapter> needs { std.sys.Fs } {
+    // Locate mdia -> hdlr ("text" or "sbtl"), mdhd (timescale), minf -> stbl
+    let mdia: [u8] = trak[0..0]
+    let pos: u64 = 0
+    while pos + 8 <= trak.len() {
+        let (btype, bstart, bend, next_pos) = read_mp4_box_mem(trak, pos)
+        if next_pos <= pos { break }
+        if bytes_starts_with(btype, b"mdia") {
+            mdia = trak[bstart..bend]
+            break
+        }
+        pos = next_pos
+    }
+    if mdia.is_empty() { return [] }
+
+    let is_text_track = false
+    let timescale: u32 = 0
+    let minf: [u8] = mdia[0..0]
+    let mpos: u64 = 0
+    while mpos + 8 <= mdia.len() {
+        let (btype, bstart, bend, next_pos) = read_mp4_box_mem(mdia, mpos)
+        if next_pos <= mpos { break }
+        let payload = mdia[bstart..bend]
+        if bytes_starts_with(btype, b"hdlr") && payload.len() >= 12 {
+            let ht = payload[8..12]
+            if bytes_starts_with(ht, b"text") || bytes_starts_with(ht, b"sbtl") {
+                is_text_track = true
+            }
+        } else if bytes_starts_with(btype, b"mdhd") {
+            if payload.len() >= 16 && payload[0] == 0 {
+                timescale = std.bytes.load_u32_be(payload, 12)
+            } else if payload.len() >= 24 && payload[0] == 1 {
+                timescale = std.bytes.load_u32_be(payload, 20)
+            }
+        } else if bytes_starts_with(btype, b"minf") {
+            minf = payload
+        }
+        mpos = next_pos
+    }
+    if !is_text_track || timescale == 0 || minf.is_empty() { return [] }
+
+    let stbl: [u8] = minf[0..0]
+    let ipos: u64 = 0
+    while ipos + 8 <= minf.len() {
+        let (btype, bstart, bend, next_pos) = read_mp4_box_mem(minf, ipos)
+        if next_pos <= ipos { break }
+        if bytes_starts_with(btype, b"stbl") {
+            stbl = minf[bstart..bend]
+            break
+        }
+        ipos = next_pos
+    }
+    if stbl.is_empty() { return [] }
+
+    let sample_durs: Vec<u32> = []
+    let sample_sizes: Vec<u32> = []
+    let chunk_offsets: Vec<u64> = []
+    let stsc_entries: Vec<(u32, u32)> = [] // (first_chunk_1based, samples_per_chunk)
+
+    let spos: u64 = 0
+    while spos + 8 <= stbl.len() {
+        let (btype, bstart, bend, next_pos) = read_mp4_box_mem(stbl, spos)
+        if next_pos <= spos { break }
+        let p = stbl[bstart..bend]
+        if bytes_starts_with(btype, b"stts") && p.len() >= 8 {
+            let cnt = std.bytes.load_u32_be(p, 4).to_u64()
+            for i in 0..cnt {
+                if 8 + i * 8 + 8 > p.len() { break }
+                let scount = std.bytes.load_u32_be(p, 8 + i * 8)
+                let sdelta = std.bytes.load_u32_be(p, 8 + i * 8 + 4)
+                let lim = if scount > 5000 { 5000 } else { scount }
+                for _ in 0..lim { sample_durs.push(sdelta) }
+            }
+        } else if bytes_starts_with(btype, b"stsz") && p.len() >= 12 {
+            let fixed_sz = std.bytes.load_u32_be(p, 4)
+            let cnt = std.bytes.load_u32_be(p, 8).to_u64()
+            let lim = if cnt > 5000 { 5000 } else { cnt }
+            if fixed_sz > 0 {
+                for _ in 0..lim { sample_sizes.push(fixed_sz) }
+            } else {
+                for i in 0..lim {
+                    if 12 + i * 4 + 4 > p.len() { break }
+                    sample_sizes.push(std.bytes.load_u32_be(p, 12 + i * 4))
+                }
+            }
+        } else if bytes_starts_with(btype, b"stco") && p.len() >= 8 {
+            let cnt = std.bytes.load_u32_be(p, 4).to_u64()
+            let lim = if cnt > 5000 { 5000 } else { cnt }
+            for i in 0..lim {
+                if 8 + i * 4 + 4 > p.len() { break }
+                chunk_offsets.push(std.bytes.load_u32_be(p, 8 + i * 4).to_u64())
+            }
+        } else if bytes_starts_with(btype, b"co64") && p.len() >= 8 {
+            let cnt = std.bytes.load_u32_be(p, 4).to_u64()
+            let lim = if cnt > 5000 { 5000 } else { cnt }
+            for i in 0..lim {
+                if 8 + i * 8 + 8 > p.len() { break }
+                chunk_offsets.push(std.bytes.load_u64_be(p, 8 + i * 8))
+            }
+        } else if bytes_starts_with(btype, b"stsc") && p.len() >= 8 {
+            let cnt = std.bytes.load_u32_be(p, 4).to_u64()
+            let lim = if cnt > 5000 { 5000 } else { cnt }
+            for i in 0..lim {
+                if 8 + i * 12 + 12 > p.len() { break }
+                let first_c = std.bytes.load_u32_be(p, 8 + i * 12)
+                let spc = std.bytes.load_u32_be(p, 8 + i * 12 + 4)
+                stsc_entries.push((first_c, spc))
+            }
+        }
+        spos = next_pos
+    }
+
+    if sample_durs.is_empty() || chunk_offsets.is_empty() { return [] }
+
+    // Map each sample index to its file byte offset
+    let sample_offsets: Vec<u64> = []
+    let sample_idx: u64 = 0
+    for c_i in 0..chunk_offsets.len() {
+        let chunk_num = (c_i + 1).to_u32()
+        let spc = lookup_samples_per_chunk(stsc_entries, chunk_num)
+        let off = chunk_offsets[c_i]
+        for _ in 0..spc {
+            if sample_idx >= sample_sizes.len() { break }
+            sample_offsets.push(off)
+            off += sample_sizes[sample_idx].to_u64()
+            sample_idx += 1
+        }
+    }
+
+    let chapters: Vec<AudioChapter> = []
+    let cur_ticks: u64 = 0
+    let count = if sample_durs.len() < sample_offsets.len() { sample_durs.len() } else { sample_offsets.len() }
+    for i in 0..count {
+        let dur = sample_durs[i].to_u64()
+        let sz = if i < sample_sizes.len() { sample_sizes[i].to_u64() } else { 0 }
+        let title: str = ""
+        if sz >= 2 && sz <= 4096 && sample_offsets[i] + sz <= file_size {
+            let sample_bytes = read_slice_at(fd, sample_offsets[i], sz)
+            if sample_bytes.len() >= 2 {
+                let tlen = std.bytes.load_u16_be(sample_bytes, 0).to_u64()
+                if 2 + tlen <= sample_bytes.len() {
+                    title = std.text.from_utf8_lossy(sample_bytes[2..2 + tlen]).trim()
+                }
+            }
+        }
+        let start_s = cur_ticks.to_f64() / timescale.to_f64()
+        cur_ticks += dur
+        let end_s = cur_ticks.to_f64() / timescale.to_f64()
+        chapters.push(AudioChapter { title: title, start: start_s, end: end_s })
+    }
+    chapters
+}
+
+priv fn lookup_samples_per_chunk(entries: [(u32, u32)], chunk_num: u32) -> u32 {
+    let spc: u32 = 1
+    for e in entries {
+        if e.0 <= chunk_num {
+            spc = e.1
+        } else {
+            break
+        }
+    }
+    if spc == 0 { 1 } else { spc }
+}
+
+// ============================================================================
+// FLAC (STREAMINFO + VORBIS_COMMENT + PICTURE)
+// ============================================================================
+
+priv fn probe_flac_fd(fd: std.os.Fd, file_size: u64, flac_start: u64) -> (AudioProbeResult, Option<Vec<u8>>) needs { std.sys.Fs } fails { MediaError } {
+    let res = AudioProbeResult {}
+    let cover: Option<Vec<u8>> = .None
+    if flac_start + 4 > file_size {
+        fail .InvalidFormat("FLAC file truncated")
+    }
+    let pos = flac_start + 4
+    let ch_times: Map<str, f64> = Map.new()
+    let ch_names: Map<str, str> = Map.new()
+
+    while pos + 4 <= file_size {
+        let bh = read_slice_at(fd, pos, 4)
+        if bh.len() < 4 { break }
+        let is_last = (bh[0] & 0x80) != 0
+        let btype = bh[0] & 0x7F
+        let blen = std.bytes.load_u24_be(bh, 1).to_u64()
+        pos += 4
+        if pos + blen > file_size { break }
+
+        if btype == 0 && blen >= 18 {
+            // STREAMINFO: bytes 10..18 hold 20-bit sample_rate, 3-bit ch, 5-bit bps, 36-bit total_samples
+            let si = read_slice_at(fd, pos, 18)
+            if si.len() >= 18 {
+                let b10 = si[10].to_u64()
+                let b11 = si[11].to_u64()
+                let b12 = si[12].to_u64()
+                let b13 = si[13].to_u64()
+                let sr = (b10 << 12) | (b11 << 4) | (b12 >> 4)
+                let total_samples = ((b13 & 0x0F) << 32) | std.bytes.load_u32_be(si, 14).to_u64()
+                if sr > 0 && total_samples > 0 {
+                    res.duration_seconds = total_samples.to_f64() / sr.to_f64()
+                }
+            }
+        } else if btype == 4 && blen <= MAX_AUDIO_META_BYTES {
+            let vc = read_slice_at(fd, pos, blen)
+            let pic = parse_vorbis_comment(vc, mut res, mut ch_times, mut ch_names)
+            if cover.is_none() && pic.is_some() { cover = pic }
+        } else if btype == 6 && cover.is_none() && blen <= MAX_AUDIO_META_BYTES {
+            let pic_block = read_slice_at(fd, pos, blen)
+            cover = parse_flac_picture_block(pic_block)
+        }
+
+        pos += blen
+        if is_last { break }
+    }
+
+    build_vorbis_chapters(ch_times, ch_names, mut res.chapters)
+    sort_and_finalize_chapters(mut res.chapters, res.duration_seconds)
+    res.has_cover = cover.is_some()
+    (res, cover)
+}
+
+priv fn parse_flac_picture_block(block: [u8]) -> Option<Vec<u8>> {
+    if block.len() < 32 { return .None }
+    let mime_len = std.bytes.load_u32_be(block, 4).to_u64()
+    let pos = 8 + mime_len
+    if pos + 4 > block.len() { return .None }
+    let desc_len = std.bytes.load_u32_be(block, pos).to_u64()
+    pos += 4 + desc_len + 16 // skip width, height, depth, colors (4x u32)
+    if pos + 4 > block.len() { return .None }
+    let data_len = std.bytes.load_u32_be(block, pos).to_u64()
+    pos += 4
+    if data_len == 0 || pos + data_len > block.len() { return .None }
+    let img = block[pos..pos + data_len]
+    if sniff_image_mime(img).is_some() {
+        return .Some(img.to_vec())
+    }
+    .None
+}
+
+// ============================================================================
+// OGG (Vorbis & Opus headers + Vorbis comments + tail granule duration)
+// ============================================================================
+
+priv fn probe_ogg_fd(fd: std.os.Fd, file_size: u64) -> (AudioProbeResult, Option<Vec<u8>>) needs { std.sys.Fs } {
+    let res = AudioProbeResult {}
+    let cover: Option<Vec<u8>> = .None
+    let ch_times: Map<str, f64> = Map.new()
+    let ch_names: Map<str, str> = Map.new()
+
+    let head_len = if file_size < 4 * 1024 * 1024 { file_size } else { 4 * 1024 * 1024 }
+    let head = read_slice_at(fd, 0, head_len)
+    let packets = extract_first_ogg_packets(head, 2)
+
+    let sample_rate: u64 = 0
+    let pre_skip: u64 = 0
+    if packets.len() >= 1 {
+        let p0 = packets[0]
+        if p0.len() >= 16 && bytes_starts_with(p0[0..7], b"\x01vorbis") {
+            sample_rate = std.bytes.load_u32_le(p0, 12).to_u64()
+        } else if p0.len() >= 19 && bytes_starts_with(p0[0..8], b"OpusHead") {
+            sample_rate = 48000
+            pre_skip = std.bytes.load_u16_le(p0, 10).to_u64()
+        }
+    }
+    if packets.len() >= 2 {
+        let p1 = packets[1]
+        if p1.len() >= 7 && bytes_starts_with(p1[0..7], b"\x03vorbis") {
+            cover = parse_vorbis_comment(p1[7..], mut res, mut ch_times, mut ch_names)
+        } else if p1.len() >= 8 && bytes_starts_with(p1[0..8], b"OpusTags") {
+            cover = parse_vorbis_comment(p1[8..], mut res, mut ch_times, mut ch_names)
+        }
+    }
+
+    if sample_rate > 0 {
+        let tail_len = if file_size < 65536 { file_size } else { 65536 }
+        let tail = read_slice_at(fd, file_size - tail_len, tail_len)
+        let last_granule = find_last_ogg_granule(tail)
+        if last_granule > pre_skip {
+            res.duration_seconds = (last_granule - pre_skip).to_f64() / sample_rate.to_f64()
+        }
+    }
+
+    build_vorbis_chapters(ch_times, ch_names, mut res.chapters)
+    sort_and_finalize_chapters(mut res.chapters, res.duration_seconds)
+    res.has_cover = cover.is_some()
+    (res, cover)
+}
+
+priv fn extract_first_ogg_packets(buf: [u8], max_packets: u64) -> Vec<Vec<u8>> {
+    let packets: Vec<Vec<u8>> = []
+    let cur = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    while pos + 27 <= buf.len() && packets.len() < max_packets {
+        if !bytes_starts_with(buf[pos..pos + 4], b"OggS") { break }
+        let num_segs = buf[pos + 26].to_u64()
+        if pos + 27 + num_segs > buf.len() { break }
+        let seg_table = buf[pos + 27..pos + 27 + num_segs]
+        let data_pos = pos + 27 + num_segs
+        let total_page_bytes: u64 = 0
+        for s in seg_table { total_page_bytes += s.to_u64() }
+        if data_pos + total_page_bytes > buf.len() { break }
+
+        let d = data_pos
+        for s in seg_table {
+            let slen = s.to_u64()
+            cur.push_bytes(buf[d..d + slen])
+            d += slen
+            if s < 255 {
+                let pkt = std.mem.take(mut cur)
+                packets.push(pkt.into_vec())
+                if packets.len() >= max_packets { break }
+            }
+        }
+        pos = data_pos + total_page_bytes
+    }
+    packets
+}
+
+priv fn find_last_ogg_granule(tail: [u8]) -> u64 {
+    if tail.len() < 14 { return 0 }
+    let i = tail.len() - 14
+    loop (pos: u64 = i) {
+        if bytes_starts_with(tail[pos..pos + 4], b"OggS") && pos + 14 <= tail.len() {
+            let gran = std.bytes.load_u64_le(tail, pos + 6)
+            if gran != 0xFFFFFFFFFFFFFFFF && gran > 0 {
+                break gran
+            }
+        }
+        if pos == 0 { break 0 }
+        continue(pos - 1)
+    }
+}
+
+priv fn parse_vorbis_comment(vc: [u8], mut res: AudioProbeResult, mut ch_times: Map<str, f64>, mut ch_names: Map<str, str>) -> Option<Vec<u8>> {
+    let cover: Option<Vec<u8>> = .None
+    if vc.len() < 8 { return .None }
+    let vendor_len = std.bytes.load_u32_le(vc, 0).to_u64()
+    let pos = 4 + vendor_len
+    if pos + 4 > vc.len() { return .None }
+    let count = std.bytes.load_u32_le(vc, pos).to_u64()
+    pos += 4
+
+    for _ in 0..count {
+        if pos + 4 > vc.len() { break }
+        let clen = std.bytes.load_u32_le(vc, pos).to_u64()
+        pos += 4
+        if pos + clen > vc.len() { break }
+        let comment = vc[pos..pos + clen]
+        pos += clen
+        let eq = find_byte_u8(comment, '=', 0)
+        if eq == 0 || eq >= comment.len() { continue }
+        let key = ascii_lower(std.text.from_utf8_lossy(comment[..eq]).trim())
+        let val_raw = comment[eq + 1..]
+
+        if key == "metadata_block_picture" && cover.is_none() {
+            let decoded = decode_base64_relaxed(val_raw)
+            cover = parse_flac_picture_block(decoded)
+            continue
+        }
+
+        let val = std.text.from_utf8_lossy(val_raw).trim()
+        if key.starts_with("chapter") {
+            if key.ends_with("name") && key.len() > 11 {
+                let id: view str = key[7..key.len() - 4]
+                ch_names.insert(id.to_owned(), val)
+            } else if key.len() > 7 {
+                let id: view str = key[7..]
+                let secs = parse_timestamp_seconds(val)
+                if secs >= 0.0 {
+                    ch_times.insert(id.to_owned(), secs)
+                }
+            }
+            continue
+        }
+        apply_audio_tag(key, val, mut res)
+    }
+    cover
+}
+
+priv fn build_vorbis_chapters(ch_times: Map<str, f64>, ch_names: Map<str, str>, mut chapters: Vec<AudioChapter>) {
+    ch_times.for_each { k, start =>
+        let title: str = if ch_names.get_view(k) is .Some(n) { n.to_owned() } else { "" }
+        chapters.push(AudioChapter { title: title, start: start, end: 0.0 })
+    }
+}
+
+priv fn parse_timestamp_seconds(s: str) -> f64 {
+    // Format HH:MM:SS.mmm
+    let parts = s.split(":")
+    if parts.len() != 3 { return -1.0 }
+    let hh = std.num.parse_f64(parts[0].trim()) ?? -1.0
+    let mm = std.num.parse_f64(parts[1].trim()) ?? -1.0
+    let ss = std.num.parse_f64(parts[2].trim()) ?? -1.0
+    if hh < 0.0 || mm < 0.0 || ss < 0.0 { return -1.0 }
+    hh * 3600.0 + mm * 60.0 + ss
+}
+
+// ============================================================================
+// WAV (RIFF WAVE fmt + data duration + LIST/INFO + embedded ID3)
+// ============================================================================
+
+priv fn probe_wav_fd(fd: std.os.Fd, file_size: u64) -> (AudioProbeResult, Option<Vec<u8>>) needs { std.sys.Fs } {
+    let res = AudioProbeResult {}
+    let cover: Option<Vec<u8>> = .None
+    let byte_rate: u32 = 0
+    let data_size: u64 = 0
+
+    let pos: u64 = 12
+    while pos + 8 <= file_size {
+        let ch = read_slice_at(fd, pos, 8)
+        if ch.len() < 8 { break }
+        let cid = ch[0..4]
+        let csize = std.bytes.load_u32_le(ch, 4).to_u64()
+        let next_pos = pos + 8 + csize + (csize & 1)
+
+        if bytes_starts_with(cid, b"fmt ") && csize >= 16 && pos + 8 + 16 <= file_size {
+            let fmt = read_slice_at(fd, pos + 8, 16)
+            if fmt.len() >= 16 {
+                byte_rate = std.bytes.load_u32_le(fmt, 8)
+            }
+        } else if bytes_starts_with(cid, b"data") {
+            data_size = csize
+        } else if bytes_starts_with(cid, b"LIST") && csize >= 4 && csize <= MAX_AUDIO_META_BYTES && pos + 8 + csize <= file_size {
+            let list = read_slice_at(fd, pos + 8, csize)
+            if list.len() >= 4 && bytes_starts_with(list[0..4], b"INFO") {
+                parse_wav_info(list[4..], mut res)
+            }
+        } else if (bytes_starts_with(cid, b"id3 ") || bytes_starts_with(cid, b"ID3 ")) && csize >= 10 && csize <= MAX_AUDIO_META_BYTES && pos + 8 + csize <= file_size {
+            let id3 = read_slice_at(fd, pos + 8, csize)
+            if id3.len() >= 10 && bytes_starts_with(id3[0..3], b"ID3") {
+                let c = parse_id3v2_body(id3[10..], id3[3], (id3[5] & 0x80) != 0, (id3[5] & 0x40) != 0, mut res)
+                if cover.is_none() && c.is_some() { cover = c }
+            }
+        }
+
+        if next_pos <= pos { break }
+        pos = next_pos
+    }
+
+    if byte_rate > 0 && data_size > 0 {
+        res.duration_seconds = data_size.to_f64() / byte_rate.to_f64()
+    }
+    res.has_cover = cover.is_some()
+    (res, cover)
+}
+
+priv fn parse_wav_info(buf: [u8], mut res: AudioProbeResult) {
+    let pos: u64 = 0
+    while pos + 8 <= buf.len() {
+        let cid = std.text.from_utf8_lossy(buf[pos..pos + 4])
+        let csize = std.bytes.load_u32_le(buf, pos + 4).to_u64()
+        pos += 8
+        if pos + csize > buf.len() { break }
+        let val = read_nul_padded(buf[pos..pos + csize])
+        pos += csize + (csize & 1)
+        if val.is_empty() { continue }
+        match cid {
+            "INAM" => if res.title.is_empty() { res.title = val }
+            "IART" => push_split_artists(mut res.artists, val)
+            "IPRD" => if res.album.is_empty() { res.album = val }
+            "ICRD" => if res.release_date.is_empty() { res.release_date = val }
+            "IGNR" => if res.genre.is_empty() { res.genre = val }
+            "ICMT" => if res.description.is_empty() { res.description = val }
+            "IPUB" => if res.publisher.is_empty() { res.publisher = val }
+            "ITRK" => if res.track_number == 0 { res.track_number = parse_leading_pos_int(val) }
+            _ => {}
+        }
+    }
+}
+
+// ============================================================================
+// Shared audio tag normalization & chapter sorting
+// ============================================================================
+
+priv fn apply_audio_tag(raw_key: str, raw_val: str, mut res: AudioProbeResult) {
+    let key = ascii_lower(raw_key.trim())
+    let val = raw_val.trim()
+    if key.is_empty() || val.is_empty() { return }
+    match key {
+        "title" => if res.title.is_empty() { res.title = val }
+        "artist" | "author" | "composer" => push_split_artists(mut res.artists, val)
+        "album_artist" | "albumartist" => if res.album_artist.is_empty() { res.album_artist = val }
+        "album" => if res.album.is_empty() { res.album = val }
+        "publisher" | "label" => if res.publisher.is_empty() { res.publisher = val }
+        "date" | "year" => if res.release_date.is_empty() { res.release_date = val }
+        "genre" => if res.genre.is_empty() { res.genre = val }
+        "description" | "comment" | "synopsis" => if res.description.is_empty() { res.description = val }
+        "language" => if res.language.is_empty() { res.language = val }
+        "isbn" | "isbn13" | "isbn10" => if res.isbn.is_empty() { res.isbn = val }
+        "asin" | "audible_asin" => if res.asin.is_empty() { res.asin = val }
+        "track" | "tracknumber" => if res.track_number == 0 { res.track_number = parse_leading_pos_int(val) }
+        "disc" | "discnumber" => if res.disc_number == 0 { res.disc_number = parse_leading_pos_int(val) }
+        "show" | "podcast" => if res.show_title.is_empty() { res.show_title = val }
+        "episode" | "episode_id" | "episode_sort" => if res.episode_number == 0 { res.episode_number = parse_leading_pos_int(val) }
+        "creation_time" | "published_at" => if res.published_at.is_empty() { res.published_at = val }
+        _ => {}
+    }
+}
+
+priv fn push_split_artists(mut artists: Vec<str>, raw: str) {
+    let parts = raw.split(";")
+    for p in parts {
+        let trimmed = p.trim()
+        if !trimmed.is_empty() {
+            dedup_push(mut artists, trimmed)
+        }
+    }
+}
+
+priv fn parse_leading_pos_int(s: str) -> i64 {
+    let t = s.trim()
+    let end = loop (i: u64 = 0) {
+        if i >= t.len() { break i }
+        let b = t.byte(i)
+        if b >= '0' && b <= '9' { continue(i + 1) }
+        break i
+    }
+    if end == 0 { return 0 }
+    let slice: view str = t[..end]
+    std.num.parse_i64(slice.to_owned()) ?? 0
+}
+
+priv fn find_byte_u8(buf: [u8], needle: u8, start: u64) -> u64 {
+    loop (i: u64 = start) {
+        if i >= buf.len() { break buf.len() }
+        if buf[i] == needle { break i }
+        continue(i + 1)
+    }
+}
+
+priv fn normalize_id3_genre(raw: str) -> str {
+    let t = raw.trim()
+    if t.starts_with("(") {
+        let close = find_byte_u8(t, ')', 1)
+        if close < t.len() {
+            let num_s: view str = t[1..close]
+            let rest_v: view str = t[close + 1..]
+            let rest = rest_v.trim()
+            if !rest.is_empty() { return rest }
+            let idx = std.num.parse_u64(num_s.to_owned()) ?? 999
+            if idx < 256 {
+                let mapped = id3v1_genre_name(idx.to_u8())
+                if !mapped.is_empty() { return mapped }
+            }
+        }
+    }
+    t
+}
+
+priv fn id3v1_genre_name(code: u8) -> str {
+    match code {
+        0 => "Blues", 1 => "Classic Rock", 2 => "Country", 3 => "Dance",
+        4 => "Disco", 5 => "Funk", 6 => "Grunge", 7 => "Hip-Hop",
+        8 => "Jazz", 9 => "Metal", 10 => "New Age", 11 => "Oldies",
+        12 => "Other", 13 => "Pop", 14 => "R&B", 15 => "Rap",
+        16 => "Reggae", 17 => "Rock", 18 => "Techno", 19 => "Industrial",
+        20 => "Alternative", 28 => "Vocal", 32 => "Classical", 37 => "Soundtrack",
+        101 => "Speech", 183 => "Audiobook", 186 => "Podcast",
+        _ => ""
+    }
+}
+
+priv fn sort_and_finalize_chapters(mut chapters: Vec<AudioChapter>, total_duration: f64) {
+    if chapters.is_empty() { return }
+    chapters.sort_by { a, b =>
+        if a.start < b.start {
+            .Less
+        } else if a.start > b.start {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    let n = chapters.len()
+    for i in 0..n {
+        if chapters[i].title.trim().is_empty() {
+            chapters[i].title = "Chapter ${i + 1}"
+        }
+        if chapters[i].end <= chapters[i].start {
+            if i + 1 < n && chapters[i + 1].start > chapters[i].start {
+                chapters[i].end = chapters[i + 1].start
+            } else if total_duration > chapters[i].start {
+                chapters[i].end = total_duration
+            }
+        }
+    }
+}

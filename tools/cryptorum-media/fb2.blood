@@ -1,0 +1,478 @@
+namespace cryptorum_media
+
+priv struct Fb2AuthorParts {
+    first: str
+    middle: str
+    last: str
+    nick: str
+}
+
+pub fn read_fb2_meta(data: [u8], fallback_title: str) -> (BookMeta, Option<MediaAsset>) fails { MediaError } {
+    let doc = read_fb2(data, fallback_title)?
+    let meta = doc.meta
+    (meta, doc.cover)
+}
+
+pub fn read_fb2(data: [u8], fallback_title: str) -> BookDoc fails { MediaError } {
+    let xml_data: Vec<u8> = if data.len() >= 4 && data[0] == 'P' && data[1] == 'K' {
+        extract_fb2_from_zip(data)?
+    } else {
+        data.to_vec()
+    }
+
+    let meta = BookMeta {}
+    let chapters: Vec<Chapter> = []
+    let assets: Vec<MediaAsset> = []
+    let cover_href: str = ""
+
+    let sc = xml.Scanner.new()
+    sc.push(xml_data)
+    sc.finish()
+
+    let in_title_info = false
+    let in_author = false
+    let in_coverpage = false
+    let in_annotation = false
+    let in_body = false
+    let in_section = false
+    let in_section_title = false
+    let in_binary = false
+
+    let cur_meta_tag: str = ""
+    let author_first: str = ""
+    let author_middle: str = ""
+    let author_last: str = ""
+    let author_nick: str = ""
+    let meta_buf = std.bytes.Bytes.new()
+    let annot_buf = std.bytes.Bytes.new()
+
+    let bin_id: str = ""
+    let bin_ct: str = ""
+    let bin_buf = std.bytes.Bytes.new()
+
+    let sec_depth: u64 = 0
+    let sec_title_buf = std.bytes.Bytes.new()
+    let sec_html_buf = std.bytes.Bytes.new()
+    let chap_num: u64 = 1
+
+    loop () {
+        let .Ok(step) = try sc.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if local == "title-info" {
+                            in_title_info = true
+                        } else if in_title_info && local == "author" {
+                            in_author = true
+                            author_first = ""
+                            author_middle = ""
+                            author_last = ""
+                            author_nick = ""
+                        } else if in_title_info && local == "coverpage" {
+                            in_coverpage = true
+                        } else if in_title_info && local == "annotation" {
+                            in_annotation = true
+                            annot_buf.clear()
+                        } else if in_title_info && local == "sequence" {
+                            let sname = fb2_attr(token, buf, "name")
+                            let snum = fb2_attr(token, buf, "number")
+                            if !sname.is_empty() && meta.series.is_empty() {
+                                meta.series = sname
+                                meta.series_index = snum
+                            }
+                        } else if in_title_info && !in_annotation {
+                            cur_meta_tag = local
+                            meta_buf.clear()
+                        } else if local == "body" {
+                            in_body = true
+                        } else if in_body && local == "section" {
+                            if sec_depth == 0 {
+                                in_section = true
+                                sec_title_buf.clear()
+                                sec_html_buf.clear()
+                            }
+                            sec_depth += 1
+                        } else if in_body && in_section && local == "title" {
+                            in_section_title = true
+                        } else if in_body && in_section {
+                            emit_fb2_open_tag(local, token, buf, mut sec_html_buf)
+                        } else if local == "binary" {
+                            in_binary = true
+                            bin_id = fb2_attr(token, buf, "id")
+                            bin_ct = fb2_attr(token, buf, "content-type")
+                            bin_buf.clear()
+                        }
+                    }
+                    .EmptyTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if in_title_info && local == "sequence" {
+                            let sname = fb2_attr(token, buf, "name")
+                            let snum = fb2_attr(token, buf, "number")
+                            if !sname.is_empty() && meta.series.is_empty() {
+                                meta.series = sname
+                                meta.series_index = snum
+                            }
+                        } else if in_coverpage && local == "image" {
+                            let href = fb2_image_href(token, buf)
+                            if !href.is_empty() && cover_href.is_empty() {
+                                cover_href = href
+                            }
+                        } else if in_body && in_section {
+                            if local == "empty-line" {
+                                sec_html_buf.push_str("<p><br/></p>\n")
+                            } else if local == "image" {
+                                let href = fb2_image_href(token, buf)
+                                if !href.is_empty() {
+                                    sec_html_buf.push_str("<p><img src=\"images/")
+                                    xml.escape_attr(mut sec_html_buf, href)
+                                    sec_html_buf.push_str("\" alt=\"\"/></p>\n")
+                                }
+                            }
+                        }
+                    }
+                    .Text | .Cdata => {
+                        let raw = token.content(buf)
+                        if in_binary {
+                            bin_buf.push_bytes(raw)
+                        } else if in_annotation {
+                            xml.decode_into(raw, mut annot_buf)
+                            annot_buf.push_byte(' ')
+                        } else if in_title_info && !cur_meta_tag.is_empty() {
+                            xml.decode_into(raw, mut meta_buf)
+                        } else if in_body && in_section {
+                            let decoded = std.bytes.Bytes.with_capacity(raw.len())
+                            xml.decode_into(raw, mut decoded)
+                            let text_s = decoded.into_str_lossy()
+                            if in_section_title {
+                                sec_title_buf.push_str(text_s)
+                                sec_title_buf.push_byte(' ')
+                            }
+                            xml.escape_text(mut sec_html_buf, text_s)
+                        }
+                    }
+                    .EndTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if local == "title-info" {
+                            in_title_info = false
+                            in_author = false
+                            in_coverpage = false
+                            in_annotation = false
+                            cur_meta_tag = ""
+                        } else if in_title_info && local == "coverpage" {
+                            in_coverpage = false
+                        } else if in_title_info && local == "annotation" {
+                            in_annotation = false
+                            let desc = normalize_paragraphs(annot_buf.to_str() ?? "")
+                            if !desc.is_empty() && meta.description.is_empty() {
+                                meta.description = desc
+                            }
+                        } else if in_title_info && local == "author" {
+                            in_author = false
+                            let full = join_fb2_author(Fb2AuthorParts {
+                                first: author_first.clone()
+                                middle: author_middle.clone()
+                                last: author_last.clone()
+                                nick: author_nick.clone()
+                            })
+                            dedup_push(mut meta.authors, full)
+                        } else if in_title_info && local == cur_meta_tag && !cur_meta_tag.is_empty() {
+                            let val = (meta_buf.to_str() ?? "").trim()
+                            if in_author {
+                                if cur_meta_tag == "first-name" { author_first = val }
+                                else if cur_meta_tag == "middle-name" { author_middle = val }
+                                else if cur_meta_tag == "last-name" { author_last = val }
+                                else if cur_meta_tag == "nickname" { author_nick = val }
+                            } else if !val.is_empty() {
+                                if cur_meta_tag == "book-title" && meta.title.is_empty() {
+                                    meta.title = val
+                                } else if cur_meta_tag == "genre" {
+                                    dedup_push(mut meta.tags, val)
+                                } else if cur_meta_tag == "lang" && meta.language.is_empty() {
+                                    meta.language = val
+                                } else if cur_meta_tag == "date" && meta.pub_date.is_empty() {
+                                    meta.pub_date = val
+                                }
+                            }
+                            cur_meta_tag = ""
+                            meta_buf.clear()
+                        } else if local == "body" {
+                            in_body = false
+                        } else if in_body && local == "section" {
+                            if sec_depth > 0 { sec_depth -= 1 }
+                            if sec_depth == 0 && in_section {
+                                in_section = false
+                                let body_html = (sec_html_buf.to_str() ?? "").trim()
+                                if !body_html.is_empty() {
+                                    let raw_title = normalize_paragraphs(sec_title_buf.to_str() ?? "").trim()
+                                    let ctitle = if !raw_title.is_empty() {
+                                        raw_title
+                                    } else {
+                                        "Chapter $chap_num"
+                                    }
+                                    chapters.push(Chapter {
+                                        id: "chapter-${chap_num}"
+                                        title: ctitle
+                                        html: body_html
+                                    })
+                                    chap_num += 1
+                                }
+                                sec_html_buf.clear()
+                                sec_title_buf.clear()
+                            }
+                        } else if in_body && in_section && local == "title" {
+                            in_section_title = false
+                            sec_html_buf.push_str("</h2>\n")
+                        } else if in_body && in_section {
+                            emit_fb2_close_tag(local, mut sec_html_buf)
+                        } else if local == "binary" && in_binary {
+                            in_binary = false
+                            let decoded_bin = decode_base64_relaxed(bin_buf)
+                            if !decoded_bin.is_empty() && !bin_id.is_empty() {
+                                let mt = if !bin_ct.is_empty() {
+                                    bin_ct.clone()
+                                } else if sniff_image_mime(decoded_bin) is .Some((_, sniffed)) {
+                                    sniffed
+                                } else {
+                                    "application/octet-stream"
+                                }
+                                assets.push(MediaAsset {
+                                    path: "images/$bin_id"
+                                    media_type: mt
+                                    data: move decoded_bin
+                                })
+                            }
+                            bin_buf.clear()
+                        }
+                    }
+                    _ => {}
+                }
+                continue()
+            }
+            .NeedMore | .Eof => break
+        }
+    }
+
+    if meta.title.is_empty() {
+        meta.title = fallback_title.clone()
+    }
+
+    // Resolve cover asset from binaries
+    let cover: Option<MediaAsset> = .None
+    if !cover_href.is_empty() {
+        let want_path = "images/$cover_href"
+        for a in assets {
+            if a.path == want_path || ascii_lower(a.path) == ascii_lower(want_path) {
+                cover = .Some(MediaAsset {
+                    path: a.path.clone()
+                    media_type: a.media_type.clone()
+                    data: a.data.clone()
+                })
+                break
+            }
+        }
+    }
+    meta.has_cover = cover.is_some()
+
+    BookDoc {
+        meta: meta
+        chapters: chapters
+        css: ""
+        assets: assets
+        cover: cover
+    }
+}
+
+priv fn extract_fb2_from_zip(data: [u8]) -> Vec<u8> fails { MediaError } {
+    let opts = book_zip_options()
+    let archive = zip.Archive.from_bytes_with(data, opts) catch {
+        e => fail .InvalidFormat("invalid fb2 zip: $e")
+    }
+    let entries = archive.entries()
+    for e in entries {
+        if ascii_lower(e.path).ends_with(".fb2") {
+            let content = archive.bytes(e.path, opts) catch {
+                err => fail .InvalidFormat("failed to extract fb2 from zip: $err")
+            }
+            return content
+        }
+    }
+    fail .InvalidFormat("no .fb2 entry found inside archive")
+}
+
+priv fn fb2_attr(token: xml.Token, buf: [u8], name: str) -> str {
+    if token.attr(buf, name) is .Some(a) {
+        return a.value(buf).trim()
+    }
+    ""
+}
+
+priv fn fb2_image_href(token: xml.Token, buf: [u8]) -> str {
+    let attrs = token.attrs(buf)
+    loop () {
+        let .Some(a) = attrs.next(buf) else { break "" }
+        let local = ascii_lower(std.text.from_utf8_lossy(a.local(buf)))
+        if local == "href" {
+            let raw = a.value(buf).trim()
+            if raw.starts_with("#") {
+                let s: view str = raw[1..]
+                break s.to_owned()
+            }
+            break raw
+        }
+        continue()
+    }
+}
+
+priv fn join_fb2_author(p: Fb2AuthorParts) -> str {
+    let parts: Vec<str> = []
+    if !p.first.is_empty() { parts.push(p.first.clone()) }
+    if !p.middle.is_empty() { parts.push(p.middle.clone()) }
+    if !p.last.is_empty() { parts.push(p.last.clone()) }
+    if !parts.is_empty() {
+        return std.text.join(parts, " ")
+    }
+    p.nick.clone()
+}
+
+priv fn emit_fb2_open_tag(local: str, token: xml.Token, buf: [u8], mut out: std.bytes.Bytes) {
+    if local == "title" {
+        out.push_str("<h2>")
+    } else if local == "subtitle" {
+        out.push_str("<h3>")
+    } else if local == "p" || local == "v" {
+        out.push_str("<p>")
+    } else if local == "emphasis" {
+        out.push_str("<em>")
+    } else if local == "strong" {
+        out.push_str("<strong>")
+    } else if local == "strikethrough" {
+        out.push_str("<del>")
+    } else if local == "sub" {
+        out.push_str("<sub>")
+    } else if local == "sup" {
+        out.push_str("<sup>")
+    } else if local == "code" {
+        out.push_str("<code>")
+    } else if local == "epigraph" || local == "cite" || local == "poem" || local == "stanza" {
+        out.push_str("<blockquote>")
+    } else if local == "image" {
+        let href = fb2_image_href(token, buf)
+        if !href.is_empty() {
+            out.push_str("<p><img src=\"images/")
+            xml.escape_attr(mut out, href)
+            out.push_str("\" alt=\"\"/></p>\n")
+        }
+    }
+}
+
+priv fn emit_fb2_close_tag(local: str, mut out: std.bytes.Bytes) {
+    if local == "subtitle" {
+        out.push_str("</h3>\n")
+    } else if local == "p" || local == "v" {
+        out.push_str("</p>\n")
+    } else if local == "emphasis" {
+        out.push_str("</em>")
+    } else if local == "strong" {
+        out.push_str("</strong>")
+    } else if local == "strikethrough" {
+        out.push_str("</del>")
+    } else if local == "sub" {
+        out.push_str("</sub>")
+    } else if local == "sup" {
+        out.push_str("</sup>")
+    } else if local == "code" {
+        out.push_str("</code>")
+    } else if local == "epigraph" || local == "cite" || local == "poem" || local == "stanza" {
+        out.push_str("</blockquote>\n")
+    }
+}
+
+pub fn write_fb2(doc: BookDoc) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(4096)
+    let title = if doc.meta.title.trim().is_empty() { "Untitled" } else { doc.meta.title.trim() }
+    let lang = if doc.meta.language.trim().is_empty() { "en" } else { doc.meta.language.trim() }
+
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\" xmlns:l=\"http://www.w3.org/1999/xlink\">\n")
+    out.push_str("  <description>\n    <title-info>\n")
+    for tag in doc.meta.tags {
+        out.push_str("      <genre>")
+        xml.escape_text(mut out, tag)
+        out.push_str("</genre>\n")
+    }
+    if doc.meta.authors.is_empty() {
+        out.push_str("      <author><nickname>Unknown</nickname></author>\n")
+    } else {
+        for author in doc.meta.authors {
+            out.push_str("      <author><nickname>")
+            xml.escape_text(mut out, author)
+            out.push_str("</nickname></author>\n")
+        }
+    }
+    out.push_str("      <book-title>")
+    xml.escape_text(mut out, title)
+    out.push_str("</book-title>\n")
+    if !doc.meta.description.is_empty() {
+        out.push_str("      <annotation><p>")
+        xml.escape_text(mut out, doc.meta.description)
+        out.push_str("</p></annotation>\n")
+    }
+    if !doc.meta.pub_date.is_empty() {
+        out.push_str("      <date>")
+        xml.escape_text(mut out, doc.meta.pub_date)
+        out.push_str("</date>\n")
+    }
+    if doc.cover is .Some(_) {
+        out.push_str("      <coverpage><image l:href=\"#cover.img\"/></coverpage>\n")
+    }
+    out.push_str("      <lang>")
+    xml.escape_text(mut out, lang)
+    out.push_str("</lang>\n")
+    if !doc.meta.series.is_empty() {
+        out.push_str("      <sequence name=\"")
+        xml.escape_attr(mut out, doc.meta.series)
+        out.push_byte('"')
+        if !doc.meta.series_index.is_empty() {
+            out.push_str(" number=\"")
+            xml.escape_attr(mut out, doc.meta.series_index)
+            out.push_byte('"')
+        }
+        out.push_str("/>\n")
+    }
+    out.push_str("    </title-info>\n  </description>\n  <body>\n")
+
+    for chap in doc.chapters {
+        out.push_str("    <section>\n")
+        if !chap.title.trim().is_empty() {
+            out.push_str("      <title><p>")
+            xml.escape_text(mut out, chap.title.trim())
+            out.push_str("</p></title>\n")
+        }
+        let plain = strip_html_to_text(chap.html)
+        let paras = plain.split("\n\n")
+        for para in paras {
+            let trimmed = para.trim()
+            if trimmed.is_empty() { continue }
+            out.push_str("      <p>")
+            xml.escape_text(mut out, trimmed)
+            out.push_str("</p>\n")
+        }
+        out.push_str("    </section>\n")
+    }
+
+    out.push_str("  </body>\n")
+    if doc.cover is .Some(cov) {
+        if !cov.data.is_empty() {
+            out.push_str("  <binary id=\"cover.img\" content-type=\"")
+            xml.escape_attr(mut out, cov.media_type)
+            out.push_str("\">")
+            out.push_str(std.enc.base64_str(cov.data, .Standard))
+            out.push_str("</binary>\n")
+        }
+    }
+    out.push_str("</FictionBook>\n")
+    out.into_vec()
+}

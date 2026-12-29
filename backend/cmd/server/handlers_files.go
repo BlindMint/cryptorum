@@ -23,6 +23,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/ledongthuc/pdf"
+
+	"cryptorum/internal/mediatool"
 )
 
 const (
@@ -222,7 +224,7 @@ func invalidateCoverThumbs(bookID int64) {
 	if appConfig == nil {
 		return
 	}
-	thumbDir := filepath.Join(appConfig.GetCoversPath(), "thumbs")
+	thumbDir := appConfig.GetThumbsPath()
 	matches, err := filepath.Glob(filepath.Join(thumbDir, fmt.Sprintf("%d-*.jpg", bookID)))
 	if err != nil {
 		return
@@ -232,7 +234,7 @@ func invalidateCoverThumbs(bookID int64) {
 	}
 }
 
-func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
+func generateCoverThumb(parentCtx context.Context, sourcePath, thumbPath string, sizeName string) error {
 	target, ok := coverThumbSizes[sizeName]
 	if !ok {
 		target = coverThumbSizes["medium"]
@@ -241,12 +243,11 @@ func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
 	unlock := coverThumbLocks.lock(thumbPath)
 	defer unlock()
 
-	if err := os.MkdirAll(filepath.Dir(thumbPath), 0o755); err != nil {
-		return err
+	if parentCtx != nil && parentCtx.Err() != nil {
+		return parentCtx.Err()
 	}
 
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(thumbPath), 0o755); err != nil {
 		return err
 	}
 
@@ -258,26 +259,16 @@ func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
 	tmpFile.Close()
 	_ = os.Remove(tmpPath)
 
-	ctx, cancel := context.WithTimeout(context.Background(), coverThumbTimeout)
+	baseCtx := parentCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, coverThumbTimeout)
 	defer cancel()
 
-	filter := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease", target, target)
-	cmd := exec.CommandContext(
-		ctx,
-		ffmpegPath,
-		"-y",
-		"-v", "error",
-		"-i", sourcePath,
-		"-vf", filter,
-		"-frames:v", "1",
-		"-f", "image2",
-		"-q:v", "4",
-		tmpPath,
-	)
-
-	if output, runErr := cmd.CombinedOutput(); runErr != nil {
+	if err := mediatool.ImageThumb(ctx, sourcePath, tmpPath, target, target, 85); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("ffmpeg thumbnail generation failed: %w: %s", runErr, strings.TrimSpace(string(output)))
+		return fmt.Errorf("thumbnail generation failed: %w", err)
 	}
 
 	if err := os.Rename(tmpPath, thumbPath); err != nil {
@@ -544,6 +535,9 @@ func countCbxPages(filePath, format string) (int, error) {
 }
 
 func countPdfPages(filePath string) (int, error) {
+	if meta, err := mediatool.PdfMeta(context.Background(), filePath); err == nil && meta != nil && meta.PageCount > 0 {
+		return meta.PageCount, nil
+	}
 	file, reader, err := pdf.Open(filePath)
 	if err != nil {
 		return 0, err
@@ -808,7 +802,7 @@ func ConvertBookFileHandler(w http.ResponseWriter, r *http.Request) {
 	tempFile.Close()
 	defer os.Remove(tempFilePath)
 
-	if err := convertWithCalibreContext(r.Context(), filePath, tempFilePath); err != nil {
+	if err := convertEbookContext(r.Context(), filePath, tempFilePath); err != nil {
 		log.Printf("Book conversion failed for book=%d file=%d: %v\n", bookIDInt, fileIDInt, err)
 		errorResponse(w, http.StatusInternalServerError, "Failed to convert book file")
 		return
@@ -1354,7 +1348,10 @@ func ServeCoverThumbHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := generateCoverThumb(coverPath, thumbPath, sizeName); err != nil {
+	if err := generateCoverThumb(r.Context(), coverPath, thumbPath, sizeName); err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		log.Printf("Failed to generate cover thumb for book %s (%s): %v", bookID, sizeName, err)
 		serveCoverFile(w, r, bookID, coverPath, coverUpdatedOn)
 		return

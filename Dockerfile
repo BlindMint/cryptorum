@@ -12,37 +12,48 @@ RUN go mod download
 COPY backend .
 RUN CGO_ENABLED=0 go build -o cryptorum ./cmd/server
 
-FROM debian:bookworm-slim
-ARG CALIBRE_URL=https://download.calibre-ebook.com/9.7.0/calibre-9.7.0-x86_64.txz
-ARG CALIBRE_TARBALL=calibre-9.7.0-x86_64.txz
+FROM debian:trixie-slim AS blood-build
+ARG BLOOD_VERSION=0.0.26
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    clang \
+    lld \
+    libc6-dev \
+    gzip \
+    tar \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+RUN curl -fsSL https://blood-lang.org/install.sh -o /tmp/blood-install.sh && \
+    sh /tmp/blood-install.sh --version "$BLOOD_VERSION" --root /opt/blood && \
+    rm -f /tmp/blood-install.sh
+ENV PATH="/opt/blood/bin:${PATH}"
+ENV BLOOD_CPU=generic
+WORKDIR /app/tools/cryptorum-media
+COPY tools/cryptorum-media/package.blood tools/cryptorum-media/package.lock ./
+RUN blood pkg fetch
+COPY tools/cryptorum-media/ .
+RUN blood check && blood test && blood build -o /app/cryptorum-media
+WORKDIR /app/tools/cryptorum-wasm
+COPY tools/cryptorum-wasm/ .
+RUN blood check && blood test && blood build --target wasm32-unknown-unknown --emit cdylib -o /app/cryptorum_wasm.wasm
+
+FROM debian:trixie-slim
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates \
     tzdata \
     wget \
-    xz-utils \
     p7zip-full \
     libarchive-tools \
-    ffmpeg \
-    fonts-liberation \
-    libegl1 \
-    libopengl0 \
     poppler-utils \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
-COPY calibre-cache/ /tmp/calibre-cache/
-RUN mkdir -p /opt/calibre && \
-    if [ -f "/tmp/calibre-cache/$CALIBRE_TARBALL" ]; then \
-        cp "/tmp/calibre-cache/$CALIBRE_TARBALL" /tmp/calibre.txz; \
-    else \
-        wget -O /tmp/calibre.txz "$CALIBRE_URL"; \
-    fi && \
-    tar -xJf /tmp/calibre.txz -C /opt/calibre && \
-    ln -sf "$(find /opt/calibre -type f -name ebook-convert | head -n 1)" /usr/local/bin/ebook-convert && \
-    ln -sf "$(find /opt/calibre -type f -name ebook-meta | head -n 1)" /usr/local/bin/ebook-meta && \
-    rm -rf /tmp/calibre.txz /tmp/calibre-cache
 WORKDIR /app
 COPY --from=ui-build /app/build ./static
+COPY --from=blood-build /app/cryptorum_wasm.wasm ./static/wasm/cryptorum_wasm.wasm
 COPY --from=api-build /app/cryptorum .
+COPY --from=blood-build /app/cryptorum-media /usr/local/bin/cryptorum-media
 RUN printf '%s\n' \
     '#!/bin/sh' \
     'set -eu' \

@@ -1,0 +1,123 @@
+namespace cryptorum_media
+
+priv fn build_minimal_pdf() -> Vec<u8> {
+    // Valid 2-page PDF 1.4 with /Info dictionary and plain text stream
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+
+    let offsets: Vec<u64> = []
+
+    // 1: Catalog
+    offsets.push(out.len())
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+    // 2: Pages (2 kids)
+    offsets.push(out.len())
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n")
+
+    // 3: Page 1
+    offsets.push(out.len())
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>\nendobj\n")
+
+    // 4: Page 2
+    offsets.push(out.len())
+    out.push_str("4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n")
+
+    // 5: Content stream
+    let stream = "BT /F1 12 Tf 72 720 Td (Hello Blood PDF) Tj ET"
+    offsets.push(out.len())
+    out.push_str("5 0 obj\n<< /Length ${stream.len()} >>\nstream\n$stream\nendstream\nendobj\n")
+
+    // 6: Font
+    offsets.push(out.len())
+    out.push_str("6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+
+    // 7: Info
+    offsets.push(out.len())
+    out.push_str("7 0 obj\n<< /Title (Systems Design) /Author (Grace Hopper) /Subject (Compilers) /CreationDate (D:20260401120000Z) >>\nendobj\n")
+
+    let xref_off = out.len()
+    out.push_str("xref\n0 8\n0000000000 65535 f \n")
+    for off in offsets {
+        let s = std.text.show(off)
+        for _ in 0..(10 - s.len()) { out.push_byte('0') }
+        out.push_str(s)
+        out.push_str(" 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size 8 /Root 1 0 R /Info 7 0 R >>\nstartxref\n$xref_off\n%%EOF\n")
+    out.into_vec()
+}
+
+test "pdf-meta and pdf-text parse Info dict, page count, and stream text" {
+    let raw = build_minimal_pdf()
+    let meta = probe_pdf_bytes(raw)?
+    assert meta.page_count == 2
+    assert meta.title == "Systems Design"
+    assert meta.authors.len() == 1 && meta.authors[0] == "Grace Hopper"
+    assert meta.subject == "Compilers"
+    assert meta.pub_date == "2026-04-01"
+
+    let text = extract_pdf_text_bytes(raw)?
+    assert text.contains("Hello Blood PDF")
+}
+
+test "archive-list and archive-extract handle CBT tar archives with natural sorting" {
+    let png = tiny_png_bytes()
+    let w = tar.Writer.new()
+    let out: Vec<u8> = []
+    w.write_entry(tar.Header.file("10.png", png.len()), png, mut out)?
+    w.write_entry(tar.Header.file("2.png", png.len()), png, mut out)?
+    w.write_entry(tar.Header.file("1.png", png.len()), png, mut out)?
+    w.write_entry(tar.Header.file(".DS_Store", 4), b"junk", mut out)?
+    let comic_xml = b"<ComicInfo><Title>Issue One</Title></ComicInfo>"
+    w.write_entry(tar.Header.file("ComicInfo.xml", comic_xml.len()), comic_xml, mut out)?
+    w.finish(mut out)?
+
+    let listed = list_comic_archive_bytes("issue1.cbt", out)?
+    assert listed.page_count == 3
+    assert listed.entries.len() == 4
+    assert listed.entries[0] == "1.png"
+    assert listed.entries[1] == "2.png"
+    assert listed.entries[2] == "10.png"
+    assert listed.entries[3] == "ComicInfo.xml"
+
+    let extracted = extract_comic_entry_bytes("issue1.cbt", out, "ComicInfo.xml")?
+    assert std.text.from_utf8_lossy(extracted).contains("Issue One")
+}
+
+test "archive-list and archive-extract handle CBZ zip archives" {
+    let png = tiny_png_bytes()
+    let z = zip.Archive.new()
+    z.put("ch1/page10.png", png, .Deflated)?
+    z.put("ch1/page2.png", png, .Deflated)?
+    z.put("__MACOSX/._page2.png", png, .Deflated)?
+    let cbz = z.to_bytes()
+
+    let listed = list_comic_archive_bytes("vol1.cbz", cbz)?
+    assert listed.page_count == 2
+    assert listed.entries[0] == "ch1/page2.png"
+    assert listed.entries[1] == "ch1/page10.png"
+
+    let page_bytes = extract_comic_entry_bytes("vol1.cbz", cbz, "ch1/page2.png")?
+    assert sniff_image_mime(page_bytes) is .Some(("png", "image/png"))
+}
+
+test "batch worker handles ping, pdf-meta, archive-list, and malformed requests" {
+    let raw_pdf = build_minimal_pdf()
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/doc.pdf", raw_pdf)?
+
+        let pong = handle_batch_line("{\"op\":\"ping\"}")
+        assert pong.ok && pong.text == "pong"
+
+        let pdf_resp = handle_batch_line("{\"op\":\"pdf-meta\",\"input\":\"/doc.pdf\"}")
+        assert pdf_resp.ok
+        assert pdf_resp.pdf_meta is .Some(m) && m.page_count == 2 && m.title == "Systems Design"
+
+        let bad_op = handle_batch_line("{\"op\":\"nope\"}")
+        assert !bad_op.ok && bad_op.error.contains("unknown batch op")
+
+        let bad_json = handle_batch_line("{broken")
+        assert !bad_json.ok && bad_json.error.contains("invalid request JSON")
+    }
+}

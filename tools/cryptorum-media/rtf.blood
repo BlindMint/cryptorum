@@ -1,0 +1,307 @@
+namespace cryptorum_media
+
+@derive(Copy)
+priv struct RtfState {
+    skip: bool
+    uc: u64
+    info_field: u8
+    bold: bool
+    italic: bool
+}
+
+// info_field: 0 = none, 1 = title, 2 = author
+
+pub fn read_rtf(data: [u8], fallback_title: str) -> BookDoc fails { MediaError } {
+    if data.len() < 5 || !bytes_starts_with(data, b"{\\rtf") {
+        fail .InvalidFormat("file does not start with {\\rtf")
+    }
+    let meta = BookMeta {}
+    let text_out = std.bytes.Bytes.with_capacity(data.len() / 2 + 256)
+    let title_buf = std.bytes.Bytes.new()
+    let author_buf = std.bytes.Bytes.new()
+
+    let stack: Vec<RtfState> = []
+    let cur = RtfState { skip: false, uc: 1, info_field: 0, bold: false, italic: false }
+    let n = data.len()
+    let i: u64 = 0
+    let just_opened_group = false
+    let skip_chars_after_u: u64 = 0
+
+    while i < n {
+        let b = data[i]
+        if b == '{' {
+            stack.push(cur)
+            just_opened_group = true
+            i += 1
+            continue
+        }
+        if b == '}' {
+            if !stack.is_empty() {
+                cur = stack[stack.len() - 1]
+                stack.truncate(stack.len() - 1)
+            }
+            just_opened_group = false
+            i += 1
+            continue
+        }
+        if b == '\r' || b == '\n' {
+            i += 1
+            continue
+        }
+        if b == '\\' {
+            i += 1
+            if i >= n { break }
+            let next_b = data[i]
+            if next_b == '*' && just_opened_group {
+                cur.skip = true
+                just_opened_group = false
+                i += 1
+                continue
+            }
+            just_opened_group = false
+            if next_b == '\\' || next_b == '{' || next_b == '}' {
+                if skip_chars_after_u > 0 {
+                    skip_chars_after_u -= 1
+                } else {
+                    rtf_emit_byte(cur, next_b, mut text_out, mut title_buf, mut author_buf)
+                }
+                i += 1
+                continue
+            }
+            if next_b == '~' {
+                rtf_emit_byte(cur, ' ', mut text_out, mut title_buf, mut author_buf)
+                i += 1
+                continue
+            }
+            if next_b == '-' || next_b == '_' {
+                if next_b == '_' {
+                    rtf_emit_byte(cur, '-', mut text_out, mut title_buf, mut author_buf)
+                }
+                i += 1
+                continue
+            }
+            if next_b == '\'' {
+                // Hex-escaped byte \'hh
+                i += 1
+                if i + 2 <= n {
+                    let h1 = std.enc.hex_nibble(data[i])
+                    let h2 = std.enc.hex_nibble(data[i + 1])
+                    if h1 is .Some(n1) && h2 is .Some(n2) {
+                        let byte_val: u8 = (n1 << 4) | n2
+                        if skip_chars_after_u > 0 {
+                            skip_chars_after_u -= 1
+                        } else {
+                            let s = decode_cp1252([byte_val])
+                            rtf_emit_str(cur, s, mut text_out, mut title_buf, mut author_buf)
+                        }
+                    }
+                    i += 2
+                }
+                continue
+            }
+            if next_b == '\r' || next_b == '\n' {
+                rtf_emit_str(cur, "\n\n", mut text_out, mut title_buf, mut author_buf)
+                i += 1
+                continue
+            }
+            // Control word: [a-zA-Z]+ optionally followed by -?[0-9]+ and optional single space
+            if (next_b >= 'a' && next_b <= 'z') || (next_b >= 'A' && next_b <= 'Z') {
+                let w_start = i
+                while i < n && ((data[i] >= 'a' && data[i] <= 'z') || (data[i] >= 'A' && data[i] <= 'Z')) {
+                    i += 1
+                }
+                let word = std.text.from_utf8_lossy(data[w_start..i])
+                let has_param = false
+                let neg = false
+                if i < n && data[i] == '-' {
+                    neg = true
+                    i += 1
+                }
+                let num_start = i
+                let num_val: i64 = 0
+                while i < n && data[i] >= '0' && data[i] <= '9' {
+                    has_param = true
+                    num_val = num_val * 10 + (data[i] - '0').to_i64()
+                    i += 1
+                }
+                if neg { num_val = -num_val }
+                let _ = num_start
+                if i < n && data[i] == ' ' {
+                    i += 1
+                }
+
+                if is_rtf_skip_destination(word) {
+                    cur.skip = true
+                } else if word == "title" && stack.len() >= 1 {
+                    cur.skip = false
+                    cur.info_field = 1
+                } else if word == "author" && stack.len() >= 1 {
+                    cur.skip = false
+                    cur.info_field = 2
+                } else if word == "uc" && has_param && num_val >= 0 {
+                    cur.uc = num_val.to_u64()
+                } else if word == "u" && has_param {
+                    let cp: u32 = if num_val < 0 {
+                        (num_val + 65536).to_u32()
+                    } else {
+                        num_val.to_u32()
+                    }
+                    if cp > 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF) {
+                        let sb = std.bytes.Bytes.with_capacity(4)
+                        let _ = sb.push_scalar(cp)
+                        rtf_emit_str(cur, sb.into_str_lossy(), mut text_out, mut title_buf, mut author_buf)
+                    }
+                    skip_chars_after_u = cur.uc
+                } else if word == "par" || word == "sect" || word == "page" {
+                    rtf_emit_str(cur, "\n\n", mut text_out, mut title_buf, mut author_buf)
+                } else if word == "line" {
+                    rtf_emit_byte(cur, '\n', mut text_out, mut title_buf, mut author_buf)
+                } else if word == "tab" {
+                    rtf_emit_byte(cur, ' ', mut text_out, mut title_buf, mut author_buf)
+                } else if word == "emdash" {
+                    rtf_emit_str(cur, "—", mut text_out, mut title_buf, mut author_buf)
+                } else if word == "endash" {
+                    rtf_emit_str(cur, "–", mut text_out, mut title_buf, mut author_buf)
+                } else if word == "lquote" {
+                    rtf_emit_str(cur, "‘", mut text_out, mut title_buf, mut author_buf)
+                } else if word == "rquote" {
+                    rtf_emit_str(cur, "’", mut text_out, mut title_buf, mut author_buf)
+                } else if word == "ldblquote" {
+                    rtf_emit_str(cur, "“", mut text_out, mut title_buf, mut author_buf)
+                } else if word == "rdblquote" {
+                    rtf_emit_str(cur, "”", mut text_out, mut title_buf, mut author_buf)
+                } else if word == "bullet" {
+                    rtf_emit_str(cur, "•", mut text_out, mut title_buf, mut author_buf)
+                }
+                continue
+            }
+            // Unknown control symbol
+            i += 1
+            continue
+        }
+
+        just_opened_group = false
+        if skip_chars_after_u > 0 {
+            skip_chars_after_u -= 1
+            i += 1
+            continue
+        }
+        rtf_emit_byte(cur, b, mut text_out, mut title_buf, mut author_buf)
+        i += 1
+    }
+
+    let parsed_title = (title_buf.to_str() ?? "").trim()
+    let parsed_author = (author_buf.to_str() ?? "").trim()
+    meta.title = if !parsed_title.is_empty() { parsed_title } else { fallback_title.clone() }
+    if !parsed_author.is_empty() {
+        dedup_push(mut meta.authors, parsed_author)
+    }
+
+    let plain = normalize_paragraphs(text_out.into_str_lossy())
+    let chapters = plain_text_to_chapters(plain, meta.title)
+
+    BookDoc {
+        meta: meta
+        chapters: chapters
+        css: ""
+        assets: []
+        cover: .None
+    }
+}
+
+priv fn is_rtf_skip_destination(word: str) -> bool {
+    word == "fonttbl" || word == "colortbl" || word == "stylesheet" ||
+    word == "info" || word == "pict" || word == "object" ||
+    word == "header" || word == "footer" || word == "headerl" ||
+    word == "headerr" || word == "footerl" || word == "footerr" ||
+    word == "listtable" || word == "listoverridetable" ||
+    word == "revtbl" || word == "rsidtbl" || word == "generator" ||
+    word == "themedata" || word == "colorschememapping" ||
+    word == "datastore" || word == "xmlnstbl" || word == "mmathPr" ||
+    word == "latentstyles" || word == "fldinst"
+}
+
+priv fn rtf_emit_byte(st: RtfState, b: u8, mut text_out: std.bytes.Bytes, mut title_buf: std.bytes.Bytes, mut author_buf: std.bytes.Bytes) {
+    if st.info_field == 1 {
+        title_buf.push_byte(b)
+    } else if st.info_field == 2 {
+        author_buf.push_byte(b)
+    } else if !st.skip {
+        text_out.push_byte(b)
+    }
+}
+
+priv fn rtf_emit_str(st: RtfState, s: str, mut text_out: std.bytes.Bytes, mut title_buf: std.bytes.Bytes, mut author_buf: std.bytes.Bytes) {
+    if st.info_field == 1 {
+        title_buf.push_str(s)
+    } else if st.info_field == 2 {
+        author_buf.push_str(s)
+    } else if !st.skip {
+        text_out.push_str(s)
+    }
+}
+
+pub fn write_rtf(doc: BookDoc) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(4096)
+    out.push_str("{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1\n")
+    out.push_str("{\\fonttbl{\\f0 Georgia;}}\n")
+    out.push_str("{\\info")
+    if !doc.meta.title.trim().is_empty() {
+        out.push_str("{\\title ")
+        push_rtf_escaped(mut out, doc.meta.title.trim())
+        out.push_byte('}')
+    }
+    if !doc.meta.authors.is_empty() {
+        out.push_str("{\\author ")
+        push_rtf_escaped(mut out, std.text.join(doc.meta.authors, ", "))
+        out.push_byte('}')
+    }
+    out.push_str("}\n\\f0\\fs24\n")
+
+    for chap in doc.chapters {
+        if !chap.title.trim().is_empty() {
+            out.push_str("\\pard\\sb240\\sa120{\\b\\fs32 ")
+            push_rtf_escaped(mut out, chap.title.trim())
+            out.push_str("}\\par\n")
+        }
+        let plain = strip_html_to_text(chap.html)
+        let paras = plain.split("\n\n")
+        for para in paras {
+            let trimmed = para.trim()
+            if trimmed.is_empty() { continue }
+            out.push_str("\\pard\\sa160 ")
+            push_rtf_escaped(mut out, trimmed)
+            out.push_str("\\par\n")
+        }
+    }
+    out.push_str("}\n")
+    out.into_vec()
+}
+
+priv fn push_rtf_escaped(mut out: std.bytes.Bytes, s: str) {
+    for cp in s.chars() {
+        if cp == '\\' || cp == '{' || cp == '}' {
+            out.push_byte('\\')
+            out.push_byte(cp.to_u8())
+        } else if cp == '\n' {
+            out.push_str("\\line ")
+        } else if cp >= 0x20 && cp < 0x7F {
+            out.push_byte(cp.to_u8())
+        } else if cp <= 0xFFFF {
+            let signed: i64 = if cp <= 0x7FFF { cp.to_i64() } else { cp.to_i64() - 65536 }
+            out.push_str("\\u")
+            out.push_i64(signed)
+            out.push_byte('?')
+        } else {
+            // UTF-16 surrogate pair for codepoints > U+FFFF
+            let adj = cp - 0x10000
+            let hi: i64 = (0xD800 + (adj >> 10)).to_i64() - 65536
+            let lo: i64 = (0xDC00 + (adj & 0x3FF)).to_i64() - 65536
+            out.push_str("\\u")
+            out.push_i64(hi)
+            out.push_str("?\\u")
+            out.push_i64(lo)
+            out.push_byte('?')
+        }
+    }
+}

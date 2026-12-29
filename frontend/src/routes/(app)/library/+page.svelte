@@ -55,8 +55,13 @@
 	let gridStyle = $derived(viewMode === 'grid' ? getResponsiveGridStyle(responsiveGridLayout) : '');
 		let libraryCoverThumbSize = $derived(getLibraryCoverThumbSize(responsiveGridColumns));
 		let booksFetchController: AbortController | null = null;
+		let filterOptionsController: AbortController | null = null;
 		let booksFetchSeq = 0;
 		let filterOptionsSeq = 0;
+		let loadedFilterOptionsUrl = '';
+		let filterOptionsLoading = $state(false);
+		const FILTER_OPTIONS_CACHE_TTL_MS = 30000;
+		const filterOptionsCache = new Map<string, { fetchedAt: number; data: any }>();
 		let showSettingsMenu = $state(false);
 		let formatOnCover = $state(true);
 		let progressChipOnCover = $state(true);
@@ -487,21 +492,52 @@
 		}
 	}
 
-	async function fetchFilterOptions() {
+	function applyFilterOptionsData(data: any) {
+		availableAuthors = data.authors ?? [];
+		availableSeries = data.series ?? [];
+		availableTags = data.tags ?? [];
+		availableFormats = data.formats ?? [];
+		availablePublishers = data.publishers ?? [];
+		availableLanguages = data.languages ?? [];
+	}
+
+	function invalidateFilterOptionsCache() {
+		filterOptionsCache.clear();
+		loadedFilterOptionsUrl = '';
+	}
+
+	async function fetchFilterOptions(force: boolean = false) {
+		const url = buildFilterOptionsUrl();
+		if (!force && url === loadedFilterOptionsUrl) return;
+
+		if (!force) {
+			const cached = filterOptionsCache.get(url);
+			if (cached && Date.now() - cached.fetchedAt < FILTER_OPTIONS_CACHE_TTL_MS) {
+				applyFilterOptionsData(cached.data);
+				loadedFilterOptionsUrl = url;
+				return;
+			}
+		}
+
 		const seq = ++filterOptionsSeq;
+		filterOptionsController?.abort();
+		filterOptionsController = new AbortController();
+		filterOptionsLoading = true;
 		try {
-			const res = await fetch(buildFilterOptionsUrl());
+			const res = await fetch(url, { signal: filterOptionsController.signal });
 			if (seq !== filterOptionsSeq || !res.ok) return;
 			const data = await res.json();
 			if (seq !== filterOptionsSeq) return;
-			availableAuthors = data.authors ?? [];
-			availableSeries = data.series ?? [];
-			availableTags = data.tags ?? [];
-			availableFormats = data.formats ?? [];
-			availablePublishers = data.publishers ?? [];
-			availableLanguages = data.languages ?? [];
+			filterOptionsCache.set(url, { fetchedAt: Date.now(), data });
+			applyFilterOptionsData(data);
+			loadedFilterOptionsUrl = url;
 		} catch (e) {
+			if (e instanceof DOMException && e.name === 'AbortError') return;
 			console.error('Failed to fetch filter options:', e);
+		} finally {
+			if (seq === filterOptionsSeq) {
+				filterOptionsLoading = false;
+			}
 		}
 	}
 
@@ -536,7 +572,15 @@
 		sortBy = getSortByForUrl($page.url);
 		sortDir = getSortDirForUrl($page.url);
 		fetchBooks(true);
-		fetchFilterOptions();
+		if (showFilterPanel) {
+			void fetchFilterOptions();
+		}
+	});
+
+	$effect(() => {
+		if (showFilterPanel) {
+			void fetchFilterOptions();
+		}
 	});
 
 	$effect(() => {
@@ -566,6 +610,10 @@
 	}
 
 	beforeNavigate(({ to }) => {
+		if (!to?.url || to.url.pathname !== '/library') {
+			booksFetchController?.abort();
+			filterOptionsController?.abort();
+		}
 		if (selectedBooks.size === 0) return;
 		if (!to?.url) {
 			clearBulkSelectionState();
@@ -664,9 +712,6 @@
 
 	onMount(() => {
 		restoreBulkSelectionState();
-		fetchLibraryName();
-		fetchBooks(true);
-		fetchFilterOptions();
 		gridScale.init();
 		showFormatOnCover.init();
 		showProgressChipOnCover.init();
@@ -679,6 +724,8 @@
 		updateFilterPanelBackdrop(filterPanelBackdropMedia);
 		filterPanelBackdropMedia.addEventListener('change', updateFilterPanelBackdrop);
 		return () => {
+			booksFetchController?.abort();
+			filterOptionsController?.abort();
 			filterPanelBackdropMedia.removeEventListener('change', updateFilterPanelBackdrop);
 			if (backgroundRefreshTimer !== null) {
 				window.clearTimeout(backgroundRefreshTimer);
@@ -716,7 +763,11 @@
 				await appActivity.refresh();
 				scanMessage = 'Scan started. Updating automatically...';
 				setTimeout(async () => {
+					invalidateFilterOptionsCache();
 					await fetchBooks(true);
+					if (showFilterPanel) {
+						await fetchFilterOptions(true);
+					}
 					scanMessage = '';
 					scanning = false;
 				}, 5000);
@@ -754,9 +805,12 @@
 
 	async function handleLibrarySaved(result: { library: any; isEditing: boolean; foldersChanged: boolean; scopeChanged: boolean }) {
 		closeLibraryModal();
+		invalidateFilterOptionsCache();
 		await fetchLibraryName();
 		await fetchBooks(true);
-		await fetchFilterOptions();
+		if (showFilterPanel) {
+			await fetchFilterOptions(true);
+		}
 		if ((window as any).refreshSidebar) {
 			(window as any).refreshSidebar();
 		}
@@ -1169,7 +1223,11 @@
 			}
 
 			if (res.ok) {
+				invalidateFilterOptionsCache();
 				await fetchBooks(true);
+				if (showFilterPanel) {
+					await fetchFilterOptions(true);
+				}
 				deselectAll();
 			} else {
 				console.error('Failed to delete books');
@@ -1719,6 +1777,7 @@
 		isPublisherSelected={isPublisherSelected}
 		isLanguageSelected={isLanguageSelected}
 		isStatusSelected={isStatusSelected}
+		loading={filterOptionsLoading}
 		open={showFilterPanel}
 		showBackdrop={filterPanelBackdrop}
 	/>
@@ -2120,7 +2179,11 @@
 			filterParams={selectAllMode === 'filtered' ? getCurrentFilterParams() : null}
 			selectionCount={getSelectionCount()}
 			onClose={() => { showBulkMetadataEdit = false; bulkMetadataEditBookIds = []; }}
-			onSaved={() => fetchBooks(true)}
+			onSaved={() => {
+				invalidateFilterOptionsCache();
+				void fetchBooks(true);
+				if (showFilterPanel) void fetchFilterOptions(true);
+			}}
 		/>
 	{/if}
 
@@ -2130,7 +2193,11 @@
 			bookIds={bulkMetadataLookupBookIds}
 			initialJob={metadataLookupJob}
 			onClose={() => { showBulkMetadataReview = false; bulkMetadataLookupBookIds = []; metadataLookupJob = null; }}
-			onApplied={async () => fetchBooks(true)}
+			onApplied={async () => {
+				invalidateFilterOptionsCache();
+				await fetchBooks(true);
+				if (showFilterPanel) await fetchFilterOptions(true);
+			}}
 		/>
 	{/if}
 

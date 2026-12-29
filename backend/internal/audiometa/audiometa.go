@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
+
+	"cryptorum/internal/mediatool"
 )
 
 var supportedFormats = map[string]bool{
-	"mp3": true, "m4a": true, "m4b": true, "flac": true, "ogg": true, "wav": true,
+	"mp3": true, "m4a": true, "m4b": true, "flac": true, "ogg": true, "opus": true, "wav": true,
 }
 
 type Chapter struct {
@@ -43,76 +44,58 @@ func Supported(format string) bool {
 }
 
 func Probe(path string) (Metadata, error) {
-	if _, err := exec.LookPath("ffprobe"); err != nil {
-		return Metadata{}, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", path).Output()
+	return ProbeContext(context.Background(), path)
+}
+
+func ProbeContext(ctx context.Context, path string) (Metadata, error) {
+	probed, err := mediatool.AudioProbe(ctx, path, "")
 	if err != nil {
 		return Metadata{}, err
 	}
-	var parsed struct {
-		Format struct {
-			Duration string            `json:"duration"`
-			Tags     map[string]string `json:"tags"`
-		} `json:"format"`
-		Streams []struct {
-			Tags map[string]string `json:"tags"`
-		} `json:"streams"`
-		Chapters []struct {
-			Start string            `json:"start_time"`
-			End   string            `json:"end_time"`
-			Tags  map[string]string `json:"tags"`
-		} `json:"chapters"`
-	}
-	if err := json.Unmarshal(output, &parsed); err != nil {
-		return Metadata{}, err
-	}
-	tags := map[string]string{}
-	for _, stream := range parsed.Streams {
-		for key, value := range lowerTags(stream.Tags) {
-			if value != "" && tags[key] == "" {
-				tags[key] = value
-			}
-		}
-	}
-	for key, value := range lowerTags(parsed.Format.Tags) {
-		if value != "" {
-			tags[key] = value
-		}
-	}
 	metadata := Metadata{
-		Title:       tags["title"],
-		Artists:     splitList(first(tags["artist"], tags["author"], tags["composer"])),
-		AlbumArtist: tags["album_artist"],
-		Album:       tags["album"],
-		TrackNumber: parseNumber(tags["track"]),
-		DiscNumber:  parseNumber(tags["disc"]),
-		ReleaseDate: first(tags["date"], tags["year"]),
-		Genre:       tags["genre"],
-		ShowTitle:   first(tags["show"], tags["podcast"]),
-		PublishedAt: first(tags["creation_time"], tags["date"]),
+		Title:       strings.TrimSpace(probed.Title),
+		Artists:     probed.Artists,
+		AlbumArtist: strings.TrimSpace(probed.AlbumArtist),
+		Album:       strings.TrimSpace(probed.Album),
+		ReleaseDate: strings.TrimSpace(probed.ReleaseDate),
+		Genre:       strings.TrimSpace(probed.Genre),
+		Duration:    probed.DurationSeconds,
+		ShowTitle:   strings.TrimSpace(probed.ShowTitle),
+		PublishedAt: first(probed.PublishedAt, probed.ReleaseDate),
 	}
-	metadata.EpisodeNumber = parseNumber(first(tags["episode_id"], tags["episode_sort"], tags["episode"]))
-	metadata.Duration, _ = strconv.ParseFloat(parsed.Format.Duration, 64)
-	for index, chapter := range parsed.Chapters {
-		start, startErr := strconv.ParseFloat(chapter.Start, 64)
-		end, endErr := strconv.ParseFloat(chapter.End, 64)
-		if startErr != nil || endErr != nil || end <= start {
+	if metadata.Artists == nil {
+		metadata.Artists = []string{}
+	}
+	if probed.TrackNumber > 0 {
+		v := probed.TrackNumber
+		metadata.TrackNumber = &v
+	}
+	if probed.DiscNumber > 0 {
+		v := probed.DiscNumber
+		metadata.DiscNumber = &v
+	}
+	if probed.EpisodeNumber > 0 {
+		v := probed.EpisodeNumber
+		metadata.EpisodeNumber = &v
+	}
+	for index, chapter := range probed.Chapters {
+		if chapter.End <= chapter.Start {
 			continue
 		}
-		chapterTags := lowerTags(chapter.Tags)
-		title := chapterTags["title"]
+		title := strings.TrimSpace(chapter.Title)
 		if title == "" {
 			title = fmt.Sprintf("Chapter %d", index+1)
 		}
-		metadata.Chapters = append(metadata.Chapters, Chapter{Title: title, Start: start, End: end})
+		metadata.Chapters = append(metadata.Chapters, Chapter{Title: title, Start: chapter.Start, End: chapter.End})
 	}
 	return metadata, nil
 }
 
 func SyncFile(db *sql.DB, ownerID, bookID, fileID int64, path, format, sourceHash string) error {
+	return SyncFileContext(context.Background(), db, ownerID, bookID, fileID, path, format, sourceHash)
+}
+
+func SyncFileContext(ctx context.Context, db *sql.DB, ownerID, bookID, fileID int64, path, format, sourceHash string) error {
 	if !Supported(format) {
 		return nil
 	}
@@ -125,9 +108,9 @@ func SyncFile(db *sql.DB, ownerID, bookID, fileID int64, path, format, sourceHas
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	metadata, probeErr := Probe(path)
+	metadata, probeErr := ProbeContext(ctx, path)
 	storedSourceHash := sourceHash
-	metadataSource := "ffprobe"
+	metadataSource := "cryptorum-media"
 	if probeErr != nil {
 		storedSourceHash = ""
 		metadataSource = "fallback"

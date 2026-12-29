@@ -1,0 +1,329 @@
+namespace cryptorum_media
+
+pub fn read_txt(data: [u8], fallback_title: str) -> BookDoc {
+    let text = decode_text_bytes(data, false)
+    let chapters = plain_text_to_chapters(text, fallback_title)
+    BookDoc {
+        meta: BookMeta { title: fallback_title.clone() }
+        chapters: chapters
+        css: ""
+        assets: []
+        cover: .None
+    }
+}
+
+pub fn read_html(data: [u8], fallback_title: str) -> BookDoc {
+    let raw = decode_text_bytes(data, false)
+    let html_title = extract_html_title(raw)
+    let title = if !html_title.is_empty() { html_title } else { fallback_title.clone() }
+    let body = extract_html_body(raw)
+    let chapters: Vec<Chapter> = []
+    if !body.trim().is_empty() {
+        chapters.push(Chapter {
+            id: "chapter-1"
+            title: title.clone()
+            html: body
+        })
+    }
+    BookDoc {
+        meta: BookMeta { title: title }
+        chapters: chapters
+        css: ""
+        assets: []
+        cover: .None
+    }
+}
+
+priv fn extract_html_title(doc: str) -> str {
+    let open = find_bytes_ci_from(doc, "<title", 0)
+    if open >= doc.len() { return "" }
+    let start = find_tag_close(doc, open + 6)
+    if start >= doc.len() { return "" }
+    let close = find_bytes_ci_from(doc, "</title", start + 1)
+    if close >= doc.len() { return "" }
+    let slice: view str = doc[start + 1..close]
+    decode_html_entities(slice.trim()).trim()
+}
+
+pub fn read_docx(data: [u8], fallback_title: str) -> BookDoc fails { MediaError } {
+    let opts = book_zip_options()
+    let archive = zip.Archive.from_bytes_with(data, opts) catch {
+        e => fail .InvalidFormat("invalid docx zip: $e")
+    }
+    let meta = BookMeta {}
+    let core_bytes = archive.bytes("docProps/core.xml", opts) ?? []
+    if !core_bytes.is_empty() {
+        parse_ooxml_core_meta(core_bytes, mut meta)
+    }
+    if meta.title.is_empty() {
+        meta.title = fallback_title.clone()
+    }
+
+    let doc_bytes = archive.bytes("word/document.xml", opts) catch {
+        e => fail .InvalidFormat("missing word/document.xml in docx: $e")
+    }
+    let html_buf = std.bytes.Bytes.with_capacity(doc_bytes.len() / 2 + 256)
+    let para_buf = std.bytes.Bytes.new()
+    let in_para = false
+    let in_t = false
+    let is_heading = false
+
+    let sc = xml.Scanner.new()
+    sc.push(doc_bytes)
+    sc.finish()
+    loop () {
+        let .Ok(step) = try sc.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if local == "p" {
+                            in_para = true
+                            is_heading = false
+                            para_buf.clear()
+                        } else if in_para && local == "t" {
+                            in_t = true
+                        }
+                    }
+                    .EmptyTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if in_para && local == "pstyle" {
+                            if token.attr(buf, "val") is .Some(a) {
+                                let v = ascii_lower(a.value(buf))
+                                if v.starts_with("heading") || v == "title" {
+                                    is_heading = true
+                                }
+                            }
+                        } else if in_para && local == "br" {
+                            para_buf.push_str("<br/>")
+                        } else if in_para && local == "tab" {
+                            para_buf.push_byte(' ')
+                        }
+                    }
+                    .Text | .Cdata => {
+                        if in_para && in_t {
+                            let dec = std.bytes.Bytes.new()
+                            xml.decode_into(token.content(buf), mut dec)
+                            xml.escape_text(mut para_buf, dec.into_str_lossy())
+                        }
+                    }
+                    .EndTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if local == "t" {
+                            in_t = false
+                        } else if local == "p" && in_para {
+                            in_para = false
+                            let p = (para_buf.to_str() ?? "").trim()
+                            if !p.is_empty() {
+                                if is_heading {
+                                    html_buf.push_str("<h2>")
+                                    html_buf.push_str(p)
+                                    html_buf.push_str("</h2>\n")
+                                } else {
+                                    html_buf.push_str("<p>")
+                                    html_buf.push_str(p)
+                                    html_buf.push_str("</p>\n")
+                                }
+                            }
+                            para_buf.clear()
+                        }
+                    }
+                    _ => {}
+                }
+                continue()
+            }
+            .NeedMore | .Eof => break
+        }
+    }
+
+    let body = html_buf.into_str_lossy()
+    let chapters: Vec<Chapter> = []
+    if !body.trim().is_empty() {
+        chapters.push(Chapter {
+            id: "chapter-1"
+            title: meta.title.clone()
+            html: body
+        })
+    }
+    BookDoc {
+        meta: meta
+        chapters: chapters
+        css: ""
+        assets: []
+        cover: .None
+    }
+}
+
+pub fn read_odt(data: [u8], fallback_title: str) -> BookDoc fails { MediaError } {
+    let opts = book_zip_options()
+    let archive = zip.Archive.from_bytes_with(data, opts) catch {
+        e => fail .InvalidFormat("invalid odt zip: $e")
+    }
+    let meta = BookMeta {}
+    let meta_bytes = archive.bytes("meta.xml", opts) ?? []
+    if !meta_bytes.is_empty() {
+        parse_ooxml_core_meta(meta_bytes, mut meta)
+    }
+    if meta.title.is_empty() {
+        meta.title = fallback_title.clone()
+    }
+
+    let content_bytes = archive.bytes("content.xml", opts) catch {
+        e => fail .InvalidFormat("missing content.xml in odt: $e")
+    }
+    let html_buf = std.bytes.Bytes.with_capacity(content_bytes.len() / 2 + 256)
+    let para_buf = std.bytes.Bytes.new()
+    let in_block = false
+    let is_heading = false
+
+    let sc = xml.Scanner.new()
+    sc.push(content_bytes)
+    sc.finish()
+    loop () {
+        let .Ok(step) = try sc.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if local == "h" || local == "p" {
+                            in_block = true
+                            is_heading = local == "h"
+                            para_buf.clear()
+                        }
+                    }
+                    .EmptyTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if in_block && (local == "s" || local == "tab") {
+                            para_buf.push_byte(' ')
+                        } else if in_block && local == "line-break" {
+                            para_buf.push_str("<br/>")
+                        }
+                    }
+                    .Text | .Cdata => {
+                        if in_block {
+                            let dec = std.bytes.Bytes.new()
+                            xml.decode_into(token.content(buf), mut dec)
+                            xml.escape_text(mut para_buf, dec.into_str_lossy())
+                        }
+                    }
+                    .EndTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if (local == "h" || local == "p") && in_block {
+                            in_block = false
+                            let p = (para_buf.to_str() ?? "").trim()
+                            if !p.is_empty() {
+                                if is_heading {
+                                    html_buf.push_str("<h2>")
+                                    html_buf.push_str(p)
+                                    html_buf.push_str("</h2>\n")
+                                } else {
+                                    html_buf.push_str("<p>")
+                                    html_buf.push_str(p)
+                                    html_buf.push_str("</p>\n")
+                                }
+                            }
+                            para_buf.clear()
+                        }
+                    }
+                    _ => {}
+                }
+                continue()
+            }
+            .NeedMore | .Eof => break
+        }
+    }
+
+    let body = html_buf.into_str_lossy()
+    let chapters: Vec<Chapter> = []
+    if !body.trim().is_empty() {
+        chapters.push(Chapter {
+            id: "chapter-1"
+            title: meta.title.clone()
+            html: body
+        })
+    }
+    BookDoc {
+        meta: meta
+        chapters: chapters
+        css: ""
+        assets: []
+        cover: .None
+    }
+}
+
+priv fn parse_ooxml_core_meta(data: [u8], mut meta: BookMeta) {
+    let sc = xml.Scanner.new()
+    sc.push(data)
+    sc.finish()
+    let cur_tag: str = ""
+    let buf_text = std.bytes.Bytes.new()
+    loop () {
+        let .Ok(step) = try sc.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        cur_tag = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        buf_text.clear()
+                    }
+                    .Text | .Cdata => {
+                        if !cur_tag.is_empty() {
+                            xml.decode_into(token.content(buf), mut buf_text)
+                        }
+                    }
+                    .EndTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if local == cur_tag && !cur_tag.is_empty() {
+                            let val = (buf_text.to_str() ?? "").trim()
+                            if !val.is_empty() {
+                                if cur_tag == "title" && meta.title.is_empty() {
+                                    meta.title = val
+                                } else if cur_tag == "creator" {
+                                    dedup_push(mut meta.authors, val)
+                                } else if cur_tag == "description" && meta.description.is_empty() {
+                                    meta.description = val
+                                } else if cur_tag == "language" && meta.language.is_empty() {
+                                    meta.language = val
+                                } else if cur_tag == "subject" {
+                                    dedup_push(mut meta.tags, val)
+                                }
+                            }
+                            cur_tag = ""
+                            buf_text.clear()
+                        }
+                    }
+                    _ => {}
+                }
+                continue()
+            }
+            .NeedMore | .Eof => break
+        }
+    }
+}
+
+pub fn read_pdf_input(data: [u8], fallback_title: str) -> BookDoc fails { MediaError } {
+    let doc = pdf.parse_doc(data) catch {
+        e => fail .InvalidFormat("failed to parse PDF: ${pdf.format_pdf_error(e)}")
+    }
+    let pages = pdf.collect_pages(data, mut doc) catch {
+        e => fail .InvalidFormat("failed to collect PDF pages: ${pdf.format_pdf_error(e)}")
+    }
+    let out = std.bytes.Bytes.with_capacity(4096)
+    pdf.extract_all_text(data, mut doc, pages, mut out) catch {
+        e => fail .InvalidFormat("failed to extract PDF text: ${pdf.format_pdf_error(e)}")
+    }
+    let text = out.into_str_lossy()
+    let chapters = plain_text_to_chapters(text, fallback_title)
+    BookDoc {
+        meta: BookMeta { title: fallback_title.clone() }
+        chapters: chapters
+        css: ""
+        assets: []
+        cover: .None
+    }
+}

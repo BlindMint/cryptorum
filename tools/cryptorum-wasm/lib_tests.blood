@@ -1,0 +1,79 @@
+namespace cryptorum_wasm
+
+priv fn read_u32_le(buf: [u8], at: u64) -> u32 {
+    buf[at].to_u32() |
+    (buf[at + 1].to_u32() << 8) |
+    (buf[at + 2].to_u32() << 16) |
+    (buf[at + 3].to_u32() << 24)
+}
+
+test "speed_tokenize splits words, computes paragraphs, and matches FNV-1a fingerprint" {
+    let text = "Hello,\tworld!\n\nThis is a test — with unicode “quotes”."
+    let input = std.bytes.of_str(text)
+    let out: Vec<u8> = Vec.filled(512, 0)
+    let written = speed_tokenize(input, mut out)
+    assert written != SPEED_OVERFLOW && written > 20
+
+    assert read_u32_le(out, 0) == SPEED_MAGIC
+    assert read_u32_le(out, 4) == 10 // Hello, world! This is a test — with unicode “quotes”.
+    assert read_u32_le(out, 8) == 1 // 1 paragraph
+    let words_len = read_u32_le(out, 16).to_u64()
+    let words_str = std.text.from_utf8_lossy(out[20..20 + words_len])
+    assert words_str.contains("Hello,\u{1f}world!")
+    assert words_str.contains("“quotes”.")
+
+    let p_off = 20 + words_len
+    assert read_u32_le(out, p_off) == 0
+    assert read_u32_le(out, p_off + 4) == 10
+}
+
+test "speed_tokenize breaks paragraphs on sentence boundary >= 45 words and hard cap at 100" {
+    let sb = std.bytes.Bytes.new()
+    for i in 0..45 {
+        if i > 0 { sb.push_byte(' ') }
+        sb.push_str("word")
+    }
+    sb.push_str(". Next sentence begins here.")
+    let input = sb.into_vec()
+    let out: Vec<u8> = Vec.filled(2048, 0)
+    let written = speed_tokenize(input, mut out)
+    assert written != SPEED_OVERFLOW
+    assert read_u32_le(out, 4) == 49
+    assert read_u32_le(out, 8) == 2
+
+    let words_len = read_u32_le(out, 16).to_u64()
+    let p_off = 20 + words_len
+    assert read_u32_le(out, p_off) == 0 && read_u32_le(out, p_off + 4) == 45
+    assert read_u32_le(out, p_off + 8) == 45 && read_u32_le(out, p_off + 12) == 49
+}
+
+test "cover_smart_crop finds high-energy vertical region on tall image" {
+    // 10x40 image (aspect 4.0 > 2.5 => target_h = 25); high contrast band in rows 20..35
+    let w: u32 = 10
+    let h: u32 = 40
+    let rgba: Vec<u8> = Vec.filled((w * h * 4).to_u64(), 0)
+    for y in 20..35 {
+        for x in 0..w {
+            let idx = (y * w.to_u64() + x.to_u64()) * 4
+            let val: u8 = if (x % 2) == 0 { 255 } else { 0 }
+            rgba[idx] = val
+            rgba[idx + 1] = val
+            rgba[idx + 2] = val
+            rgba[idx + 3] = 255
+        }
+    }
+    let packed = cover_smart_crop(rgba, w, h, 250, 1, 1, 1)
+    let cx = (packed & 0xFFFF).to_u32()
+    let cy = ((packed >> 16) & 0xFFFF).to_u32()
+    let cw = ((packed >> 32) & 0xFFFF).to_u32()
+    let ch = ((packed >> 48) & 0xFFFF).to_u32()
+    assert cx == 0 && cw == 10 && ch == 25
+    assert cy >= 10 && cy <= 20
+}
+
+test "natural_sort_cmp orders numeric page names naturally" {
+    assert natural_sort_cmp(b"page2.png", b"page10.png") < 0
+    assert natural_sort_cmp(b"page10.png", b"page2.png") > 0
+    assert natural_sort_cmp(b"Page01.jpg", b"page1.jpg") > 0
+    assert natural_sort_cmp(b"cover.png", b"COVER.PNG") == 0
+}

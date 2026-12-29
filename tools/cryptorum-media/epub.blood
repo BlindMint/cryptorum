@@ -1,0 +1,682 @@
+namespace cryptorum_media
+
+priv struct OpfItem {
+    id: str
+    href: str
+    media_type: str
+    properties: str
+}
+
+priv struct OpfData {
+    meta: BookMeta
+    manifest: Vec<OpfItem>
+    spine_ids: Vec<str>
+    cover_item_id: str
+    cover_href: str
+}
+
+pub fn read_epub_meta(data: [u8]) -> (BookMeta, Option<MediaAsset>) fails { MediaError } {
+    let opts = book_zip_options()
+    let archive = zip.Archive.from_bytes_with(data, opts) catch {
+        e => fail .InvalidFormat("invalid epub zip: $e")
+    }
+    let (opf_path, opf_dir) = resolve_opf_path(archive, opts)
+    if opf_path.is_empty() {
+        fail .InvalidFormat("no OPF package found in EPUB")
+    }
+    let opf_bytes = archive.bytes(opf_path, opts) catch {
+        e => fail .InvalidFormat("failed to read OPF $opf_path: $e")
+    }
+    let opf = parse_opf(opf_bytes)
+    let cover = extract_epub_cover(archive, opf_dir, opf, opts)
+    let meta = opf.meta
+    meta.has_cover = cover.is_some()
+    (meta, cover)
+}
+
+pub fn read_epub(data: [u8], fallback_title: str) -> BookDoc fails { MediaError } {
+    let opts = book_zip_options()
+    let archive = zip.Archive.from_bytes_with(data, opts) catch {
+        e => fail .InvalidFormat("invalid epub zip: $e")
+    }
+    let (opf_path, opf_dir) = resolve_opf_path(archive, opts)
+    if opf_path.is_empty() {
+        fail .InvalidFormat("no OPF package found in EPUB")
+    }
+    let opf_bytes = archive.bytes(opf_path, opts) catch {
+        e => fail .InvalidFormat("failed to read OPF $opf_path: $e")
+    }
+    let opf = parse_opf(opf_bytes)
+    let meta = opf.meta.clone()
+    if meta.title.is_empty() {
+        meta.title = fallback_title.clone()
+    }
+    let cover = extract_epub_cover(archive, opf_dir, opf, opts)
+    meta.has_cover = cover.is_some()
+
+    let by_id: Map<str, u64> = Map.new()
+    for i in 0..opf.manifest.len() {
+        by_id.insert(opf.manifest[i].id.clone(), i)
+    }
+
+    // Collect combined CSS
+    let css_buf = std.bytes.Bytes.new()
+    let assets: Vec<MediaAsset> = []
+    for item in opf.manifest {
+        let lower_mt = ascii_lower(item.media_type)
+        let lower_href = ascii_lower(item.href)
+        let resolved = join_zip_path(opf_dir, item.href)
+        if lower_mt.contains("css") || lower_href.ends_with(".css") {
+            let raw = archive.bytes(resolved, opts) ?? []
+            if !raw.is_empty() {
+                css_buf.push_bytes(raw)
+                css_buf.push_byte('\n')
+            }
+        } else if lower_mt.starts_with("image/") {
+            let raw = archive.bytes(resolved, opts) ?? []
+            if !raw.is_empty() {
+                assets.push(MediaAsset {
+                    path: normalize_asset_rel(item.href)
+                    media_type: item.media_type.clone()
+                    data: move raw
+                })
+            }
+        }
+    }
+
+    // Build chapters from spine
+    let chapters: Vec<Chapter> = []
+    let chap_idx: u64 = 1
+    for idref in opf.spine_ids {
+        let .Some(idx) = by_id.get_view(idref) else { continue }
+        let item = opf.manifest[idx]
+        let mt = ascii_lower(item.media_type)
+        if mt != "application/xhtml+xml" && mt != "text/html" && mt != "application/x-dtbook+xml" {
+            continue
+        }
+        let resolved = join_zip_path(opf_dir, item.href)
+        let raw = archive.bytes(resolved, opts) ?? []
+        if raw.is_empty() { continue }
+        let html_str = decode_text_bytes(raw, false)
+        let body = extract_html_body(html_str)
+        let heading = extract_first_heading(body)
+        let title = if !heading.is_empty() { heading } else { "Chapter $chap_idx" }
+        chapters.push(Chapter {
+            id: "chapter-${chap_idx}"
+            title: title
+            html: body
+        })
+        chap_idx += 1
+    }
+
+    BookDoc {
+        meta: meta
+        chapters: chapters
+        css: css_buf.into_str_lossy()
+        assets: assets
+        cover: cover
+    }
+}
+
+priv fn resolve_opf_path(archive: zip.Archive, opts: zip.Options) -> (str, str) {
+    let container_bytes = archive.bytes("META-INF/container.xml", opts) ?? []
+    if !container_bytes.is_empty() {
+        let found = parse_container_xml(container_bytes)
+        if !found.is_empty() {
+            let norm = normalize_zip_path(found)
+            if archive.find(norm).is_some() {
+                return (norm, zip_dir_of(norm))
+            }
+            // Case-insensitive entry match
+            let entries = archive.entries()
+            for e in entries {
+                if ascii_lower(e.path) == ascii_lower(norm) {
+                    return (e.path.clone(), zip_dir_of(e.path))
+                }
+            }
+        }
+    }
+    let entries = archive.entries()
+    for e in entries {
+        let lower = ascii_lower(e.path)
+        if lower.ends_with(".opf") && !lower.contains("__macosx") {
+            return (e.path.clone(), zip_dir_of(e.path))
+        }
+    }
+    ("", "")
+}
+
+priv fn parse_container_xml(data: [u8]) -> str {
+    let sc = xml.Scanner.new()
+    sc.push(data)
+    sc.finish()
+    loop () {
+        let .Ok(step) = try sc.next() else { break "" }
+        match step {
+            .Token { token } => {
+                let buf = sc.buffer()
+                if (token.kind is .StartTag | .EmptyTag) && token.named(buf, "rootfile") {
+                    if token.attr(buf, "full-path") is .Some(attr) {
+                        let raw = attr.value(buf)
+                        let decoded: str = ""
+                        std.enc.push_percent_decode_lossy(mut decoded, raw.trim())
+                        if !decoded.is_empty() { break decoded }
+                    }
+                }
+                continue()
+            }
+            .NeedMore | .Eof => break ""
+        }
+    }
+}
+
+priv fn parse_opf(data: [u8]) -> OpfData {
+    let meta = BookMeta {}
+    let manifest: Vec<OpfItem> = []
+    let spine_ids: Vec<str> = []
+    let cover_item_id: str = ""
+    let cover_href: str = ""
+
+    let sc = xml.Scanner.new()
+    sc.push(data)
+    sc.finish()
+
+    let cur_tag: str = ""
+    let cur_role: str = ""
+    let cur_scheme: str = ""
+    let cur_prop: str = ""
+    let text_buf = std.bytes.Bytes.new()
+
+    loop () {
+        let .Ok(step) = try sc.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if local == "item" {
+                            let id = attr_val(token, buf, "id")
+                            let raw_href = attr_val(token, buf, "href")
+                            let href: str = ""
+                            std.enc.push_percent_decode_lossy(mut href, raw_href)
+                            let mt = attr_val(token, buf, "media-type")
+                            let props = attr_val(token, buf, "properties")
+                            if ascii_lower(props).contains("cover-image") && cover_href.is_empty() {
+                                cover_href = href.clone()
+                            }
+                            manifest.push(OpfItem {
+                                id: id
+                                href: href
+                                media_type: mt
+                                properties: props
+                            })
+                        } else if local == "itemref" {
+                            let idref = attr_val(token, buf, "idref")
+                            if !idref.is_empty() {
+                                spine_ids.push(idref)
+                            }
+                        } else if local == "meta" {
+                            let name = ascii_lower(attr_val(token, buf, "name"))
+                            let content = attr_val(token, buf, "content")
+                            let prop = ascii_lower(attr_val(token, buf, "property"))
+                            if name == "cover" && !content.is_empty() && cover_item_id.is_empty() {
+                                cover_item_id = content.clone()
+                            } else if name == "calibre:series" && !content.is_empty() && meta.series.is_empty() {
+                                meta.series = content.clone()
+                            } else if name == "calibre:series_index" && !content.is_empty() && meta.series_index.is_empty() {
+                                meta.series_index = content.clone()
+                            }
+                            if token.kind is .StartTag {
+                                cur_tag = "meta"
+                                cur_prop = prop
+                                text_buf.clear()
+                            }
+                        } else if token.kind is .StartTag {
+                            cur_tag = local
+                            cur_role = ascii_lower(attr_val(token, buf, "role"))
+                            cur_scheme = ascii_lower(attr_val(token, buf, "scheme"))
+                            cur_prop = ""
+                            text_buf.clear()
+                        }
+                    }
+                    .Text | .Cdata => {
+                        if !cur_tag.is_empty() {
+                            xml.decode_into(token.content(buf), mut text_buf)
+                        }
+                    }
+                    .EndTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        if local == cur_tag && !cur_tag.is_empty() {
+                            let val = (text_buf.to_str() ?? "").trim()
+                            if !val.is_empty() {
+                                if cur_tag == "title" && meta.title.is_empty() {
+                                    meta.title = val
+                                } else if cur_tag == "creator" {
+                                    if cur_role.is_empty() || cur_role == "aut" {
+                                        dedup_push(mut meta.authors, val)
+                                    }
+                                } else if cur_tag == "publisher" && meta.publisher.is_empty() {
+                                    meta.publisher = val
+                                } else if cur_tag == "description" && meta.description.is_empty() {
+                                    meta.description = val
+                                } else if cur_tag == "date" && meta.pub_date.is_empty() {
+                                    meta.pub_date = val
+                                } else if cur_tag == "language" && meta.language.is_empty() {
+                                    meta.language = val
+                                } else if cur_tag == "subject" {
+                                    dedup_push(mut meta.tags, val)
+                                } else if cur_tag == "identifier" && meta.isbn.is_empty() {
+                                    let isbn = extract_isbn(val, cur_scheme)
+                                    if !isbn.is_empty() { meta.isbn = isbn }
+                                } else if cur_tag == "meta" {
+                                    if cur_prop == "belongs-to-collection" && meta.series.is_empty() {
+                                        meta.series = val
+                                    } else if cur_prop == "group-position" && meta.series_index.is_empty() {
+                                        meta.series_index = val
+                                    }
+                                }
+                            }
+                            cur_tag = ""
+                            cur_prop = ""
+                            text_buf.clear()
+                        }
+                    }
+                    _ => {}
+                }
+                continue()
+            }
+            .NeedMore | .Eof => break
+        }
+    }
+
+    OpfData {
+        meta: meta
+        manifest: manifest
+        spine_ids: spine_ids
+        cover_item_id: cover_item_id
+        cover_href: cover_href
+    }
+}
+
+priv fn extract_epub_cover(archive: zip.Archive, opf_dir: str, opf: OpfData, opts: zip.Options) -> Option<MediaAsset> {
+    let href: str = opf.cover_href.clone()
+    let media_type: str = ""
+    if href.is_empty() && !opf.cover_item_id.is_empty() {
+        for item in opf.manifest {
+            if item.id == opf.cover_item_id {
+                href = item.href.clone()
+                media_type = item.media_type.clone()
+                break
+            }
+        }
+    }
+    if href.is_empty() {
+        for item in opf.manifest {
+            if ascii_lower(item.media_type).starts_with("image/") {
+                let lid = ascii_lower(item.id)
+                let lhref = ascii_lower(item.href)
+                if lid.contains("cover") || lhref.contains("cover") {
+                    href = item.href.clone()
+                    media_type = item.media_type.clone()
+                    break
+                }
+            }
+        }
+    }
+    if href.is_empty() { return .None }
+    let resolved = join_zip_path(opf_dir, href)
+    let raw = archive.bytes(resolved, opts) ?? []
+    if raw.is_empty() { return .None }
+    let .Some((ext, sniffed_mt)) = sniff_image_mime(raw) else { return .None }
+    let final_mt = if media_type.is_empty() { sniffed_mt } else { media_type }
+    .Some(MediaAsset {
+        path: "images/cover.$ext"
+        media_type: final_mt
+        data: move raw
+    })
+}
+
+priv fn attr_val(token: xml.Token, buf: [u8], name: str) -> str {
+    if token.attr(buf, name) is .Some(a) {
+        return a.value(buf).trim()
+    }
+    ""
+}
+
+priv fn extract_isbn(raw: str, scheme: str) -> str {
+    let cleaned = raw.trim()
+    let lower = ascii_lower(cleaned)
+    let body: str = if lower.starts_with("urn:isbn:") {
+        let sub: view str = cleaned[9..]
+        sub.trim()
+    } else if lower.starts_with("isbn:") {
+        let sub: view str = cleaned[5..]
+        sub.trim()
+    } else {
+        cleaned
+    }
+    let digits = std.bytes.Bytes.with_capacity(16)
+    for i in 0..body.len() {
+        let b = body.byte(i)
+        if (b >= '0' && b <= '9') || b == 'X' || b == 'x' {
+            digits.push_byte(if b == 'x' { 'X' } else { b })
+        }
+    }
+    let norm = digits.into_str_lossy()
+    if norm.len() == 13 && (norm.starts_with("978") || norm.starts_with("979")) {
+        return norm
+    }
+    if norm.len() == 10 && scheme.contains("isbn") {
+        return norm
+    }
+    ""
+}
+
+pub fn extract_html_body(doc: str) -> str {
+    let open = find_bytes_ci_from(doc, "<body", 0)
+    if open >= doc.len() { return doc.clone() }
+    let body_start = find_tag_close(doc, open + 5)
+    if body_start >= doc.len() { return doc.clone() }
+    let start = body_start + 1
+    // Find last </body>
+    let close: u64 = doc.len()
+    let pos: u64 = start
+    while pos < doc.len() {
+        let found = find_bytes_ci_from(doc, "</body", pos)
+        if found >= doc.len() { break }
+        close = found
+        pos = found + 6
+    }
+    let slice: view str = doc[start..close]
+    slice.trim()
+}
+
+pub fn extract_first_heading(body: str) -> str {
+    let tags = ["<h1", "<h2", "<h3"]
+    for tag in tags {
+        let open = find_bytes_ci_from(body, tag, 0)
+        if open >= body.len() { continue }
+        let start = find_tag_close(body, open + 3)
+        if start >= body.len() { continue }
+        let close_tag = "</${tag[1..]}"
+        let close = find_bytes_ci_from(body, close_tag, start + 1)
+        if close >= body.len() { continue }
+        let inner: view str = body[start + 1..close]
+        let text = strip_html_to_text(inner.to_owned()).trim()
+        if !text.is_empty() && text.len() <= 160 {
+            return text
+        }
+    }
+    ""
+}
+
+priv fn zip_dir_of(p: str) -> str {
+    let n = p.len()
+    let slash: u64 = loop (i: u64 = n) {
+        if i == 0 { break n }
+        if p.byte(i - 1) == '/' { break i - 1 }
+        continue(i - 1)
+    }
+    if slash >= n { return "" }
+    let d: view str = p[..slash]
+    d.to_owned()
+}
+
+priv fn normalize_zip_path(raw: str) -> str {
+    let parts = raw.replace("\\", "/").split("/")
+    let stack: Vec<str> = []
+    for part in parts {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if !stack.is_empty() {
+                stack.truncate(stack.len() - 1)
+            }
+            continue
+        }
+        stack.push(part.clone())
+    }
+    std.text.join(stack, "/")
+}
+
+priv fn join_zip_path(dir: str, rel: str) -> str {
+    if dir.is_empty() { return normalize_zip_path(rel) }
+    normalize_zip_path("$dir/$rel")
+}
+
+priv fn normalize_asset_rel(href: str) -> str {
+    let norm = normalize_zip_path(href)
+    if norm.starts_with("images/") { return norm }
+    // Keep basename under images/ if flat
+    let n = norm.len()
+    let slash: u64 = loop (i: u64 = n) {
+        if i == 0 { break 0 }
+        if norm.byte(i - 1) == '/' { break i }
+        continue(i - 1)
+    }
+    let name: view str = norm[slash..]
+    "images/$name"
+}
+
+pub fn write_epub(doc: BookDoc) -> Vec<u8> fails { MediaError } {
+    if doc.chapters.is_empty() {
+        fail .EmptyContent("cannot write EPUB with zero chapters")
+    }
+    let archive = zip.Archive.new()
+
+    // 1. mimetype MUST be first and Stored (uncompressed) per EPUB OCF spec
+    archive.put("mimetype", b"application/epub+zip", .Stored) catch {
+        e => fail .InvalidFormat("zip write mimetype: $e")
+    }
+
+    // 2. META-INF/container.xml
+    let container_xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles>
+            <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+          </rootfiles>
+        </container>
+        """
+    archive.put("META-INF/container.xml", container_xml, .Deflated) catch {
+        e => fail .InvalidFormat("zip write container.xml: $e")
+    }
+
+    // 3. OEBPS/styles.css
+    let css_text = if doc.css.trim().is_empty() {
+        "body { line-height: 1.6; }\np { margin: 0 0 0.8em 0; }\nh1, h2, h3 { margin: 1.2em 0 0.5em 0; }\nimg { max-width: 100%; height: auto; }\n"
+    } else {
+        doc.css.clone()
+    }
+    archive.put("OEBPS/styles.css", css_text, .Deflated) catch {
+        e => fail .InvalidFormat("zip write styles.css: $e")
+    }
+
+    // 4. Write chapters and build OPF manifest/spine + NCX + Nav
+    let manifest_buf = std.bytes.Bytes.with_capacity(2048)
+    let spine_buf = std.bytes.Bytes.with_capacity(1024)
+    let ncx_buf = std.bytes.Bytes.with_capacity(1024)
+    let nav_buf = std.bytes.Bytes.with_capacity(1024)
+
+    manifest_buf.push_str("    <item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n")
+    manifest_buf.push_str("    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n")
+    manifest_buf.push_str("    <item id=\"css\" href=\"styles.css\" media-type=\"text/css\"/>\n")
+
+    let written_paths: Set<str> = Set.new()
+
+    // Cover image if present
+    let has_cover_item = false
+    if doc.cover is .Some(cov) {
+        let cov_rel = normalize_zip_path(cov.path)
+        if !cov_rel.is_empty() && !cov.data.is_empty() {
+            archive.put("OEBPS/$cov_rel", cov.data, .Deflated) catch {
+                e => fail .InvalidFormat("zip write cover: $e")
+            }
+            let _ = written_paths.insert(cov_rel.clone())
+            manifest_buf.push_str("    <item id=\"cover-image\" href=\"")
+            xml.escape_attr(mut manifest_buf, cov_rel)
+            manifest_buf.push_str("\" media-type=\"")
+            xml.escape_attr(mut manifest_buf, cov.media_type)
+            manifest_buf.push_str("\" properties=\"cover-image\"/>\n")
+            has_cover_item = true
+        }
+    }
+
+    // Other media assets
+    let asset_idx: u64 = 1
+    for asset in doc.assets {
+        let rel = normalize_zip_path(asset.path)
+        if rel.is_empty() || asset.data.is_empty() || written_paths.contains(rel) {
+            continue
+        }
+        archive.put("OEBPS/$rel", asset.data, .Deflated) catch {
+            e => fail .InvalidFormat("zip write asset $rel: $e")
+        }
+        let _ = written_paths.insert(rel.clone())
+        manifest_buf.push_str("    <item id=\"asset-$asset_idx\" href=\"")
+        xml.escape_attr(mut manifest_buf, rel)
+        manifest_buf.push_str("\" media-type=\"")
+        xml.escape_attr(mut manifest_buf, asset.media_type)
+        manifest_buf.push_str("\"/>\n")
+        asset_idx += 1
+    }
+
+    // Chapters
+    for i in 0..doc.chapters.len() {
+        let chap = doc.chapters[i]
+        let num = i + 1
+        let num_pad = format_padded_4(num)
+        let fname = "chapter_$num_pad.xhtml"
+        let item_id = "ch$num_pad"
+        let chap_title = if chap.title.trim().is_empty() { "Chapter $num" } else { chap.title.trim() }
+
+        let xhtml = std.bytes.Bytes.with_capacity(chap.html.len() + 512)
+        xhtml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+        xhtml.push_str("<!DOCTYPE html>\n")
+        xhtml.push_str("<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head>\n")
+        xhtml.push_str("  <meta charset=\"utf-8\"/>\n  <title>")
+        xml.escape_text(mut xhtml, chap_title)
+        xhtml.push_str("</title>\n  <link rel=\"stylesheet\" type=\"text/css\" href=\"styles.css\"/>\n</head>\n<body>\n")
+        xhtml.push_str(chap.html)
+        xhtml.push_str("\n</body>\n</html>\n")
+
+        archive.put("OEBPS/$fname", xhtml, .Deflated) catch {
+            e => fail .InvalidFormat("zip write $fname: $e")
+        }
+
+        manifest_buf.push_str("    <item id=\"$item_id\" href=\"$fname\" media-type=\"application/xhtml+xml\"/>\n")
+        spine_buf.push_str("    <itemref idref=\"$item_id\"/>\n")
+
+        ncx_buf.push_str("    <navPoint id=\"nav-$num\" playOrder=\"$num\">\n")
+        ncx_buf.push_str("      <navLabel><text>")
+        xml.escape_text(mut ncx_buf, chap_title)
+        ncx_buf.push_str("</text></navLabel>\n")
+        ncx_buf.push_str("      <content src=\"$fname\"/>\n    </navPoint>\n")
+
+        nav_buf.push_str("      <li><a href=\"$fname\">")
+        xml.escape_text(mut nav_buf, chap_title)
+        nav_buf.push_str("</a></li>\n")
+    }
+
+    // 5. OEBPS/content.opf
+    let title = if doc.meta.title.trim().is_empty() { "Untitled" } else { doc.meta.title.trim() }
+    let lang = if doc.meta.language.trim().is_empty() { "en" } else { doc.meta.language.trim() }
+    let opf = std.bytes.Bytes.with_capacity(4096)
+    opf.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    opf.push_str("<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"bookid\">\n")
+    opf.push_str("  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">\n")
+    opf.push_str("    <dc:identifier id=\"bookid\">")
+    if !doc.meta.isbn.is_empty() {
+        opf.push_str("urn:isbn:")
+        xml.escape_text(mut opf, doc.meta.isbn)
+    } else {
+        opf.push_str("urn:uuid:cryptorum-media")
+    }
+    opf.push_str("</dc:identifier>\n")
+    opf.push_str("    <dc:title>")
+    xml.escape_text(mut opf, title)
+    opf.push_str("</dc:title>\n")
+    opf.push_str("    <dc:language>")
+    xml.escape_text(mut opf, lang)
+    opf.push_str("</dc:language>\n")
+    for author in doc.meta.authors {
+        opf.push_str("    <dc:creator>")
+        xml.escape_text(mut opf, author)
+        opf.push_str("</dc:creator>\n")
+    }
+    if !doc.meta.publisher.is_empty() {
+        opf.push_str("    <dc:publisher>")
+        xml.escape_text(mut opf, doc.meta.publisher)
+        opf.push_str("</dc:publisher>\n")
+    }
+    if !doc.meta.pub_date.is_empty() {
+        opf.push_str("    <dc:date>")
+        xml.escape_text(mut opf, doc.meta.pub_date)
+        opf.push_str("</dc:date>\n")
+    }
+    if !doc.meta.description.is_empty() {
+        opf.push_str("    <dc:description>")
+        xml.escape_text(mut opf, doc.meta.description)
+        opf.push_str("</dc:description>\n")
+    }
+    for tag in doc.meta.tags {
+        opf.push_str("    <dc:subject>")
+        xml.escape_text(mut opf, tag)
+        opf.push_str("</dc:subject>\n")
+    }
+    if !doc.meta.series.is_empty() {
+        opf.push_str("    <meta name=\"calibre:series\" content=\"")
+        xml.escape_attr(mut opf, doc.meta.series)
+        opf.push_str("\"/>\n")
+        opf.push_str("    <meta property=\"belongs-to-collection\">")
+        xml.escape_text(mut opf, doc.meta.series)
+        opf.push_str("</meta>\n")
+    }
+    if !doc.meta.series_index.is_empty() {
+        opf.push_str("    <meta name=\"calibre:series_index\" content=\"")
+        xml.escape_attr(mut opf, doc.meta.series_index)
+        opf.push_str("\"/>\n")
+        opf.push_str("    <meta property=\"group-position\">")
+        xml.escape_text(mut opf, doc.meta.series_index)
+        opf.push_str("</meta>\n")
+    }
+    if has_cover_item {
+        opf.push_str("    <meta name=\"cover\" content=\"cover-image\"/>\n")
+    }
+    opf.push_str("  </metadata>\n  <manifest>\n")
+    opf.push_bytes(manifest_buf)
+    opf.push_str("  </manifest>\n  <spine toc=\"ncx\">\n")
+    opf.push_bytes(spine_buf)
+    opf.push_str("  </spine>\n</package>\n")
+    archive.put("OEBPS/content.opf", opf, .Deflated) catch {
+        e => fail .InvalidFormat("zip write content.opf: $e")
+    }
+
+    // 6. OEBPS/toc.ncx
+    let ncx = std.bytes.Bytes.with_capacity(2048)
+    ncx.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    ncx.push_str("<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n")
+    ncx.push_str("  <head><meta name=\"dtb:uid\" content=\"urn:uuid:cryptorum-media\"/></head>\n")
+    ncx.push_str("  <docTitle><text>")
+    xml.escape_text(mut ncx, title)
+    ncx.push_str("</text></docTitle>\n  <navMap>\n")
+    ncx.push_bytes(ncx_buf)
+    ncx.push_str("  </navMap>\n</ncx>\n")
+    archive.put("OEBPS/toc.ncx", ncx, .Deflated) catch {
+        e => fail .InvalidFormat("zip write toc.ncx: $e")
+    }
+
+    // 7. OEBPS/nav.xhtml
+    let nav = std.bytes.Bytes.with_capacity(2048)
+    nav.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    nav.push_str("<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n")
+    nav.push_str("<head><meta charset=\"utf-8\"/><title>Table of Contents</title></head>\n<body>\n")
+    nav.push_str("  <nav epub:type=\"toc\" id=\"toc\">\n    <h1>Table of Contents</h1>\n    <ol>\n")
+    nav.push_bytes(nav_buf)
+    nav.push_str("    </ol>\n  </nav>\n</body>\n</html>\n")
+    archive.put("OEBPS/nav.xhtml", nav, .Deflated) catch {
+        e => fail .InvalidFormat("zip write nav.xhtml: $e")
+    }
+
+    archive.to_bytes()
+}

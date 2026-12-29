@@ -193,7 +193,7 @@ func (s *Scanner) prepareFile(ctx context.Context, libraryID int64, file fileInv
 
 func heavyExtraction(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".cbz", ".cbr", ".cb7", ".pdf", ".mobi", ".azw3", ".mp3", ".m4a", ".m4b", ".flac", ".ogg", ".wav":
+	case ".cbz", ".cbr", ".cb7", ".cbt", ".pdf", ".mobi", ".azw3", ".mp3", ".m4a", ".m4b", ".flac", ".ogg", ".opus", ".wav":
 		return true
 	default:
 		return false
@@ -202,7 +202,7 @@ func heavyExtraction(path string) bool {
 
 func (s *Scanner) extractMetadataContext(ctx context.Context, bookID, libraryID int64, path string) (*metadata.BookMetadata, error) {
 	return s.withExtractionSlot(ctx, path, func() (*metadata.BookMetadata, error) {
-		return metadata.ExtractWithOptions(path, metadata.ExtractOptions{ComicSpreadFallbackSide: s.resolveComicSpreadFallback(bookID, libraryID)})
+		return metadata.ExtractWithContext(ctx, path, metadata.ExtractOptions{ComicSpreadFallbackSide: s.resolveComicSpreadFallback(bookID, libraryID)})
 	})
 }
 

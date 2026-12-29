@@ -15,6 +15,11 @@
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
 	import { toggleReaderFullscreen } from '$lib/utils/fullscreen';
 	import {
+		isSentenceEnding,
+		processSpeedReaderTextAsync,
+		type ProcessedWord
+	} from '$lib/utils/speed-reader-text';
+	import {
 		ReadingProgressController,
 		readingPositionAsLegacy,
 		selectReaderFile,
@@ -22,15 +27,12 @@
 		type ReaderFile
 	} from '$lib/services/reading-progress';
 
-	interface ProcessedWord {
-		text: string;
-	}
-
 	let book = $state<any>(null);
 	let readerFiles = $state<any[]>([]);
 	let loading = $state(true);
 	let loadError = $state('');
 	let words = $state<ProcessedWord[]>([]);
+	let speedTextFingerprint = $state('');
 	let currentIndex = $state(0);
 	let isPlaying = $state(false);
 	let intervalId: number | null = null;
@@ -107,71 +109,6 @@
 	const WORD_PICKER_MAX_WINDOW = 3000;
 	const WORD_PICKER_PRELOAD_MARGIN = '900px 0px';
 
-	function preprocessText(text: string): string {
-		const result: string[] = [];
-		let inWhitespace = true;
-
-		for (const char of text) {
-			if (char === '\n' || char === '\r' || char === '\t' || /\s/.test(char)) {
-				if (!inWhitespace) {
-					result.push(' ');
-					inWhitespace = true;
-				}
-			} else {
-				result.push(char);
-				inWhitespace = false;
-			}
-		}
-
-		let processed = result.join('').trim();
-		processed = processed.replace(/\s+([—–])\s+/g, ' $1 ');
-		return processed;
-	}
-
-	function splitIntoWords(text: string): string[] {
-		return text.split(/\s+/).filter(w => w.length > 0);
-	}
-
-	function cleanWordForSpeedReader(word: string): string {
-		const punctuation = /[\p{P}\p{S}]/u;
-		let result = '';
-		for (const char of word) {
-			if (/[\p{L}\p{N}\p{M}]/u.test(char)) {
-				result += char;
-			} else if (punctuation.test(char)) {
-				result += char;
-			}
-		}
-		return result;
-	}
-
-	function isSentenceEnding(word: string): boolean {
-		const stripped = word.trim().replace(/["'”’»›)\]]+$/g, '');
-		return stripped.endsWith('.') || stripped.endsWith('!') || stripped.endsWith('?') ||
-		       stripped.endsWith(';') || stripped.endsWith(':') || stripped.endsWith('…');
-	}
-
-	function buildParagraphs(ws: ProcessedWord[]): { start: number; end: number }[] {
-		// Group words into rough paragraphs: new paragraph after a sentence-ending word
-		// once the current paragraph has reached MIN_WORDS, or unconditionally at MAX_WORDS.
-		const MIN_WORDS = 45;
-		const MAX_WORDS = 100;
-		const result: { start: number; end: number }[] = [];
-		let paraStart = 0;
-
-		for (let i = 0; i < ws.length; i++) {
-			const count = i - paraStart + 1;
-			if ((isSentenceEnding(ws[i].text) && count >= MIN_WORDS) || count >= MAX_WORDS) {
-				result.push({ start: paraStart, end: i + 1 });
-				paraStart = i + 1;
-			}
-		}
-		if (paraStart < ws.length) {
-			result.push({ start: paraStart, end: ws.length });
-		}
-		return result;
-	}
-
 	let wordPickerVisibleParagraphs = $derived(
 		wordPickerParagraphs
 			.filter((para) => para.end > wordPickerVisibleStart && para.start < wordPickerVisibleEnd)
@@ -180,21 +117,6 @@
 				end: Math.min(para.end, wordPickerVisibleEnd)
 			}))
 	);
-
-	function processText(text: string): ProcessedWord[] {
-		const processed: ProcessedWord[] = [];
-		const cleaned = preprocessText(text);
-		const rawWords = splitIntoWords(cleaned);
-
-		for (const rawWord of rawWords) {
-			const cleanWord = cleanWordForSpeedReader(rawWord);
-			if (cleanWord.length > 0) {
-				processed.push({ text: cleanWord });
-			}
-		}
-
-		return processed;
-	}
 
 	async function responseErrorMessage(response: Response, fallback: string): Promise<string> {
 		const text = (await response.text().catch(() => '')).trim();
@@ -501,8 +423,10 @@
 			const res = await fetch(withReaderFile(`/api/books/${book.id}/text${requestedFormat ? `?format=${encodeURIComponent(requestedFormat)}` : ''}`, activeFile));
 			if (res.ok) {
 				const text = await res.text();
-				words = processText(text);
-				wordPickerParagraphs = buildParagraphs(words);
+				const processed = await processSpeedReaderTextAsync(text);
+				words = processed.words;
+				wordPickerParagraphs = processed.paragraphs;
+				speedTextFingerprint = processed.fingerprint;
 				if (words.length === 0) {
 					loadError = 'No text was extracted for speed reading.';
 					currentIndex = 0;
@@ -542,13 +466,7 @@
 	}
 
 	function textFingerprint() {
-		const sample = [...words.slice(0, 24), ...words.slice(-24)].map((word) => word.text).join('\u001f');
-		let hash = 2166136261;
-		for (let index = 0; index < sample.length; index++) {
-			hash ^= sample.charCodeAt(index);
-			hash = Math.imul(hash, 16777619);
-		}
-		return (hash >>> 0).toString(16);
+		return speedTextFingerprint;
 	}
 
 	function getSpeedCheckpoint(reachedEnd = false) {

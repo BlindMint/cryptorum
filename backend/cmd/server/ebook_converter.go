@@ -13,18 +13,16 @@ import (
 	"log"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
-	"time"
+
+	"cryptorum/internal/mediatool"
 
 	"github.com/microcosm-cc/bluemonday"
 )
-
-const calibreConvertTimeout = 5 * time.Minute
 
 type keyedMutex struct {
 	mu    sync.Mutex
@@ -209,7 +207,7 @@ func ensureProcessedTextBook(bookID, filePath, format string) (*ConversionResult
 		}
 	}
 
-	return processTextBookWithCalibre(bookID, filePath, format, paths)
+	return processTextBook(bookID, filePath, format, paths)
 }
 
 func isProcessedTextBookCacheValid(paths textBookCachePaths, sourcePath string) bool {
@@ -284,7 +282,7 @@ func loadProcessedTextBook(paths textBookCachePaths) (*ConversionResult, error) 
 	}, nil
 }
 
-func processTextBookWithCalibre(bookID, filePath, format string, paths textBookCachePaths) (*ConversionResult, error) {
+func processTextBook(bookID, filePath, format string, paths textBookCachePaths) (*ConversionResult, error) {
 	if err := os.MkdirAll(filepath.Dir(paths.NormalizedEPUB), 0755); err != nil {
 		return nil, fmt.Errorf("failed to create cache directories: %w", err)
 	}
@@ -293,7 +291,19 @@ func processTextBookWithCalibre(bookID, filePath, format string, paths textBookC
 		return nil, fmt.Errorf("failed to clear old exploded cache: %w", err)
 	}
 
-	if err := convertWithCalibre(filePath, paths.NormalizedEPUB); err != nil {
+	// Fast path: already an EPUB -> copy losslessly and parse directly without re-encoding.
+	if strings.EqualFold(strings.TrimSpace(format), "epub") {
+		if err := copyFileAtomically(filePath, paths.NormalizedEPUB); err == nil {
+			if err := unzipEPUB(paths.NormalizedEPUB, paths.ExplodedDir); err == nil {
+				if result, buildErr := buildConversionResultFromExploded(bookID, paths); buildErr == nil && hasUsableProcessedContent(result) {
+					return writeProcessedTextBookCache(result, paths)
+				}
+			}
+			_ = os.RemoveAll(paths.ExplodedDir)
+		}
+	}
+
+	if err := convertEbookContext(context.Background(), filePath, paths.NormalizedEPUB); err != nil {
 		result, fallbackErr := buildPlainTextFallbackResult(filePath, paths, BookMetadata{})
 		if fallbackErr == nil {
 			return writeProcessedTextBookCache(result, paths)
@@ -317,6 +327,43 @@ func processTextBookWithCalibre(bookID, filePath, format string, paths textBookC
 	}
 
 	return writeProcessedTextBookCache(result, paths)
+}
+
+func copyFileAtomically(srcPath, dstPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	dir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".copy-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := io.Copy(tmp, src); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func writeFileAtomically(targetPath string, data []byte, perm os.FileMode) error {
@@ -408,32 +455,7 @@ func buildPlainTextFallbackResult(filePath string, paths textBookCachePaths, met
 }
 
 func convertBookToPlainText(filePath string) (string, error) {
-	calibrePath, err := exec.LookPath("ebook-convert")
-	if err != nil {
-		return "", fmt.Errorf("ebook-convert not found. Please ensure Calibre is installed")
-	}
-
-	tempDir, err := os.MkdirTemp("", "cryptorum-ebook-text-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(tempDir)
-
-	outputPath := filepath.Join(tempDir, "book.txt")
-	ctx, cancel := context.WithTimeout(context.Background(), calibreConvertTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, calibrePath, filePath, outputPath)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("ebook-convert text fallback failed: %s", strings.TrimSpace(stderr.String()))
-	}
-
-	data, err := os.ReadFile(outputPath)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
+	return mediatool.EbookExtractText(context.Background(), filePath)
 }
 
 func plainTextToHTML(text string) string {
@@ -460,21 +482,12 @@ func plainTextToHTML(text string) string {
 	return sb.String()
 }
 
-func convertWithCalibre(filePath, outputEPUB string) error {
-	return convertWithCalibreContext(context.Background(), filePath, outputEPUB)
-}
-
-func convertWithCalibreContext(parentCtx context.Context, filePath, outputEPUB string) error {
-	calibrePath, err := exec.LookPath("ebook-convert")
-	if err != nil {
-		return fmt.Errorf("ebook-convert not found. Please ensure Calibre is installed")
-	}
-
-	ext := filepath.Ext(outputEPUB)
+func convertEbookContext(parentCtx context.Context, filePath, outputPath string) error {
+	ext := filepath.Ext(outputPath)
 	if ext == "" {
 		ext = ".epub"
 	}
-	tmpFile, err := os.CreateTemp(filepath.Dir(outputEPUB), ".convert-*"+ext)
+	tmpFile, err := os.CreateTemp(filepath.Dir(outputPath), ".convert-*"+ext)
 	if err != nil {
 		return fmt.Errorf("failed to create temporary conversion path: %w", err)
 	}
@@ -482,21 +495,15 @@ func convertWithCalibreContext(parentCtx context.Context, filePath, outputEPUB s
 	tmpFile.Close()
 	_ = os.Remove(tmpOutput)
 
-	ctx, cancel := context.WithTimeout(parentCtx, calibreConvertTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, calibrePath, filePath, tmpOutput)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-
-	log.Printf("Running ebook-convert for %s\n", filePath)
-	if err := cmd.Run(); err != nil {
+	log.Printf("Running cryptorum-media ebook-convert for %s -> %s\n", filePath, ext)
+	if err := mediatool.EbookConvert(parentCtx, filePath, tmpOutput); err != nil {
 		_ = os.Remove(tmpOutput)
-		return fmt.Errorf("ebook-convert failed: %s", strings.TrimSpace(stderr.String()))
+		return err
 	}
 
-	if err := os.Rename(tmpOutput, outputEPUB); err != nil {
+	if err := os.Rename(tmpOutput, outputPath); err != nil {
 		_ = os.Remove(tmpOutput)
-		return fmt.Errorf("failed to finalize normalized epub: %w", err)
+		return fmt.Errorf("failed to finalize converted ebook: %w", err)
 	}
 
 	return nil
