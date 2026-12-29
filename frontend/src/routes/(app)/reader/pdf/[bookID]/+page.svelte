@@ -4,6 +4,7 @@
 	import ReaderClock from '$lib/components/ReaderClock.svelte';
 	import { requireReadableFile, fileResponseError, checkReaderDelivery } from '$lib/utils/file-availability';
 	import { onMount, onDestroy } from 'svelte';
+	import { get } from 'svelte/store';
 	import ReaderSizingControls from '$lib/components/ReaderSizingControls.svelte';
 	import { ZoomMode } from '@embedpdf/plugin-zoom';
 	import { page } from '$app/stores';
@@ -56,7 +57,10 @@
 	let progressLoaded = false;
 	let wasPageInterrupted = false;
 
-	let settings = $state<PdfReaderSetting>({ ...defaultReaderSettings.pdf });
+	const initialPdfSettings: PdfReaderSetting = { ...defaultReaderSettings.pdf, ...get(readerSettings).pdf };
+	let settings = $state<PdfReaderSetting>(initialPdfSettings);
+	let lastDarkViewMode = $state<'dark' | 'trueDark'>(initialPdfSettings.viewMode === 'trueDark' ? 'trueDark' : 'dark');
+	const isDarkMode = $derived(settings.viewMode !== 'light');
 	let topBarHideTimeout: ReturnType<typeof setTimeout> | null = null;
 	let bottomBarHeight = $state(86);
 	$effect(() => {
@@ -273,6 +277,7 @@
 			!readerChromeReady ||
 			!settings.autoHideControls ||
 			embedPdfSidebarOpen ||
+			rightSidebarOpen ||
 			isDraggingProgress
 		) {
 			return;
@@ -598,6 +603,12 @@
 		embedPdfUiScope.toggleSidebar?.('left', 'main', 'search-panel');
 	}
 
+	function closeRightSidebar() {
+		if (!rightSidebarOpen) return;
+		rightSidebarOpen = false;
+		resetTopBarBehavior();
+	}
+
 	function toggleRightSidebar() {
 		rightSidebarOpen = !rightSidebarOpen;
 		if (rightSidebarOpen) {
@@ -608,7 +619,15 @@
 		}
 	}
 
+	function togglePdfDarkMode() {
+		const nextMode: PdfViewMode = settings.viewMode === 'light' ? lastDarkViewMode : 'light';
+		updatePdfSetting('viewMode', nextMode);
+	}
+
 	function updatePdfSetting<K extends keyof PdfReaderSetting>(key: K, value: PdfReaderSetting[K]) {
+		if (key === 'viewMode' && (value === 'dark' || value === 'trueDark')) {
+			lastDarkViewMode = value;
+		}
 		settings = { ...settings, [key]: value };
 		readerSettings.updatePdf({ [key]: value });
 		resetTopBarBehavior();
@@ -943,6 +962,9 @@
 
 		const unsubscribeReaderSettings = readerSettings.subscribe((s) => {
 			settings = { ...defaultReaderSettings.pdf, ...s.pdf };
+			if (settings.viewMode === 'dark' || settings.viewMode === 'trueDark') {
+				lastDarkViewMode = settings.viewMode;
+			}
 			resetTopBarBehavior();
 		});
 
@@ -999,7 +1021,9 @@
 
 <div
 	bind:this={pdfReaderEl}
-	class="pdf-reader" style:--reader-bottom-bar-height={`${bottomBarHeight}px`}
+	class="pdf-reader"
+	style:--reader-bottom-bar-height={`${bottomBarHeight}px`}
+	style:--pdf-sidebar-bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}
 	class:controls-hidden={!topBarVisible}
 	class:reader-loading={!readerChromeReady}
 	style="background-color: {viewModeBgColors[settings.viewMode]};"
@@ -1022,9 +1046,11 @@
 				</a>
 
 				<button
+					type="button"
 					onclick={togglePdfThumbnails}
 					class="nav-btn"
 					class:active={embedPdfThumbnailsOpen}
+					aria-expanded={embedPdfThumbnailsOpen}
 					disabled={!embedPdfUiScope}
 					title="Pages"
 				>
@@ -1036,9 +1062,11 @@
 					</svg>
 				</button>
 				<button
+					type="button"
 					onclick={togglePdfSearch}
 					class="nav-btn"
 					class:active={embedPdfSearchOpen}
+					aria-expanded={embedPdfSearchOpen}
 					disabled={!embedPdfUiScope}
 					title="Search (Ctrl+F)"
 				>
@@ -1066,7 +1094,21 @@
 					onopenchange={() => showTopBar(false)}
 				/>
 
-				<button onclick={toggleRightSidebar} class="nav-btn" class:active={rightSidebarOpen} title="Settings">
+				<button
+					type="button"
+					onclick={togglePdfDarkMode}
+					class="nav-btn"
+					class:active={isDarkMode}
+					aria-pressed={isDarkMode}
+					aria-label={isDarkMode ? 'Dark mode enabled. Switch to light mode' : 'Light mode enabled. Switch to dark mode'}
+					title={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+				>
+					<svg class="icon" viewBox="0 0 24 24" fill={isDarkMode ? 'currentColor' : 'none'} fill-opacity={isDarkMode ? '0.2' : '0'} stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+					</svg>
+				</button>
+
+				<button type="button" onclick={toggleRightSidebar} class="nav-btn" class:active={rightSidebarOpen} aria-expanded={rightSidebarOpen} title="Settings">
 					<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 						<circle cx="12" cy="12" r="3"></circle>
 						<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
@@ -1095,7 +1137,7 @@
 		</header>
 	{/if}
 
-	<div class="embedpdf-wrapper" class:settings-open={rightSidebarOpen}>
+	<div class="embedpdf-wrapper">
 		{#if error}
 			<div class="error-message">
 				<p>{error}</p>
@@ -1155,6 +1197,15 @@
 				onpointercancel={(e) => handleProgressPointerCancel(e)}
 				onkeydown={(e) => handleProgressBarKeydown(e)}
 			/>
+		{/if}
+
+		{#if readerChromeReady && rightSidebarOpen}
+			<button
+				type="button"
+				class="sidebar-close-overlay"
+				onclick={closeRightSidebar}
+				aria-label="Close settings"
+			></button>
 		{/if}
 
 		{#if readerChromeReady}
@@ -1268,16 +1319,21 @@
 		justify-content: center;
 		width: 44px;
 		height: 44px;
-		border: none;
-		border-radius: 6px;
+		border: 1px solid transparent;
+		border-radius: 8px;
 		background: transparent;
 		color: var(--color-surface-text, #e2e8f0);
 		cursor: pointer;
-		transition: background-color 0.15s;
+		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 	}
 
-	.nav-btn:hover {
+	.nav-btn:hover:not(:disabled) {
 		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
+	}
+
+	.nav-btn:focus-visible {
+		outline: 2px solid var(--color-primary-500, #f97316);
+		outline-offset: 2px;
 	}
 
 	.nav-btn:disabled {
@@ -1286,8 +1342,15 @@
 	}
 
 	.nav-btn.active {
-		background: var(--color-primary-500, #22c55e);
-		color: white;
+		border-color: color-mix(in srgb, var(--color-primary-500) 55%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 12%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
+	}
+
+	.nav-btn.active:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--color-primary-400) 70%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 18%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
 	}
 
 	.icon {
@@ -1358,6 +1421,16 @@
 		text-decoration: none;
 	}
 
+	.sidebar-close-overlay {
+		position: absolute;
+		inset: 0;
+		z-index: 110;
+		background: transparent;
+		border: none;
+		padding: 0;
+		cursor: pointer;
+	}
+
 	.right-sidebar {
 		position: absolute;
 		right: 0;
@@ -1370,6 +1443,7 @@
 		overflow: hidden;
 		background: var(--color-surface-base, #0f172a);
 		border-left: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
+		box-shadow: -12px 0 40px rgb(0 0 0 / 0.24);
 		transform: translateX(100%);
 		transition: transform 0.25s ease-in-out;
 		z-index: 120;
@@ -1433,8 +1507,9 @@
 
 	.settings-action:hover:not(:disabled),
 	.reset-btn:hover {
-		background: var(--color-primary-500, #22c55e);
-		color: white;
+		border-color: color-mix(in srgb, var(--color-primary-400) 70%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 16%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
 	}
 
 	.settings-action:disabled {
@@ -1485,10 +1560,6 @@
 			left: 0;
 			width: auto;
 		}
-	}
-
-	@media (min-width: 901px) {
-		.embedpdf-wrapper.settings-open { right: 360px; }
 	}
 
 	/* EmbedPDF minimal layout */
