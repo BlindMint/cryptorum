@@ -72,6 +72,25 @@ test "image-thumb resizes PNG and WebP with Lanczos preserving aspect ratio" {
     assert decoded_small.w == 12 && decoded_small.h == 8
 }
 
+test "cover-process preserves native 2:3 bounds and smart-crops tall covers" {
+    let mobi_cov = make_solid_png(52, 86)?
+    let preserved = process_cover_bytes(mobi_cov, "png", CoverProcessOptions {})?
+    let dec = image.decode(preserved, image.Caps.default())?
+    // 86 * 1200 / 1800 = 57.33 -> 57x86 without four-sided padding
+    assert dec.w == 57 && dec.h == 86
+
+    let square = make_solid_png(60, 60)?
+    let sq_out = process_cover_bytes(square, "png", CoverProcessOptions {})?
+    let dec_sq = image.decode(sq_out, image.Caps.default())?
+    assert dec_sq.w == 60 && dec_sq.h == 90
+
+    // Tall strip (20x100, ratio 5.0 > 2.5) crops to 20x50 when preserve_full_cover=false
+    let tall = make_solid_png(20, 100)?
+    let cropped = process_cover_bytes(tall, "png", CoverProcessOptions { preserve_full_cover: false })?
+    let dec_crop = image.decode(cropped, image.Caps.default())?
+    assert dec_crop.w == 20 && dec_crop.h == 50
+}
+
 test "audio-probe parses MP3 ID3v2.3 tags, chapters, cover, and Xing duration" {
     let png_cov = make_solid_png(4, 4)?
     let body = std.bytes.Bytes.new()

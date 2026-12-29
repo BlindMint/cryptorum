@@ -18,6 +18,7 @@
 	import { isBottomSystemGestureStart } from '$lib/utils/system-gesture-guard';
 	import EmbedPDFViewer from '$lib/components/EmbedPDFViewer.svelte';
 	import { shouldAdoptDocumentPageCount } from '$lib/components/embedpdf/restore';
+	import type { PdfLeftPanel } from '$lib/components/embedpdf/viewerUtils';
 	import ReaderProgressTrack from '$lib/components/ReaderProgressTrack.svelte';
 	import {
 		ReadingProgressController,
@@ -41,7 +42,6 @@
 	let embedPdfInitialPage = $state(1);
 	let embedPdfViewerReady = $state(false);
 	let embedPdfScroll: any = null;
-	let embedPdfUiScope = $state<any>(null);
 	let embedPdfZoomScope = $state<any>(null);
 	let embedPdfRotateScope = $state<any>(null);
 	let embedPdfExportScope = $state<any>(null);
@@ -49,9 +49,10 @@
 	let unsubscribeEmbedPdfZoomState: (() => void) | null = null;
 	let embedPdfRestoringInitialPage = false;
 	let embedPdfRestoreTimers: ReturnType<typeof setTimeout>[] = [];
-	let embedPdfSidebarOpen = $state(false);
-	let embedPdfThumbnailsOpen = $state(false);
-	let embedPdfSearchOpen = $state(false);
+	let leftPanel = $state<PdfLeftPanel>('none');
+	const embedPdfSidebarOpen = $derived(leftPanel !== 'none');
+	const embedPdfThumbnailsOpen = $derived(leftPanel === 'pages');
+	const embedPdfSearchOpen = $derived(leftPanel === 'search');
 	let rightSidebarOpen = $state(false);
 	let pdfLoadRetryToken = $state(0);
 	let progressLoaded = false;
@@ -574,7 +575,10 @@
 			if (rightSidebarOpen) {
 				rightSidebarOpen = false;
 				resetTopBarBehavior();
-			} else if (!embedPdfSidebarOpen) {
+			} else if (leftPanel !== 'none') {
+				leftPanel = 'none';
+				resetTopBarBehavior();
+			} else {
 				void closeReader();
 			}
 		}
@@ -585,22 +589,37 @@
 	}
 
 	function closeEmbedPdfSidebars() {
-		embedPdfUiScope?.closeSidebarSlot?.('left', 'main');
-		embedPdfUiScope?.closeSidebarSlot?.('right', 'main');
+		leftPanel = 'none';
 	}
 
 	function togglePdfThumbnails() {
-		if (!embedPdfUiScope) return;
 		rightSidebarOpen = false;
-		showTopBar(false);
-		embedPdfUiScope.toggleSidebar?.('left', 'main', 'sidebar-panel');
+		leftPanel = leftPanel === 'pages' ? 'none' : 'pages';
+		if (leftPanel !== 'none') {
+			showTopBar(false);
+		} else {
+			resetTopBarBehavior();
+		}
 	}
 
 	function togglePdfSearch() {
-		if (!embedPdfUiScope) return;
 		rightSidebarOpen = false;
-		showTopBar(false);
-		embedPdfUiScope.toggleSidebar?.('left', 'main', 'search-panel');
+		leftPanel = leftPanel === 'search' ? 'none' : 'search';
+		if (leftPanel !== 'none') {
+			showTopBar(false);
+		} else {
+			resetTopBarBehavior();
+		}
+	}
+
+	function handleLeftPanelChange(nextPanel: PdfLeftPanel) {
+		leftPanel = nextPanel;
+		if (nextPanel !== 'none') {
+			rightSidebarOpen = false;
+			showTopBar(false);
+		} else {
+			resetTopBarBehavior();
+		}
 	}
 
 	function closeRightSidebar() {
@@ -799,20 +818,6 @@
 		}
 	}
 
-	function handleEmbedPdfSidebarOpenChange(
-		open: boolean,
-		state?: { searchOpen?: boolean; thumbnailOpen?: boolean }
-	) {
-		embedPdfSidebarOpen = open;
-		embedPdfSearchOpen = !!state?.searchOpen;
-		embedPdfThumbnailsOpen = !!state?.thumbnailOpen;
-		if (open) {
-			showTopBar(false);
-		} else {
-			resetTopBarBehavior();
-		}
-	}
-
 	function updateEmbedPdfZoomPercent() {
 		const zoomState = embedPdfZoomScope?.getState?.();
 		const zoomPercent = zoomState?.currentZoomLevel;
@@ -825,7 +830,6 @@
 		unsubscribeEmbedPdfZoomState?.();
 		unsubscribeEmbedPdfZoomState = null;
 		embedPdfScroll = registry.getPlugin?.('scroll')?.provides?.() ?? null;
-		embedPdfUiScope = registry.getPlugin?.('ui')?.provides?.()?.forDocument?.(embedPdfDocumentId) ?? null;
 		embedPdfZoomScope = registry.getPlugin?.('zoom')?.provides?.()?.forDocument?.(embedPdfDocumentId) ?? null;
 		embedPdfRotateScope = registry.getPlugin?.('rotate')?.provides?.()?.forDocument?.(embedPdfDocumentId) ?? null;
 		embedPdfExportScope = registry.getPlugin?.('export')?.provides?.()?.forDocument?.(embedPdfDocumentId) ?? null;
@@ -878,15 +882,12 @@
 		embedPdfInitialPage = 1;
 		embedPdfViewerReady = false;
 		embedPdfScroll = null;
-		embedPdfUiScope = null;
 		embedPdfZoomScope = null;
 		embedPdfRotateScope = null;
 		embedPdfExportScope = null;
 		embedPdfPrintScope = null;
 		embedPdfRestoringInitialPage = false;
-		embedPdfSidebarOpen = false;
-		embedPdfThumbnailsOpen = false;
-		embedPdfSearchOpen = false;
+		leftPanel = 'none';
 		rightSidebarOpen = false;
 		progressLoaded = false;
 		pdfResumeSettled = false;
@@ -1051,7 +1052,7 @@
 					class="nav-btn"
 					class:active={embedPdfThumbnailsOpen}
 					aria-expanded={embedPdfThumbnailsOpen}
-					disabled={!embedPdfUiScope}
+					disabled={!embedPdfViewerReady}
 					title="Pages"
 				>
 					<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1067,7 +1068,7 @@
 					class="nav-btn"
 					class:active={embedPdfSearchOpen}
 					aria-expanded={embedPdfSearchOpen}
-					disabled={!embedPdfUiScope}
+					disabled={!embedPdfViewerReady}
 					title="Search (Ctrl+F)"
 				>
 					<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1152,13 +1153,13 @@
 					src={getPdfSourceUrl()}
 					title={getPdfDisplayTitle()}
 					initialPage={embedPdfInitialPage}
-					toolbarVisible={false}
 					openingFitMode={settings.openingFitMode}
 					viewMode={settings.viewMode}
+					leftPanel={leftPanel}
+					onLeftPanelChange={handleLeftPanelChange}
 					onScrollActivity={handleEmbedPdfScrollActivity}
 					onPageChange={handleEmbedPdfPageChange}
 					onReady={handleEmbedPdfReady}
-					onSidebarOpenChange={handleEmbedPdfSidebarOpenChange}
 					onDocumentCenterTap={toggleTopBarFromCenterTap}
 					onError={handleEmbedPdfError}
 					style="height: 100%; width: 100%;"
@@ -1562,86 +1563,17 @@
 		}
 	}
 
-	/* EmbedPDF minimal layout */
+	/* EmbedPDF layout */
 	.embedpdf-wrapper {
 		position: absolute;
 		inset: 0;
 		background: var(--color-surface-base, #0f172a);
 		z-index: 50;
-		--embedpdf-shell-control-size: 44px;
-		--embedpdf-shell-title-width: clamp(220px, 42vw, 560px);
-		--embedpdf-shell-left-reserve: clamp(400px, 35vw, 420px);
-		--embedpdf-shell-right-reserve: clamp(112px, 20vw, 240px);
-	}
-
-	:global([data-epdf-i="left-group"]) {
-		margin-left: calc(56px + max(0px, env(safe-area-inset-left))) !important;
-		margin-right: auto !important;
-		flex-shrink: 0;
-		transition: opacity 0.18s ease, transform 0.18s ease;
-	}
-
-	:global([data-epdf-i="center-group"]) {
-		margin-left: 0 !important;
-		transform: none !important;
-		flex-shrink: 0;
-		transition: opacity 0.18s ease, transform 0.18s ease;
-	}
-
-	:global([data-epdf-i="right-group"]) {
-		position: relative;
-		z-index: 25;
-		margin-right: calc(56px + max(0px, env(safe-area-inset-right))) !important;
-		transition: opacity 0.18s ease, transform 0.18s ease;
-	}
-
-	:global([data-epdf-i="comment-button"]),
-	:global([data-epdf-cat~="panel-comment"]),
-	:global([data-epdf-i="document-menu-button"]),
-	:global([data-epdf-cat~="document-menu"]),
-	:global(button[aria-label="Document Menu"]),
-	:global([data-epdf-i="divider-1"]) {
-		display: none !important;
-		visibility: hidden !important;
-		pointer-events: none !important;
-	}
-
-	:global(.pdf-reader.controls-hidden [data-epdf-i="left-group"]),
-	:global(.pdf-reader.controls-hidden [data-epdf-i="center-group"]),
-	:global(.pdf-reader.controls-hidden [data-epdf-i="right-group"]) {
-		opacity: 0;
-		pointer-events: none;
-		transform: translateY(-10px);
-	}
-
-	:global([data-cryptorum-embedpdf-toolbar="true"]) {
-		display: flex !important;
-		align-items: center !important;
-		justify-content: flex-start !important;
-		gap: 4px !important;
-		padding-left: 0 !important;
 	}
 
 	.embedpdf-viewer-container {
 		position: absolute;
 		inset: 0;
 		overflow: hidden;
-	}
-
-	:global([data-overlay-id="page-controls"]),
-	:global([data-overlay-id="page-controls"] *) {
-		opacity: 0 !important;
-		visibility: hidden !important;
-		pointer-events: none !important;
-		transform: translateY(8px) !important;
-	}
-
-	@media (max-width: 640px) {
-		.embedpdf-wrapper {
-			--embedpdf-shell-control-size: 44px;
-			--embedpdf-shell-title-width: clamp(136px, 38vw, 260px);
-			--embedpdf-shell-left-reserve: 224px;
-			--embedpdf-shell-right-reserve: clamp(92px, 24vw, 180px);
-		}
 	}
 </style>

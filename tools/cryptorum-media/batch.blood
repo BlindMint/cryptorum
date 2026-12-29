@@ -20,6 +20,11 @@ priv struct ParsedBatchReq {
     max_w: u32
     max_h: u32
     quality: u32
+    preserve_full_cover: bool
+    vertical_cropping: bool
+    horizontal_cropping: bool
+    smart_cropping: bool
+    aspect_ratio_threshold: f64
 }
 
 pub fn run_batch_worker() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -66,9 +71,11 @@ pub fn handle_batch_line(line: str) -> BatchResponse needs { std.sys.Fs } {
         "ebook-convert" => batch_ebook_convert(req)
         "ebook-extract-text" => batch_ebook_extract_text(req)
         "image-thumb" => batch_image_thumb(req)
+        "cover-process" => batch_cover_process(req)
         "audio-probe" => batch_audio_probe(req)
         "pdf-meta" => batch_pdf_meta(req)
         "pdf-text" => batch_pdf_text(req)
+        "pdf-cover" => batch_pdf_cover(req)
         "archive-list" => batch_archive_list(req)
         "archive-extract" => batch_archive_extract(req)
         _ => BatchResponse { ok: false, error: "unknown batch op '${req.op}'" }
@@ -85,6 +92,11 @@ priv fn parse_batch_request(line: str) -> ParsedBatchReq fails { std.json.Bad } 
     let max_w = try_cursor_u64(cur, "max_w", 0).to_u32()
     let max_h = try_cursor_u64(cur, "max_h", 0).to_u32()
     let quality = try_cursor_u64(cur, "quality", DEFAULT_THUMB_QUALITY.to_u64()).to_u32()
+    let preserve_full_cover = try_cursor_bool(cur, "preserve_full_cover", true)
+    let vertical_cropping = try_cursor_bool(cur, "vertical_cropping", true)
+    let horizontal_cropping = try_cursor_bool(cur, "horizontal_cropping", true)
+    let smart_cropping = try_cursor_bool(cur, "smart_cropping", true)
+    let aspect_ratio_threshold = try_cursor_f64(cur, "aspect_ratio_threshold", 2.5)
     ParsedBatchReq {
         op: op
         input: input
@@ -94,6 +106,11 @@ priv fn parse_batch_request(line: str) -> ParsedBatchReq fails { std.json.Bad } 
         max_w: max_w
         max_h: max_h
         quality: quality
+        preserve_full_cover: preserve_full_cover
+        vertical_cropping: vertical_cropping
+        horizontal_cropping: horizontal_cropping
+        smart_cropping: smart_cropping
+        aspect_ratio_threshold: aspect_ratio_threshold
     }
 }
 
@@ -107,6 +124,18 @@ priv fn try_cursor_u64(cur: std.json.Cursor, key: str, fallback: u64) -> u64 {
     let field_res = try cur.field(key)
     let .Ok(fc) = field_res else { return fallback }
     (try fc.as_u64()).ok() ?? fallback
+}
+
+priv fn try_cursor_bool(cur: std.json.Cursor, key: str, fallback: bool) -> bool {
+    let field_res = try cur.field(key)
+    let .Ok(fc) = field_res else { return fallback }
+    (try fc.as_bool()).ok() ?? fallback
+}
+
+priv fn try_cursor_f64(cur: std.json.Cursor, key: str, fallback: f64) -> f64 {
+    let field_res = try cur.field(key)
+    let .Ok(fc) = field_res else { return fallback }
+    (try fc.as_f64()).ok() ?? fallback
 }
 
 priv fn batch_ebook_meta(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
@@ -173,6 +202,30 @@ priv fn batch_image_thumb(req: ParsedBatchReq) -> BatchResponse needs { std.sys.
     BatchResponse { ok: true }
 }
 
+priv fn batch_cover_process(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let out_ext = file_extension_lower(req.output)
+    let opts = CoverProcessOptions {
+        preserve_full_cover: req.preserve_full_cover
+        vertical_cropping: req.vertical_cropping
+        horizontal_cropping: req.horizontal_cropping
+        aspect_ratio_threshold: req.aspect_ratio_threshold
+        smart_cropping: req.smart_cropping
+        max_w: if req.max_w == 0 { 1200 } else { req.max_w }
+        max_h: if req.max_h == 0 { 1800 } else { req.max_h }
+        quality: if req.quality == 0 { 92 } else { req.quality }
+    }
+    let out_bytes = process_cover_bytes(raw, out_ext, opts) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    std.sys.Fs.write_atomic(req.output, out_bytes) catch {
+        e => return BatchResponse { ok: false, error: "write '${req.output}': $e" }
+    }
+    BatchResponse { ok: true }
+}
+
 priv fn batch_audio_probe(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
     let (res, cover) = probe_audio_file(req.input) catch {
         e => return BatchResponse { ok: false, error: "$e" }
@@ -207,6 +260,22 @@ priv fn batch_pdf_text(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs 
         e => return BatchResponse { ok: false, error: "$e" }
     }
     BatchResponse { ok: true, text: text }
+}
+
+priv fn batch_pdf_cover(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(req.input, MAX_INPUT_BYTES) catch {
+        e => return BatchResponse { ok: false, error: "read '${req.input}': $e" }
+    }
+    let cov_opt = extract_pdf_cover_bytes(raw) catch {
+        e => return BatchResponse { ok: false, error: "$e" }
+    }
+    let .Some(cov_bytes) = cov_opt else {
+        return BatchResponse { ok: false, error: "no dominant embedded cover image on page 1" }
+    }
+    std.sys.Fs.write_atomic(req.output, cov_bytes) catch {
+        e => return BatchResponse { ok: false, error: "write '${req.output}': $e" }
+    }
+    BatchResponse { ok: true, text: "extracted" }
 }
 
 priv fn batch_archive_list(req: ParsedBatchReq) -> BatchResponse needs { std.sys.Fs } {

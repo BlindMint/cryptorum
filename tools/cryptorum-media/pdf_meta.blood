@@ -85,6 +85,118 @@ pub fn extract_pdf_text_bytes(data: [u8]) -> str fails { MediaError } {
     normalize_paragraphs(out.into_str_lossy())
 }
 
+/// Fast-path cover extractor for image-based / scanned PDFs: inspects page 1's
+/// /Resources -> /XObject dictionary for a single dominant RGB/Gray JPEG
+/// (/Filter /DCTDecode) image XObject. Returns .None when page 1 requires full
+/// vector/text rasterization (e.g. via pdftoppm).
+pub fn extract_pdf_cover_bytes(data: [u8]) -> Option<Vec<u8>> fails { MediaError } {
+    let doc = pdf.parse_doc(data) catch {
+        e => fail .InvalidFormat("failed to parse PDF: ${pdf.format_pdf_error(e)}")
+    }
+    let pages = pdf.collect_pages(data, mut doc) catch {
+        e => fail .InvalidFormat("failed to collect PDF pages: ${pdf.format_pdf_error(e)}")
+    }
+    if pages.is_empty() { return .None }
+    let p0 = pages[0]
+    let .Ok(page_obj_id) = try pdf.get_obj(data, mut doc, p0.obj_num) else { return .None }
+    let page_id = (try pdf.resolve_obj(data, mut doc, page_obj_id)).ok() ?? page_obj_id
+
+    let res_ref_opt: Option<pdf.ObjId> = match pdf.dict_get(data, doc.arena, doc.objstm_pool, page_id, b"Resources") {
+        .Some(r) => .Some(r)
+        .None => p0.inh_resources
+    }
+    let .Some(res_ref) = res_ref_opt else { return .None }
+    let res_id = (try pdf.resolve_obj(data, mut doc, res_ref)).ok() ?? res_ref
+
+    let .Some(xobj_ref) = pdf.dict_get(data, doc.arena, doc.objstm_pool, res_id, b"XObject") else {
+        return .None
+    }
+    let xobj_id = (try pdf.resolve_obj(data, mut doc, xobj_ref)).ok() ?? xobj_ref
+    let pdf.Obj.Dict { start, len } = pdf.arena_get(doc.arena, xobj_id) else { return .None }
+
+    // Collect candidate object IDs up front before mutating doc during resolution
+    let vals: Vec<pdf.ObjId> = []
+    let all_entries = doc.arena.entries()
+    let s_idx = start.to_u64()
+    let e_idx = s_idx + len.to_u64()
+    if e_idx > all_entries.len() { return .None }
+    for idx in s_idx..e_idx {
+        vals.push(all_entries[idx].val)
+    }
+
+    let best_area: u64 = 0
+    let total_area: u64 = 0
+    let best_start: u64 = 0
+    let best_len: u64 = 0
+
+    for val_id in vals {
+        let resolved = (try pdf.resolve_obj(data, mut doc, val_id)).ok() ?? val_id
+        let pdf.Obj.Stream { dict, data_start, data_len, .. } = pdf.arena_get(doc.arena, resolved) else {
+            continue
+        }
+        if data_len < 64 || data_len > 32 * 1024 * 1024 || data_start + data_len > data.len() {
+            continue
+        }
+        let .Some(subtype_id) = pdf.dict_get(data, doc.arena, doc.objstm_pool, dict, b"Subtype") else {
+            continue
+        }
+        if !pdf.obj_is_name(data, doc.arena, doc.objstm_pool, subtype_id, b"Image") {
+            continue
+        }
+        let w = read_pdf_dict_int(data, mut doc, dict, b"Width")
+        let h = read_pdf_dict_int(data, mut doc, dict, b"Height")
+        if w <= 0 || h <= 0 { continue }
+        let area = w.to_u64() * h.to_u64()
+        total_area += area
+
+        // Skip masked / soft-masked overlays or CMYK images that need full compositing
+        if pdf.dict_get(data, doc.arena, doc.objstm_pool, dict, b"SMask").is_some() { continue }
+        if pdf.dict_get(data, doc.arena, doc.objstm_pool, dict, b"Mask").is_some() { continue }
+        if pdf.dict_get(data, doc.arena, doc.objstm_pool, dict, b"ColorSpace") is .Some(cs_ref) {
+            let cs_id = (try pdf.resolve_obj(data, mut doc, cs_ref)).ok() ?? cs_ref
+            let ok_cs = pdf.obj_is_name(data, doc.arena, doc.objstm_pool, cs_id, b"DeviceRGB") ||
+                pdf.obj_is_name(data, doc.arena, doc.objstm_pool, cs_id, b"DeviceGray")
+            if !ok_cs { continue }
+        }
+
+        // Only direct JPEG (/Filter /DCTDecode) streams are standalone image bytes
+        let .Some(filter_ref) = pdf.dict_get(data, doc.arena, doc.objstm_pool, dict, b"Filter") else {
+            continue
+        }
+        let filter_id = (try pdf.resolve_obj(data, mut doc, filter_ref)).ok() ?? filter_ref
+        if !pdf.obj_is_name(data, doc.arena, doc.objstm_pool, filter_id, b"DCTDecode") {
+            continue
+        }
+
+        // Verify JPEG SOI header (FF D8 FF)
+        if data[data_start] != 0xFF || data[data_start + 1] != 0xD8 || data[data_start + 2] != 0xFF {
+            continue
+        }
+        if w >= 200 && h >= 200 && area >= 60_000 && area > best_area {
+            best_area = area
+            best_start = data_start
+            best_len = data_len
+        }
+    }
+
+    // Require a clear dominant image (>= 70% of page-1 image area) so multi-figure pages use pdftoppm
+    if best_area == 0 || total_area == 0 || best_area * 10 < total_area * 7 {
+        return .None
+    }
+    .Some(data[best_start..best_start + best_len].to_vec())
+}
+
+priv fn read_pdf_dict_int(data: [u8], mut doc: pdf.Doc, dict_id: pdf.ObjId, key: [u8]) -> i64 {
+    let .Some(val_id) = pdf.dict_get(data, doc.arena, doc.objstm_pool, dict_id, key) else {
+        return 0
+    }
+    let resolved = (try pdf.resolve_obj(data, mut doc, val_id)).ok() ?? val_id
+    if pdf.arena_get(doc.arena, resolved) is .Int(v) {
+        return v
+    }
+    0
+}
+
 priv fn read_pdf_dict_string(data: [u8], mut doc: pdf.Doc, dict_id: pdf.ObjId, key: [u8]) -> str {
     let .Some(val_id) = pdf.dict_get(data, doc.arena, doc.objstm_pool, dict_id, key) else {
         return ""

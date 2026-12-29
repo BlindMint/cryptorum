@@ -124,10 +124,10 @@ The app will be available at `http://localhost:6060` (or your configured port).
 
 The Docker image builds and bundles two [Blood](https://blood-lang.org/) artifacts:
 
-- **`cryptorum-media`** (native CLI + persistent NDJSON `batch` worker): handles non-EPUB ebook normalization/conversion and metadata/cover extraction (`mobi`, `azw3`, `fb2`, `rtf`, `txt`, `html`, `docx`, `odt`), WebP cover thumbnail generation, audio container probing (`mp3`, `m4a`, `m4b`, `flac`, `ogg`, `opus`, `wav`), PDF metadata/page-count/text extraction, and native `.cbz`/`.cbt` comic archive listing/extraction. Already-valid EPUBs take a direct fast path without re-encoding.
-- **`cryptorum_wasm.wasm`** (freestanding WebAssembly module): accelerates client-side speed-reader tokenization, paragraphing, and fingerprinting in the browser, with a transparent TypeScript fallback.
+- **`cryptorum-media`** (native CLI + persistent NDJSON `batch` worker): handles non-EPUB ebook normalization/conversion and metadata/cover extraction (`mobi`, `azw3`, `fb2`, `rtf`, `txt`, `html`, `docx`, `odt`), cover normalization/smart-cropping and WebP cover thumbnail generation, audio container probing (`mp3`, `m4a`, `m4b`, `flac`, `ogg`, `opus`, `wav`), PDF metadata/page-count/text extraction and fast-path page-1 JPEG cover extraction, and native `.cbz`/`.cbt`/`.cb7` comic archive listing/extraction. Already-valid EPUBs take a direct fast path without re-encoding.
+- **`cryptorum_wasm.wasm`** (freestanding WebAssembly module): accelerates client-side speed-reader tokenization, batch fuzzy filter search, and natural sorting in the browser, with transparent TypeScript fallbacks.
 
-The runtime container stays slim (`debian:trixie-slim`), retaining only `p7zip-full`, `libarchive-tools`, and `poppler-utils` for `.cbr`/`.cb7` archive extraction and PDF cover rendering.
+The runtime container stays slim (`debian:trixie-slim`), retaining only `p7zip-full` (for `.cbr` and encrypted/exotic `.cb7` fallback) and `poppler-utils` (for rendered PDF cover fallback).
 
 ## Readers
 

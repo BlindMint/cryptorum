@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/ledongthuc/pdf"
 
 	"cryptorum/internal/mediatool"
 )
@@ -1155,45 +1154,17 @@ func extractPdfText(bookID, filePath string) (string, error) {
 		return text, nil
 	}
 
-	if text, err := extractPdfTextWithPdftotext(filePath); err == nil && strings.TrimSpace(text) != "" {
-		_ = saveCachedPdfText(bookID, filePath, text)
-		return text, nil
-	}
-
 	if text, err := extractPdfTextWithMediaTool(filePath); err == nil && strings.TrimSpace(text) != "" {
 		_ = saveCachedPdfText(bookID, filePath, text)
 		return text, nil
 	}
 
-	file, r, err := pdf.Open(filePath)
-	if err != nil {
-		return "", fmt.Errorf("failed to open PDF: %w", err)
-	}
-	defer file.Close()
-
-	var sb strings.Builder
-	totalPages := r.NumPage()
-
-	for pageNum := 1; pageNum <= totalPages; pageNum++ {
-		p := r.Page(pageNum)
-		if p.V.IsNull() {
-			continue
-		}
-
-		text, err := p.GetPlainText(nil)
-		if err != nil {
-			continue
-		}
-
-		sb.WriteString(text)
-		sb.WriteString(" ")
-	}
-
-	text := strings.Join(strings.Fields(sb.String()), " ")
-	if strings.TrimSpace(text) != "" {
+	if text, err := extractPdfTextWithPdftotext(filePath); err == nil && strings.TrimSpace(text) != "" {
 		_ = saveCachedPdfText(bookID, filePath, text)
+		return text, nil
 	}
-	return text, nil
+
+	return "", fmt.Errorf("failed to extract readable text from PDF %s", filepath.Base(filePath))
 }
 
 func getPdfTextCachePath(bookID, sourcePath string) string {

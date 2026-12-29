@@ -1,6 +1,13 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { filterPanelWidth } from '$lib/stores';
+	import {
+		fuzzyFilterIndicesWithExports,
+		getLoadedBloodWasm,
+		loadBloodWasm,
+		naturalSortIndicesWithExports,
+		type BloodWasmExports
+	} from '$lib/utils/blood-wasm';
 	import { lenientSearchMatch } from '$lib/utils/search';
 
 	type FilterMode = 'AND' | 'OR' | 'NOT';
@@ -88,6 +95,7 @@
 	const filterOptionCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 	let showSettings = $state(false);
+	let wasmExports = $state<BloodWasmExports | null>(getLoadedBloodWasm());
 	let filterOptionSort = $state<FilterOptionSort>('alpha');
 	let authorsOpen = $state(true);
 	let seriesOpen = $state(true);
@@ -138,7 +146,16 @@
 	}
 
 	function sortedFilterOptions<T extends FilterOption>(options: T[], sort: FilterOptionSort): T[] {
-		if (sort === 'count') return options;
+		if (sort === 'count' || options.length <= 1) return options;
+		if (wasmExports) {
+			const order = naturalSortIndicesWithExports(
+				wasmExports,
+				options.map((option) => option.name)
+			);
+			if (order) {
+				return order.map((idx) => options[idx]);
+			}
+		}
 		return [...options].sort((a, b) => filterOptionCollator.compare(a.name, b.name));
 	}
 
@@ -160,9 +177,21 @@
 
 	function visibleFilterOptions<T extends FilterOption>(options: T[], query: string, sort: FilterOptionSort): T[] {
 		const trimmed = query.trim();
-		const filtered = trimmed
-			? options.filter((option) => lenientSearchMatch(trimmed, option.name))
-			: options;
+		let filtered: T[];
+		if (!trimmed) {
+			filtered = options;
+		} else if (wasmExports && options.length > 0) {
+			const matchedIndices = fuzzyFilterIndicesWithExports(
+				wasmExports,
+				trimmed,
+				options.map((option) => option.name)
+			);
+			filtered = matchedIndices
+				? matchedIndices.map((idx) => options[idx])
+				: options.filter((option) => lenientSearchMatch(trimmed, option.name));
+		} else {
+			filtered = options.filter((option) => lenientSearchMatch(trimmed, option.name));
+		}
 		return sortedFilterOptions(filtered, sort);
 	}
 
@@ -260,6 +289,13 @@
 
 	onMount(() => {
 		filterPanelWidth.init();
+		if (!wasmExports) {
+			void loadBloodWasm().then((exports) => {
+				if (exports) {
+					wasmExports = exports;
+				}
+			});
+		}
 	});
 
 	onDestroy(() => {

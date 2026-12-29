@@ -234,3 +234,131 @@ func TestBuildFTSQueryUsesPrefixAndAndSemantics(t *testing.T) {
 		t.Fatalf("expected %q, got %q", want, query)
 	}
 }
+
+func TestScoreBookSearchCandidateMisspelledStopWord(t *testing.T) {
+	theFounding := bookSearchCandidate{
+		result: SearchResult{
+			ID:      1,
+			Title:   "The Founding",
+			Authors: `["Dan Abnett"]`,
+			Series:  "Gaunt's Ghosts",
+		},
+	}
+	longerTitle := bookSearchCandidate{
+		result: SearchResult{
+			ID:      2,
+			Title:   "The Founding of the First Empire",
+			Authors: `["Jane Doe"]`,
+		},
+	}
+	falsePositive := bookSearchCandidate{
+		result: SearchResult{
+			ID:      3,
+			Title:   "At the Gate",
+			Authors: `["Someone"]`,
+		},
+	}
+
+	tokens := searchTokens("teh founding")
+	scoreExact := scoreBookSearchCandidateWithQuery("teh founding", tokens, theFounding)
+	if scoreExact < minBookSearchScore {
+		t.Fatalf("expected %q to match %q, got score %.2f", "teh founding", theFounding.result.Title, scoreExact)
+	}
+	scoreLonger := scoreBookSearchCandidateWithQuery("teh founding", tokens, longerTitle)
+	if scoreExact <= scoreLonger {
+		t.Fatalf("expected %q (%.2f) to outrank %q (%.2f) for %q",
+			theFounding.result.Title, scoreExact, longerTitle.result.Title, scoreLonger, "teh founding")
+	}
+
+	// Guard: short candidate stop words ("at", "the") must not falsely match unrelated 3+ char words ("cat", "theory").
+	if s := scoreBookSearchCandidateWithQuery("cat gate", searchTokens("cat gate"), falsePositive); s != 0 {
+		t.Fatalf("expected %q not to match %q via 2-letter stop word, got %.2f", "cat gate", falsePositive.result.Title, s)
+	}
+	if s := scoreBookSearchCandidateWithQuery("theory gate", searchTokens("theory gate"), falsePositive); s != 0 {
+		t.Fatalf("expected %q not to match %q via 3-letter stop word prefix, got %.2f", "theory gate", falsePositive.result.Title, s)
+	}
+}
+
+func TestScoreBookSearchCandidateRelevanceHierarchy(t *testing.T) {
+	exactTitle := bookSearchCandidate{
+		result: SearchResult{
+			ID:      1,
+			Title:   "The Founding",
+			Authors: `["Dan Abnett"]`,
+			Series:  "Gaunt's Ghosts",
+		},
+		hasFTS:   true,
+		position: 5,
+	}
+	prefixTitle := bookSearchCandidate{
+		result: SearchResult{
+			ID:      2,
+			Title:   "The Founding of the Empire",
+			Authors: `["Jane Doe"]`,
+		},
+		hasFTS:   true,
+		position: 1,
+	}
+	containsTitle := bookSearchCandidate{
+		result: SearchResult{
+			ID:          3,
+			Title:       "Founding Fathers",
+			Authors:     `["John Smith"]`,
+			Description: "A detailed history of the founding.",
+		},
+		hasFTS:   true,
+		position: 0,
+	}
+	descOnly := bookSearchCandidate{
+		result: SearchResult{
+			ID:          4,
+			Title:       "First and Only",
+			Authors:     `["Dan Abnett"]`,
+			Series:      "Gaunt's Ghosts",
+			Description: "Collected in The Founding omnibus.",
+		},
+		hasFTS:   true,
+		position: 2,
+	}
+
+	for _, rawQuery := range []string{"The Founding", "the founding"} {
+		t.Run(rawQuery, func(t *testing.T) {
+			tokens := searchTokens(rawQuery)
+			sExact := scoreBookSearchCandidateWithQuery(rawQuery, tokens, exactTitle)
+			sPrefix := scoreBookSearchCandidateWithQuery(rawQuery, tokens, prefixTitle)
+			sContains := scoreBookSearchCandidateWithQuery(rawQuery, tokens, containsTitle)
+			sDesc := scoreBookSearchCandidateWithQuery(rawQuery, tokens, descOnly)
+
+			if !(sExact > sPrefix && sPrefix > sContains && sContains > sDesc && sDesc >= minBookSearchScore) {
+				t.Fatalf("unexpected ranking for %q: exact=%.2f prefix=%.2f contains=%.2f desc=%.2f",
+					rawQuery, sExact, sPrefix, sContains, sDesc)
+			}
+		})
+	}
+
+	t.Run("exact author beats description mention", func(t *testing.T) {
+		authorBook := bookSearchCandidate{
+			result: SearchResult{
+				ID:      10,
+				Title:   "Ghostmaker",
+				Authors: `["Dan Abnett"]`,
+			},
+		}
+		descMention := bookSearchCandidate{
+			result: SearchResult{
+				ID:          11,
+				Title:       "Anthology",
+				Authors:     `["Various"]`,
+				Description: "Includes a foreword by Dan Abnett.",
+			},
+			hasFTS:   true,
+			position: 0,
+		}
+		tokens := searchTokens("Dan Abnett")
+		sAuthor := scoreBookSearchCandidateWithQuery("Dan Abnett", tokens, authorBook)
+		sMention := scoreBookSearchCandidateWithQuery("Dan Abnett", tokens, descMention)
+		if sAuthor <= sMention {
+			t.Fatalf("expected exact author match (%.2f) to outrank description mention (%.2f)", sAuthor, sMention)
+		}
+	})
+}

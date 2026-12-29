@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/ledongthuc/pdf"
 
 	"cryptorum/internal/mediatool"
 )
@@ -266,7 +265,9 @@ func generateCoverThumb(parentCtx context.Context, sourcePath, thumbPath string,
 	ctx, cancel := context.WithTimeout(baseCtx, coverThumbTimeout)
 	defer cancel()
 
-	if err := mediatool.ImageThumb(ctx, sourcePath, tmpPath, target, target, 85); err != nil {
+	if err := mediatool.DefaultImagePool().Do(ctx, func(poolCtx context.Context) error {
+		return mediatool.ImageThumb(poolCtx, sourcePath, tmpPath, target, target, 85)
+	}); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("thumbnail generation failed: %w", err)
 	}
@@ -538,13 +539,21 @@ func countPdfPages(filePath string) (int, error) {
 	if meta, err := mediatool.PdfMeta(context.Background(), filePath); err == nil && meta != nil && meta.PageCount > 0 {
 		return meta.PageCount, nil
 	}
-	file, reader, err := pdf.Open(filePath)
-	if err != nil {
-		return 0, err
+	if pdfinfoPath, err := exec.LookPath("pdfinfo"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		out, runErr := exec.CommandContext(ctx, pdfinfoPath, filePath).Output()
+		if runErr == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				if strings.HasPrefix(line, "Pages:") {
+					if n, parseErr := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Pages:"))); parseErr == nil && n > 0 {
+						return n, nil
+					}
+				}
+			}
+		}
 	}
-	defer file.Close()
-
-	return reader.NumPage(), nil
+	return 0, fmt.Errorf("failed to count PDF pages for %s", filepath.Base(filePath))
 }
 
 func selectBookFileByFormat(bookID int64, preferredFormat string) (string, string, error) {
@@ -1139,6 +1148,35 @@ func getCbrManifest(filePath string) (*cbzManifest, error) {
 		return cached, nil
 	}
 
+	if isBloodNativeComicArchive(filePath) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var listed *mediatool.ArchiveListResult
+		listErr := mediatool.DefaultImagePool().Do(ctx, func(poolCtx context.Context) error {
+			var err error
+			listed, err = mediatool.ArchiveList(poolCtx, filePath)
+			return err
+		})
+		cancel()
+		if listErr == nil && listed != nil && len(listed.Entries) > 0 {
+			entries := make([]cbzManifestEntry, 0, len(listed.Entries))
+			for _, name := range listed.Entries {
+				contentType := cbzContentType(filepath.Ext(name))
+				if contentType == "" {
+					continue
+				}
+				entries = append(entries, cbzManifestEntry{Name: name, ContentType: contentType})
+			}
+			if len(entries) > 0 {
+				sort.Slice(entries, func(i, j int) bool {
+					return naturalCompare(entries[i].Name, entries[j].Name) < 0
+				})
+				manifest := &cbzManifest{size: size, modTime: modTime, entries: entries}
+				cacheCbrManifest(filePath, manifest)
+				return manifest, nil
+			}
+		}
+	}
+
 	var lastErr error
 	for _, command := range cbrArchiveCommandsForFile(filePath) {
 		if _, err := exec.LookPath(command.name); err != nil {
@@ -1161,17 +1199,7 @@ func getCbrManifest(filePath string) (*cbzManifest, error) {
 		}
 
 		manifest := &cbzManifest{size: size, modTime: modTime, entries: entries}
-		cbrManifestCache.Lock()
-		if len(cbrManifestCache.items) >= maxComicManifestCacheEntries {
-			for k := range cbrManifestCache.items {
-				delete(cbrManifestCache.items, k)
-				if len(cbrManifestCache.items) < maxComicManifestCacheEntries {
-					break
-				}
-			}
-		}
-		cbrManifestCache.items[filePath] = manifest
-		cbrManifestCache.Unlock()
+		cacheCbrManifest(filePath, manifest)
 		return manifest, nil
 	}
 
@@ -1179,6 +1207,57 @@ func getCbrManifest(filePath string) (*cbzManifest, error) {
 		lastErr = fmt.Errorf("no supported CBR extraction tool found; install unrar, 7z, or bsdtar")
 	}
 	return nil, lastErr
+}
+
+func isBloodNativeComicArchive(filePath string) bool {
+	switch strings.ToLower(filepath.Ext(filePath)) {
+	case ".cbt", ".tar", ".cb7", ".7z":
+		return true
+	default:
+		return false
+	}
+}
+
+func cacheCbrManifest(filePath string, manifest *cbzManifest) {
+	cbrManifestCache.Lock()
+	if len(cbrManifestCache.items) >= maxComicManifestCacheEntries {
+		for k := range cbrManifestCache.items {
+			delete(cbrManifestCache.items, k)
+			if len(cbrManifestCache.items) < maxComicManifestCacheEntries {
+				break
+			}
+		}
+	}
+	cbrManifestCache.items[filePath] = manifest
+	cbrManifestCache.Unlock()
+}
+
+func extractComicPageWithMediaTool(parentCtx context.Context, filePath, entryName string) ([]byte, error) {
+	tmpFile, err := os.CreateTemp("", "cryptorum-comic-page-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(tmpPath)
+
+	ctx, cancel := context.WithTimeout(parentCtx, 60*time.Second)
+	defer cancel()
+
+	err = mediatool.DefaultImagePool().Do(ctx, func(poolCtx context.Context) error {
+		return mediatool.ArchiveExtract(poolCtx, filePath, entryName, tmpPath)
+	})
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(tmpPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() == 0 || info.Size() > maxCbrPageBytes {
+		return nil, fmt.Errorf("extracted page size %d out of bounds", info.Size())
+	}
+	return os.ReadFile(tmpPath)
 }
 
 func serveCbrPage(w http.ResponseWriter, filePath string, pageNum int) {
@@ -1207,6 +1286,17 @@ func serveCbrPageWithRequest(w http.ResponseWriter, r *http.Request, filePath st
 	parentCtx := context.Background()
 	if r != nil {
 		parentCtx = r.Context()
+	}
+
+	if isBloodNativeComicArchive(filePath) {
+		if data, extractErr := extractComicPageWithMediaTool(parentCtx, filePath, entry.Name); extractErr == nil && len(data) > 0 && len(data) <= maxCbrPageBytes {
+			w.Header().Set("Content-Type", entry.ContentType)
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			_, _ = w.Write(data)
+			return
+		}
 	}
 
 	var lastErr error
