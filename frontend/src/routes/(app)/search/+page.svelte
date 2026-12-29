@@ -64,8 +64,20 @@
 	let currentOffset = $state(0);
 	let viewMode = $state('grid');
 	let localGridScale = $state(DEFAULT_GRID_SCALE);
+	function defaultSortDirFor(sort: string): 'asc' | 'desc' {
+		return sort === 'relevance' || sort === 'added_at' || sort === 'last_read' ? 'desc' : 'asc';
+	}
+
+	function parseSortDirParam(params: URLSearchParams, sort: string): 'asc' | 'desc' {
+		const raw = params.get('sort_dir');
+		if (raw === 'asc' || raw === 'desc') return raw;
+		return defaultSortDirFor(sort);
+	}
+
 	let sortBy = $state($page.url.searchParams.get('sort') || 'relevance');
-	let sortDir = $state<'asc' | 'desc'>($page.url.searchParams.get('sort_dir') === 'desc' ? 'desc' : 'asc');
+	let sortDir = $state<'asc' | 'desc'>(
+		parseSortDirParam($page.url.searchParams, $page.url.searchParams.get('sort') || 'relevance')
+	);
 	let showSortMenu = $state(false);
 	let showDisplayMenu = $state(false);
 	let showFilterPanel = $state(false);
@@ -251,7 +263,7 @@
 		}
 		libraryFilter = $page.url.searchParams.get('library') || '';
 		sortBy = $page.url.searchParams.get('sort') || 'relevance';
-		sortDir = $page.url.searchParams.get('sort_dir') === 'desc' ? 'desc' : 'asc';
+		sortDir = parseSortDirParam($page.url.searchParams, sortBy);
 		if (libraryFilter) {
 			fetchLibraryName();
 		} else {
@@ -534,9 +546,11 @@
 	}
 
 	function setSort(value: string) {
+		const nextDir = value !== sortBy ? defaultSortDirFor(value) : sortDir;
 		sortBy = value;
+		sortDir = nextDir;
 		showSortMenu = false;
-		updateSortParams(value, sortDir);
+		updateSortParams(value, nextDir);
 	}
 
 	function toggleSortDirection() {

@@ -93,6 +93,9 @@ func searchBooks(query string, libraryID string, current *AppUser, filters BookS
 	offset, limit = normalizeSearchPagination(offset, limit)
 	queryTokens := searchTokens(query)
 	if len(queryTokens) == 0 {
+		queryTokens = rawSearchTokens(query)
+	}
+	if len(queryTokens) == 0 {
 		return SearchResultsPage{
 			Results: []SearchResult{},
 			Offset:  offset,
@@ -125,6 +128,20 @@ func searchBooks(query string, libraryID string, current *AppUser, filters BookS
 		candidates[candidate.result.ID] = candidate
 	}
 
+	// For multi-token queries where one token has a typo (e.g. "teh founding"),
+	// pull FTS OR candidates on the remaining tokens before falling back to a full scan.
+	if len(queryTokens) > 1 && len(candidates) < searchCandidateLimit {
+		if ftsOrQuery := buildFTSOrQuery(queryTokens); ftsOrQuery != "" {
+			if orCandidates, orErr := queryFTSBookCandidates(ftsOrQuery, libraryID, current, filters); orErr == nil {
+				for _, candidate := range orCandidates {
+					if _, exists := candidates[candidate.result.ID]; !exists {
+						candidates[candidate.result.ID] = candidate
+					}
+				}
+			}
+		}
+	}
+
 	if len(candidates) < searchCandidateLimit {
 		fallbackCandidates, err := queryFallbackBookCandidates(libraryID, current, filters)
 		if err != nil {
@@ -139,7 +156,7 @@ func searchBooks(query string, libraryID string, current *AppUser, filters BookS
 
 	scored := make([]scoredBookSearchResult, 0, len(candidates))
 	for _, candidate := range candidates {
-		score := scoreBookSearchCandidate(queryTokens, candidate)
+		score := scoreBookSearchCandidateWithQuery(query, queryTokens, candidate)
 		if score >= minBookSearchScore {
 			scored = append(scored, scoredBookSearchResult{
 				result: candidate.result,
@@ -622,39 +639,174 @@ func buildFTSQuery(tokens []string) string {
 	return strings.Join(parts, " AND ")
 }
 
+func buildFTSOrQuery(tokens []string) string {
+	parts := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		if len([]rune(token)) < 2 {
+			continue
+		}
+		parts = append(parts, token+"*")
+	}
+	return strings.Join(parts, " OR ")
+}
+
 func scoreBookSearchCandidate(queryTokens []string, candidate bookSearchCandidate) float64 {
+	return scoreBookSearchCandidateWithQuery(strings.Join(queryTokens, " "), queryTokens, candidate)
+}
+
+func scoreBookSearchCandidateWithQuery(rawQuery string, queryTokens []string, candidate bookSearchCandidate) float64 {
 	seriesText := seriesSearchText(candidate.result)
+	authorText := authorsSearchText(candidate.result.Authors)
+	fileText := candidate.result.Format + " " + candidate.result.FilePath
+
 	titleScore, titleCoverage := scoreSearchField(queryTokens, candidate.result.Title)
-	authorsScore, authorsCoverage := scoreSearchField(queryTokens, authorsSearchText(candidate.result.Authors))
+	authorsScore, authorsCoverage := scoreSearchField(queryTokens, authorText)
 	seriesScore, seriesCoverage := scoreSearchField(queryTokens, seriesText)
 	descriptionScore, descriptionCoverage := scoreSearchField(queryTokens, candidate.result.Description)
-	fileScore, fileCoverage := scoreSearchField(queryTokens, candidate.result.Format+" "+candidate.result.FilePath)
+	fileScore, fileCoverage := scoreSearchField(queryTokens, fileText)
 
-	score := titleScore*5.0 + authorsScore*3.0 + seriesScore*2.0 + descriptionScore*0.5 + fileScore*1.25
-	bestCoverage := math.Max(titleCoverage, math.Max(authorsCoverage, math.Max(seriesCoverage, math.Max(descriptionCoverage, fileCoverage))))
 	totalCoverage := combinedSearchCoverage(queryTokens, []string{
 		candidate.result.Title,
-		authorsSearchText(candidate.result.Authors),
+		authorText,
 		seriesText,
 		candidate.result.Description,
-		candidate.result.Format + " " + candidate.result.FilePath,
+		fileText,
 	})
-
-	score += totalCoverage * 2.0
-	if bestCoverage >= 1 {
-		score += 1.25
-	}
-	if candidate.hasFTS {
-		score += 1.0 + math.Max(0, 1.0-(float64(candidate.position)/float64(searchCandidateLimit)))
-	}
-	if exactNormalizedContains(candidate.result.Title, strings.Join(queryTokens, " ")) {
-		score += 2.0
-	}
-
 	if totalCoverage < requiredSearchCoverage(len(queryTokens)) {
 		return 0
 	}
+
+	bestCoverage := math.Max(titleCoverage, math.Max(authorsCoverage, math.Max(seriesCoverage, math.Max(descriptionCoverage, fileCoverage))))
+
+	score := titleScore*6.0 + authorsScore*4.5 + seriesScore*2.5 + fileScore*1.0 + descriptionScore*0.4
+	score += totalCoverage * 2.5
+	if bestCoverage >= 1 {
+		score += 1.5
+	}
+	if candidate.hasFTS {
+		score += 0.5 + math.Max(0, 0.5*(1.0-(float64(candidate.position)/float64(searchCandidateLimit))))
+	}
+
+	// Tiered exact & close-match hierarchy:
+	// 1. Exact / fuzzy full title match
+	// 2. Exact / fuzzy full author match
+	// 3. Title prefix / phrase / precision match
+	// 4. Series exact / phrase match
+	// 5. Combined multi-field / description / filepath matches
+	normRawQuery := normalizeSearchText(rawQuery)
+	normTokenPhrase := strings.Join(queryTokens, " ")
+	normTitle := normalizeSearchText(candidate.result.Title)
+	rawQueryTokens := rawSearchTokens(rawQuery)
+	rawTitleTokens := rawSearchTokens(candidate.result.Title)
+	contentTitleTokens := searchTokens(candidate.result.Title)
+
+	if normTitle != "" && normRawQuery != "" {
+		normTitleNoArt := stripLeadingSearchArticle(normTitle)
+		normQueryNoArt := stripLeadingSearchArticle(normRawQuery)
+		switch {
+		case normTitle == normRawQuery:
+			score += 18.0
+		case normTitleNoArt != "" && normQueryNoArt != "" && normTitleNoArt == normQueryNoArt:
+			score += 15.0
+		case titleCoverage >= 1 && len(rawTitleTokens) > 0 && len(rawTitleTokens) == len(queryTokens) && len(queryTokens) == len(rawQueryTokens) && titleScore >= 0.78:
+			// Fuzzy full-title match where every raw query token matches every raw title token
+			// (e.g. "teh founding" vs "The Founding").
+			score += 12.0
+		case hasWordPrefix(normTitle, normRawQuery):
+			score += 9.0
+		case normQueryNoArt != "" && hasWordPrefix(normTitleNoArt, normQueryNoArt):
+			score += 6.5
+		case exactNormalizedContains(normTitle, normRawQuery) || (normTokenPhrase != "" && exactNormalizedContains(normTitle, normTokenPhrase)):
+			score += 4.5
+		}
+	}
+
+	// Reward tighter title precision (e.g. "The Founding" beats "The Founding of the First Empire").
+	if titleCoverage > 0 {
+		denom := len(contentTitleTokens)
+		matchedTokens := int(math.Round(titleCoverage * float64(len(queryTokens))))
+		if matchedTokens > denom {
+			denom = len(rawTitleTokens)
+		}
+		if denom > 0 {
+			precision := math.Min(1.0, float64(matchedTokens)/float64(denom))
+			score += precision * titleScore * 4.0
+		}
+	}
+
+	// Exact / close author match boost (e.g. searching "Dan Abnett" or "Abnett, Dan").
+	score += scoreAuthorExactnessBonus(rawQuery, normRawQuery, queryTokens, candidate.result.Authors)
+
+	// Series exact / phrase boost.
+	if normSeries := normalizeSearchText(candidate.result.Series); normSeries != "" && normRawQuery != "" {
+		if normSeries == normRawQuery {
+			score += 7.0
+		} else if hasWordPrefix(normSeries, normRawQuery) {
+			score += 4.0
+		} else if exactNormalizedContains(normSeries, normRawQuery) || (normTokenPhrase != "" && exactNormalizedContains(normSeries, normTokenPhrase)) {
+			score += 2.5
+		}
+	}
+
 	return score
+}
+
+func stripLeadingSearchArticle(normalized string) string {
+	for _, prefix := range []string{"the ", "a ", "an "} {
+		if strings.HasPrefix(normalized, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(normalized, prefix))
+		}
+	}
+	return normalized
+}
+
+func hasWordPrefix(haystack, prefix string) bool {
+	if haystack == "" || prefix == "" {
+		return false
+	}
+	if haystack == prefix {
+		return true
+	}
+	return strings.HasPrefix(haystack, prefix+" ")
+}
+
+func scoreAuthorExactnessBonus(rawQuery, normRawQuery string, queryTokens []string, rawAuthors string) float64 {
+	if normRawQuery == "" || len(queryTokens) == 0 {
+		return 0
+	}
+	var authors []string
+	if err := json.Unmarshal([]byte(rawAuthors), &authors); err != nil {
+		trimmed := strings.TrimSpace(rawAuthors)
+		if trimmed != "" && trimmed != "[]" {
+			authors = []string{trimmed}
+		}
+	}
+	queryKey := normalizedAuthorMatchKey(rawQuery)
+	best := 0.0
+	for _, author := range authors {
+		normAuthor := normalizeSearchText(author)
+		if normAuthor == "" {
+			continue
+		}
+		authorKey := normalizedAuthorMatchKey(author)
+		switch {
+		case normAuthor == normRawQuery || (queryKey != "" && authorKey == queryKey):
+			return 14.0
+		default:
+			authorTokens := rawSearchTokens(author)
+			fieldScore, fieldCov := scoreSearchField(queryTokens, author)
+			if fieldCov >= 1 && len(authorTokens) == len(queryTokens) && fieldScore >= 0.80 {
+				if 10.0 > best {
+					best = 10.0
+				}
+			} else if len(queryTokens) >= 1 && (hasWordPrefix(normAuthor, normRawQuery) || exactNormalizedContains(normAuthor, normRawQuery)) {
+				if 5.0 > best {
+					best = 5.0
+				}
+			}
+		}
+	}
+	return best
 }
 
 func seriesSearchText(result SearchResult) string {
@@ -679,7 +831,9 @@ func strconvFormatSeriesNumber(value float64) string {
 }
 
 func scoreSearchField(queryTokens []string, field string) (float64, float64) {
-	fieldTokens := searchTokens(field)
+	// Keep stop words on the candidate side so misspelled stop words in queries
+	// (e.g. "teh founding" vs "The Founding") can still fuzzy-match the candidate.
+	fieldTokens := rawSearchTokens(field)
 	if len(queryTokens) == 0 || len(fieldTokens) == 0 {
 		return 0, 0
 	}
@@ -707,7 +861,7 @@ func combinedSearchCoverage(queryTokens []string, fields []string) float64 {
 	}
 	allFieldTokens := make([]string, 0, len(fields)*4)
 	for _, field := range fields {
-		allFieldTokens = append(allFieldTokens, searchTokens(field)...)
+		allFieldTokens = append(allFieldTokens, rawSearchTokens(field)...)
 	}
 	if len(allFieldTokens) == 0 {
 		return 0
@@ -747,16 +901,39 @@ func scoreSearchToken(queryToken string, candidateToken string) float64 {
 	if singularSearchToken(queryToken) == singularSearchToken(candidateToken) {
 		return 0.96
 	}
-	if strings.HasPrefix(candidateToken, queryToken) || strings.HasPrefix(queryToken, candidateToken) {
+	qRunes := []rune(queryToken)
+	cRunes := []rune(candidateToken)
+	qLen := len(qRunes)
+	cLen := len(cRunes)
+
+	// Forward prefix (user typing a prefix of a candidate word) scores high.
+	if strings.HasPrefix(candidateToken, queryToken) {
 		return 0.9
 	}
-	if len([]rune(queryToken)) >= 4 &&
-		(strings.Contains(candidateToken, queryToken) || strings.Contains(queryToken, candidateToken)) {
+	// Reverse prefix is only allowed for substantial roots (>= 4 chars and at least half query length)
+	// so short words like "he", "in", or "the" never match "hero", "inside", or "theory".
+	if cLen >= 4 && cLen*2 >= qLen && strings.HasPrefix(queryToken, candidateToken) {
+		return 0.8
+	}
+	if qLen >= 4 && strings.Contains(candidateToken, queryToken) {
 		return 0.78
+	}
+	if cLen >= 4 && cLen*2 >= qLen && strings.Contains(queryToken, candidateToken) {
+		return 0.74
+	}
+
+	minLen := min(qLen, cLen)
+	if minLen <= 2 {
+		// Only allow exact 2-char adjacent transposition (e.g. "ot" <-> "to"),
+		// preventing 2-letter stop words ("at", "in") from matching 3-letter words ("cat", "sin").
+		if qLen == 2 && cLen == 2 && qRunes[0] == cRunes[1] && qRunes[1] == cRunes[0] {
+			return 0.7
+		}
+		return 0
 	}
 
 	distance := damerauLevenshteinDistance(queryToken, candidateToken)
-	maxLen := max(len([]rune(queryToken)), len([]rune(candidateToken)))
+	maxLen := max(qLen, cLen)
 	switch {
 	case maxLen <= 4 && distance == 1:
 		return 0.7
@@ -767,6 +944,27 @@ func scoreSearchToken(queryToken string, candidateToken string) float64 {
 	default:
 		return 0
 	}
+}
+
+func rawSearchTokens(value string) []string {
+	normalized := normalizeSearchText(value)
+	if normalized == "" {
+		return nil
+	}
+
+	rawTokens := strings.Fields(normalized)
+	tokens := make([]string, 0, len(rawTokens))
+	seen := make(map[string]bool, len(rawTokens))
+	for _, token := range rawTokens {
+		if len([]rune(token)) < 2 {
+			continue
+		}
+		if !seen[token] {
+			tokens = append(tokens, token)
+			seen[token] = true
+		}
+	}
+	return tokens
 }
 
 func searchTokens(value string) []string {

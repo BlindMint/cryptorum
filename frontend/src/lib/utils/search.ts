@@ -20,10 +20,15 @@ const STOP_WORDS = new Set([
 ]);
 
 export function lenientSearchMatch(query: string, candidate: string): boolean {
-	const queryTokens = searchTokens(query);
+	let queryTokens = searchTokens(query, true);
+	if (queryTokens.length === 0) {
+		queryTokens = searchTokens(query, false);
+	}
 	if (queryTokens.length === 0) return true;
 
-	const candidateTokens = searchTokens(candidate);
+	// Keep stop words on the candidate side so misspelled stop words in queries
+	// (e.g. "teh founding" vs "The Founding") still match.
+	const candidateTokens = searchTokens(candidate, false);
 	if (candidateTokens.length === 0) return false;
 
 	const matched = queryTokens.filter((queryToken) =>
@@ -33,7 +38,7 @@ export function lenientSearchMatch(query: string, candidate: string): boolean {
 	return matched / queryTokens.length >= requiredCoverage(queryTokens.length);
 }
 
-function searchTokens(value: string): string[] {
+function searchTokens(value: string, stripStopWords: boolean): string[] {
 	const normalized = value
 		.toLowerCase()
 		.replace(/[^\p{L}\p{N}]+/gu, ' ')
@@ -43,7 +48,7 @@ function searchTokens(value: string): string[] {
 	const seen = new Set<string>();
 	const tokens: string[] = [];
 	for (const token of normalized.split(/\s+/)) {
-		if (token.length < 2 || STOP_WORDS.has(token) || seen.has(token)) continue;
+		if (token.length < 2 || (stripStopWords && STOP_WORDS.has(token)) || seen.has(token)) continue;
 		seen.add(token);
 		tokens.push(token);
 	}
@@ -53,12 +58,36 @@ function searchTokens(value: string): string[] {
 function tokenMatchScore(queryToken: string, candidateToken: string): number {
 	if (queryToken === candidateToken) return 1;
 	if (singularToken(queryToken) === singularToken(candidateToken)) return 0.96;
-	if (candidateToken.startsWith(queryToken) || queryToken.startsWith(candidateToken)) return 0.9;
+	if (candidateToken.startsWith(queryToken)) return 0.9;
 	if (
-		queryToken.length >= 4 &&
-		(candidateToken.includes(queryToken) || queryToken.includes(candidateToken))
+		candidateToken.length >= 4 &&
+		candidateToken.length * 2 >= queryToken.length &&
+		queryToken.startsWith(candidateToken)
 	) {
+		return 0.8;
+	}
+	if (queryToken.length >= 4 && candidateToken.includes(queryToken)) {
 		return 0.78;
+	}
+	if (
+		candidateToken.length >= 4 &&
+		candidateToken.length * 2 >= queryToken.length &&
+		queryToken.includes(candidateToken)
+	) {
+		return 0.74;
+	}
+
+	const minLength = Math.min(queryToken.length, candidateToken.length);
+	if (minLength <= 2) {
+		if (
+			queryToken.length === 2 &&
+			candidateToken.length === 2 &&
+			queryToken[0] === candidateToken[1] &&
+			queryToken[1] === candidateToken[0]
+		) {
+			return 0.7;
+		}
+		return 0;
 	}
 
 	const distance = damerauLevenshteinDistance(queryToken, candidateToken);
