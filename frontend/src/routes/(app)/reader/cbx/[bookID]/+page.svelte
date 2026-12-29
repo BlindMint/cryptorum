@@ -1,6 +1,8 @@
 <script lang="ts">
 	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
 	import ReaderClock from '$lib/components/ReaderClock.svelte';
+	import ReaderPageStepper from '$lib/components/ReaderPageStepper.svelte';
+	import ReaderBookmarkRibbon from '$lib/components/ReaderBookmarkRibbon.svelte';
 	import { isComicDoubleTap, isComicShortTap } from '$lib/utils/comic-taps';
 	import { requireReadableFile, fileResponseError } from '$lib/utils/file-availability';
 	import { clampComicZoom, comicZoomScrollDelta } from '$lib/utils/comic-zoom';
@@ -23,7 +25,6 @@
 	import { normalizeBookFormat } from '$lib/utils/book-formats';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
 	import { toggleReaderFullscreen } from '$lib/utils/fullscreen';
-	import { isBottomSystemGestureStart } from '$lib/utils/system-gesture-guard';
 	import {
 		ReadingProgressController,
 		readingPositionAsLegacy,
@@ -265,6 +266,21 @@
 	}
 	let leftSidebarOpen = $state(false);
 	let rightSidebarOpen = $state(false);
+	type LeftSidebarTab = 'pages' | 'bookmarks';
+	let activeLeftTab = $state<LeftSidebarTab>('pages');
+	const cbxNavigationTabs = [
+		{ id: 'pages', label: 'Pages', iconOnly: true, iconPath: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z' },
+		{ id: 'bookmarks', label: 'Bookmarks', iconOnly: true, iconPath: 'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z' }
+	] as const;
+	const cbxBackgroundPresets = [
+		{ color: '#000000', label: 'Black' },
+		{ color: '#1a1d24', label: 'Charcoal' },
+		{ color: '#e5e7eb', label: 'Light' },
+		{ color: '#e8dec8', label: 'Sepia' }
+	] as const;
+	let bookmarks = $state<Array<{ id: number; cfi: string; label: string; created_at: number }>>([]);
+	let bookmarkSaving = $state(false);
+	let showReaderClock = $state(false);
 	type SettingsTab = 'reading' | 'display' | 'controls';
 	const settingsTabs: { id: SettingsTab; label: string }[] = [
 		{ id: 'reading', label: 'Reading' }, { id: 'display', label: 'Display' }, { id: 'controls', label: 'Controls' }
@@ -309,14 +325,6 @@
 	let requestedFormat = $state('');
 	let activeFile = $state<ReaderFile | null>(null);
 	let progressController: ReadingProgressController | null = null;
-	let bottomBarHeight = $state(86);
-	$effect(() => {
-		const element = progressBarEl;
-		if (!element) return;
-		const observer = new ResizeObserver(() => bottomBarHeight = element.getBoundingClientRect().height);
-		observer.observe(element);
-		return () => observer.disconnect();
-	});
 
 	let topBarVisible = $state(true);
 	let stripScrollEl = $state<HTMLDivElement | null>(null);
@@ -350,6 +358,95 @@
 	const displayedPage = $derived(pendingProgressPage ?? stripSeekPage ?? readingPage);
 	const progress = $derived(numPages > 1 ? ((displayedPage - 1) / (numPages - 1)) * 100 : (numPages === 1 ? 100 : 0));
 	const readerTitle = $derived(getReaderDisplayTitle(book, readerFiles, loading, requestedFormat));
+	const currentBookmarkKey = $derived(`cbx:page:${displayedPage}`);
+	const activeBookmark = $derived(bookmarks.find((entry) => entry.cfi === currentBookmarkKey) ?? null);
+	const isCurrentPageBookmarked = $derived(activeBookmark !== null);
+	const sortedBookmarks = $derived(
+		[...bookmarks].sort((a, b) => (parseBookmarkPage(a.cfi) ?? 0) - (parseBookmarkPage(b.cfi) ?? 0))
+	);
+
+	function parseBookmarkPage(cfi: string): number | null {
+		const match = /^cbx:page:(\d+)$/.exec(cfi);
+		if (!match) return null;
+		const parsed = Number.parseInt(match[1], 10);
+		return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+	}
+
+	async function loadBookmarks(bookId: number) {
+		try {
+			const res = await fetch(`/api/books/${bookId}/bookmarks`, {
+				credentials: 'same-origin',
+				cache: 'no-store'
+			});
+			if (!res.ok) return;
+			const data = await res.json();
+			bookmarks = Array.isArray(data) ? data : [];
+		} catch {
+			// Bookmarks are non-fatal if unavailable.
+		}
+	}
+
+	async function toggleCurrentPageBookmark() {
+		if (!book?.id || bookmarkSaving || displayedPage < 1) return;
+		const key = currentBookmarkKey;
+		bookmarkSaving = true;
+		try {
+			const existing = activeBookmark;
+			if (existing) {
+				const res = await fetch(`/api/books/${book.id}/bookmarks/${existing.id}`, {
+					method: 'DELETE',
+					credentials: 'same-origin'
+				});
+				if (res.ok) {
+					bookmarks = bookmarks.filter((entry) => entry.id !== existing.id);
+				}
+			} else {
+				const label = `Page ${displayedPage}`;
+				const res = await fetch(`/api/books/${book.id}/bookmarks`, {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						file_id: activeFile?.id ?? 0,
+						cfi: key,
+						label
+					})
+				});
+				if (res.ok) {
+					const created = await res.json();
+					bookmarks = [
+						{ id: created.id, cfi: key, label, created_at: Math.floor(Date.now() / 1000) },
+						...bookmarks
+					];
+				}
+			}
+		} catch (e) {
+			console.warn('Failed to toggle comic bookmark:', e);
+		} finally {
+			bookmarkSaving = false;
+		}
+	}
+
+	async function deleteBookmarkById(bookmarkId: number) {
+		if (!book?.id) return;
+		try {
+			const res = await fetch(`/api/books/${book.id}/bookmarks/${bookmarkId}`, {
+				method: 'DELETE',
+				credentials: 'same-origin'
+			});
+			if (res.ok) {
+				bookmarks = bookmarks.filter((entry) => entry.id !== bookmarkId);
+			}
+		} catch (e) {
+			console.warn('Failed to delete comic bookmark:', e);
+		}
+	}
+
+	function updateShowClock(value: boolean) {
+		showReaderClock = value;
+		readerSettings.update((s) => ({ ...s, showReaderClock: value }));
+		resetTopBarBehavior();
+	}
 
 	async function loadComic(bookId: string, formatParam: string | null, fileIdParam: string | null = null) {
 		const nextFormat = normalizeBookFormat(formatParam);
@@ -377,6 +474,7 @@
 		currentSpreadPages = null;
 		savedProgress = null;
 		pendingProgressPage = null;
+		bookmarks = [];
 		leftSidebarOpen = false;
 		rightSidebarOpen = false;
 			sessionEnded = false;
@@ -406,6 +504,7 @@
 					}
 					activeFile = selectReaderFile(readerFiles, requestedFormat, ['cbz', 'cbr', 'cb7', 'cbt'], fileIdParam);
 					requireReadableFile(activeFile);
+					void loadBookmarks(Number(book.id));
 				if (loadToken !== activeComicLoadToken) return;
 				await startSession();
 				const pagesRes = await fetch(withReaderFile(`/api/cbx/${bookId}/pages${requestedFormat ? `?format=${encodeURIComponent(requestedFormat)}` : ''}`, activeFile));
@@ -457,6 +556,7 @@
 		const unsubscribeSettings = readerSettings.subscribe(s => {
 			const previousScrollMode = settings.scrollMode;
 			const previousStripWidth = settings.stripMaxWidthPercent;
+			showReaderClock = Boolean(s.showReaderClock);
 			settings = resolveComicSettings(s.cbx, { ...s.comicSeriesOverrides?.[seriesName], ...sessionSettings });
 			sessionFitMode = settings.fitMode;
 			if (!settings.autoHideControls) {
@@ -919,9 +1019,6 @@
 	}
 
 	function handleProgressPointerDown(e: PointerEvent) {
-		if (isBottomSystemGestureStart(e)) {
-			return;
-		}
 		e.preventDefault();
 		e.stopPropagation();
 		showTopBar(false);
@@ -1098,6 +1195,9 @@
 			const direction = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1
 				: (e.key === 'ArrowUp' ? -1 : 1) * (rtl ? -1 : 1);
 			stepPage(direction as -1 | 1);
+		} else if (e.key === 'b' || e.key === 'B') {
+			e.preventDefault();
+			void toggleCurrentPageBookmark();
 		} else if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
 			e.preventDefault();
 			resetTopBarBehavior();
@@ -1251,7 +1351,7 @@
 </svelte:head>
 
 <div
-	class="cbx-reader" style:--reader-bottom-bar-height={`${bottomBarHeight}px`}
+	class="cbx-reader"
 	style="background-color: {settings.backgroundColor};"
 	role="presentation"
 	onpointerdown={handleReaderPointerDown}
@@ -1266,32 +1366,44 @@
 				type="button"
 				onclick={handleCloseControl}
 				class="nav-btn nav-close"
-				title={rightSidebarOpen ? 'Close Settings (Esc)' : leftSidebarOpen ? 'Close Pages (Esc)' : 'Close reader (Esc)'}
-				aria-label={rightSidebarOpen ? 'Close Settings' : leftSidebarOpen ? 'Close Pages' : 'Close reader'}
+				title={rightSidebarOpen ? 'Close Settings (Esc)' : leftSidebarOpen ? 'Close Sidebar (Esc)' : 'Close reader (Esc)'}
+				aria-label={rightSidebarOpen ? 'Close Settings' : leftSidebarOpen ? 'Close Sidebar' : 'Close reader'}
 			>
-				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 					<line x1="18" y1="6" x2="6" y2="18"></line>
 					<line x1="6" y1="6" x2="18" y2="18"></line>
 				</svg>
 			</button>
 
 			<button
+				type="button"
 				onclick={toggleLeftSidebar}
 				class="nav-btn"
 				class:active={leftSidebarOpen}
-				title="Pages"
+				aria-expanded={leftSidebarOpen}
+				title="Navigation sidebar"
+				aria-label="Toggle navigation sidebar"
 			>
-				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<rect x="3" y="3" width="7" height="7"></rect>
-					<rect x="14" y="3" width="7" height="7"></rect>
-					<rect x="14" y="14" width="7" height="7"></rect>
-					<rect x="3" y="14" width="7" height="7"></rect>
+				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<rect x="3" y="3" width="18" height="18" rx="2"></rect>
+					<line x1="9" y1="3" x2="9" y2="21"></line>
 				</svg>
 			</button>
+
+			<ReaderPageStepper
+				currentPage={displayedPage}
+				totalPages={numPages}
+				disabled={loading || numPages <= 0 || !!readerError}
+				canPrev={isStripMode() ? (settings.readingDirection === 'rtl' ? displayedPage < numPages : displayedPage > 1) : canNavigateLeft}
+				canNext={isStripMode() ? (settings.readingDirection === 'rtl' ? displayedPage > 1 : displayedPage < numPages) : canNavigateRight}
+				onPrev={prevPage}
+				onNext={nextPage}
+				onJump={(target) => goToPage(target)}
+			/>
 		</div>
 
-			<div class="nav-center">
-				<span class="book-title">{readerTitle}</span>
+		<div class="nav-center">
+			<span class="book-title" title={readerTitle}>{readerTitle}</span>
 		</div>
 
 		<div class="nav-right">
@@ -1302,15 +1414,23 @@
 					<rect x="9" y="8" width="6" height="9" rx="1" />
 				</svg>
 			</button>
-			<button onclick={toggleRightSidebar} class="nav-btn" class:active={rightSidebarOpen} title="Settings">
-				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+			<button
+				type="button"
+				onclick={toggleRightSidebar}
+				class="nav-btn"
+				class:active={rightSidebarOpen}
+				aria-expanded={rightSidebarOpen}
+				title="Settings"
+				aria-label="Comic settings"
+			>
+				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
 					<circle cx="12" cy="12" r="3"></circle>
 					<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
 				</svg>
 			</button>
 
-			<button onclick={toggleFullscreen} class="nav-btn" title="Fullscreen">
-				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+			<button type="button" onclick={toggleFullscreen} class="nav-btn" title="Fullscreen" aria-label="Toggle fullscreen">
+				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
 					<polyline points="15 3 21 3 21 9"></polyline>
 					<polyline points="9 21 3 21 3 15"></polyline>
 					<line x1="21" y1="3" x2="14" y2="10"></line>
@@ -1321,70 +1441,119 @@
 
 		<ReaderProgressTrack
 			direction={settings.readingDirection === 'rtl' ? 'rtl' : 'ltr'}
+			bind:element={progressBarEl}
 			progress={progress}
 			visible={topBarVisible}
 			variant="top"
+			interactive={true}
+			showThumb={true}
 			ariaLabel="Reading progress"
-			ariaValueNow={Math.round(progress)}
+			ariaValueMin={1}
+			ariaValueMax={Math.max(numPages, currentPage)}
+			ariaValueNow={displayedPage}
+			previewLabel={progressPreviewLabel}
+			previewProgress={progressPreviewProgress}
+			onpointerdown={(e) => handleProgressPointerDown(e)}
+			onpointerenter={(e) => handleProgressPointerEnter(e)}
+			onpointerleave={() => clearProgressPreview()}
+			onpointermove={(e) => handleProgressPointerMove(e)}
+			onpointerup={(e) => handleProgressPointerUp(e)}
+			onpointercancel={(e) => handleProgressPointerCancel(e)}
+			onkeydown={handleProgressBarKeydown}
 		/>
 	</header>
 
-	<ReaderProgressTrack
-		direction={settings.readingDirection === 'rtl' ? 'rtl' : 'ltr'}
-		bind:element={progressBarEl}
-		progress={progress}
-		visible={topBarVisible}
-		variant="bottom"
-		metaAlign="center"
-		interactive={true}
-		showThumb={true}
-		label={`Page ${displayedPage} / ${numPages} • ${Math.max(0, Math.min(100, Math.round(progress)))}%`}
-		ariaLabel="Reading progress"
-		ariaValueMin={1}
-		ariaValueMax={Math.max(numPages, currentPage)}
-		ariaValueNow={displayedPage}
-		previewLabel={progressPreviewLabel}
-		previewProgress={progressPreviewProgress}
-		onpointerdown={(e) => handleProgressPointerDown(e)}
-		onpointerenter={(e) => handleProgressPointerEnter(e)}
-		onpointerleave={() => clearProgressPreview()}
-		onpointermove={(e) => handleProgressPointerMove(e)}
-		onpointerup={(e) => handleProgressPointerUp(e)}
-		onpointercancel={(e) => handleProgressPointerCancel(e)}
-		onkeydown={handleProgressBarKeydown}
-	/>
+	{#if !loading && numPages > 0 && !readerError}
+		<ReaderBookmarkRibbon
+			bookmarked={isCurrentPageBookmarked}
+			hidden={leftSidebarOpen}
+			topBarVisible={topBarVisible}
+			disabled={bookmarkSaving}
+			onclick={() => void toggleCurrentPageBookmark()}
+		/>
+	{/if}
 
 	<!-- Main Content Area -->
 	<div class="main-content">
-		<!-- Left Sidebar - Page Thumbnails -->
-		<aside class="left-sidebar" class:open={leftSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
-			<div class="sidebar-header">
-				<span>Pages</span>
-			</div>
-			<div class="sidebar-content">
-				<div class="thumbnails-panel">
-					{#each Array(numPages) as _, i}
+		{#if leftSidebarOpen || rightSidebarOpen}
+			<button
+				type="button"
+				class="sidebar-close-overlay"
+				onclick={() => { leftSidebarOpen = false; rightSidebarOpen = false; }}
+				aria-label="Close sidebar"
+			></button>
+		{/if}
+
+		<!-- Left Sidebar - Page Thumbnails & Bookmarks -->
+		<aside class="left-sidebar" class:open={leftSidebarOpen}>
+			<ReaderTabs tabs={cbxNavigationTabs} value={activeLeftTab} idPrefix="cbx-navigation" label="Comic navigation tabs" onchange={(value) => activeLeftTab = value} />
+			<div class="sidebar-content" id={`cbx-navigation-panel-${activeLeftTab}`} role="tabpanel" aria-labelledby={`cbx-navigation-tab-${activeLeftTab}`} tabindex="0">
+				{#if activeLeftTab === 'pages'}
+					<div class="thumbnails-panel">
+						{#each Array(numPages) as _, i}
+							<button
+								type="button"
+								onclick={() => { goToPage(i + 1); leftSidebarOpen = false; }}
+								class="thumbnail-item"
+								class:active={currentPage === i + 1}
+							>
+								<img src={leftSidebarOpen && activeLeftTab === 'pages' ? getPageUrl(i + 1) : undefined} alt="Page {i + 1}" class="thumbnail-image" loading="lazy" decoding="async" />
+								<span class="thumbnail-number">{i + 1}</span>
+							</button>
+						{/each}
+					</div>
+				{:else}
+					<div class="bookmarks-panel">
 						<button
-							onclick={() => { goToPage(i + 1); leftSidebarOpen = false; }}
-							class="thumbnail-item"
-							class:active={currentPage === i + 1}
+							type="button"
+							class="bookmark-panel-button"
+							class:active={isCurrentPageBookmarked}
+							disabled={bookmarkSaving}
+							onclick={() => void toggleCurrentPageBookmark()}
 						>
-							<img src={leftSidebarOpen ? getPageUrl(i + 1) : undefined} alt="Page {i + 1}" class="thumbnail-image" loading="lazy" decoding="async" />
-							<span class="thumbnail-number">{i + 1}</span>
+							<svg class="icon-sm" viewBox="0 0 24 24" fill={isCurrentPageBookmarked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" aria-hidden="true">
+								<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+							</svg>
+							<span>{isCurrentPageBookmarked ? `Remove bookmark (Page ${displayedPage})` : `Bookmark Page ${displayedPage}`}</span>
 						</button>
-					{/each}
-				</div>
+						{#if sortedBookmarks.length > 0}
+							<ul class="bookmark-list">
+								{#each sortedBookmarks as bm (bm.id)}
+									{@const pageNum = parseBookmarkPage(bm.cfi)}
+									<li class="bookmark-item">
+										<button
+											type="button"
+											class="bookmark-jump-btn"
+											class:active={pageNum === displayedPage}
+											onclick={() => {
+												if (pageNum) {
+													goToPage(pageNum);
+													leftSidebarOpen = false;
+												}
+											}}
+										>
+											<span class="bookmark-label">{bm.label || (pageNum ? `Page ${pageNum}` : bm.cfi)}</span>
+										</button>
+										<button
+											type="button"
+											class="bookmark-delete-btn"
+											aria-label="Delete bookmark"
+											onclick={() => void deleteBookmarkById(bm.id)}
+										>×</button>
+									</li>
+								{/each}
+							</ul>
+						{:else}
+							<p class="empty-message">No bookmarks yet. Click the top-left bookmark ribbon or press B to save a page.</p>
+						{/if}
+					</div>
+				{/if}
 			</div>
 		</aside>
 
 		<!-- CBX Container -->
 		<div
 			class="cbx-container" class:paginated={!isStripMode()} bind:this={comicViewportEl} use:comicTouchZoom
-			onclick={() => { if (leftSidebarOpen || rightSidebarOpen) { leftSidebarOpen = false; rightSidebarOpen = false; } }}
-			role="button"
-			tabindex="0"
-			aria-label="Close sidebars"
-			onkeydown={(e) => { if ((leftSidebarOpen || rightSidebarOpen) && (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); leftSidebarOpen = false; rightSidebarOpen = false; } }}
 		>
 			{#if loading}
 				<div class="loading-state" aria-live="polite">
@@ -1468,13 +1637,13 @@
 
 		{#if book?.series && numPages > 0}
 			<ComicSeriesContinuation bookId={book.id} series={book.series} libraryId={book.library_id}
-				hidden={leftSidebarOpen || rightSidebarOpen || tapGuide} bottomInset={bottomBarHeight} oninteract={clearTap}
+				hidden={leftSidebarOpen || rightSidebarOpen || tapGuide} bottomInset={0} oninteract={clearTap}
 				nearEnd={readingPage >= numPages - 3} reachedEnd={readingPage === numPages && currentPagesReady}
 				oncontinue={async (id) => { await saveProgress(); await readerSettings.flushPendingSave(); await goto(`/reader/cbx/${id}`); }} />
 		{/if}
 
 		<!-- Right Sidebar - Settings -->
-		<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="Comic settings" inert={!rightSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
+		<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="Comic settings" inert={!rightSidebarOpen}>
 			<ReaderTabs tabs={settingsTabs} value={settingsTab} idPrefix="comic" label="Comic settings tabs" onchange={(value) => settingsTab = value} />
 			{#key settingsTab}
 				<div class="settings-content" id={`comic-panel-${settingsTab}`} role="tabpanel" aria-labelledby={`comic-tab-${settingsTab}`} tabindex="0">
@@ -1525,9 +1694,20 @@
 						<p class="settings-help tab-help">Image adjustments apply to all comics.</p>
 						<div class="settings-section">
 							<label class="settings-label" for="comic-background">Background</label>
-							<div class="color-picker">
-								<input id="comic-background" type="color" value={settings.backgroundColor} oninput={(e) => updateSetting('backgroundColor', e.currentTarget.value)} class="color-input" />
-								<span class="color-value">{settings.backgroundColor}</span>
+							<div class="bg-swatch-row">
+								{#each cbxBackgroundPresets as preset}
+									<button
+										type="button"
+										class="bg-swatch-btn"
+										class:active={settings.backgroundColor.toLowerCase() === preset.color}
+										title={preset.label}
+										aria-label={`${preset.label} background`}
+										onclick={() => updateSetting('backgroundColor', preset.color)}
+									>
+										<span class="bg-swatch-dot" style="background-color: {preset.color};"></span>
+									</button>
+								{/each}
+								<input id="comic-background" type="color" value={settings.backgroundColor} oninput={(e) => updateSetting('backgroundColor', e.currentTarget.value)} class="color-input" title="Custom background color" aria-label="Custom background color" />
 							</div>
 						</div>
 						<div class="settings-section">
@@ -1548,6 +1728,7 @@
 						<ReaderSwitch label="Show page arrows on mobile" checked={settings.showNavigationArrowsMobile} onchange={(value) => updateSetting('showNavigationArrowsMobile', value)} />
 						<p class="settings-help">Mobile uses screens up to 768px wide.</p>
 						<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updateSetting('autoHideControls', value)} />
+						<ReaderSwitch label="Show clock" checked={showReaderClock} onchange={updateShowClock} />
 						<ReaderSwitch label="Use standard fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updateSetting('useStandardFullscreen', value)} />
 					{/if}
 				</div>
@@ -1569,7 +1750,7 @@
 
 	.cbx-reader {
 		touch-action: pan-x pan-y;
-		--reader-top-bar-height: 64px;
+		--reader-top-bar-height: 52px;
 		position: fixed;
 		inset: 0;
 		z-index: 9999;
@@ -1586,15 +1767,15 @@
 		left: 0;
 		right: 0;
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+		grid-template-columns: auto minmax(0, 1fr) auto;
 		align-items: center;
-		column-gap: 16px;
+		column-gap: 12px;
 		height: var(--reader-top-bar-height);
-		padding: 0 12px;
+		padding: 0 10px;
 		background: var(--color-surface-base, #0f172a);
 		border-bottom: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
 		flex-shrink: 0;
-		z-index: 120;
+		z-index: 150;
 		isolation: isolate;
 		transform: translateY(0);
 		transition: opacity 0.22s ease, transform 0.22s ease;
@@ -1607,53 +1788,77 @@
 		pointer-events: none;
 	}
 
-	.nav-left, .nav-center, .nav-right {
+	.nav-left, .nav-right {
 		display: flex;
 		align-items: center;
 		gap: 4px;
+		flex-shrink: 0;
 	}
 
-	.nav-left { min-width: 0; }
 	.nav-center {
-		flex-direction: column;
-		justify-content: center;
-		min-width: 0;
-		text-align: center;
-	}
-	.nav-right {
-		justify-content: flex-end;
-		min-width: 0;
-	}
-
-	.nav-btn {
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		width: 44px;
-		height: 44px;
-		border: none;
-		border-radius: 6px;
+		min-width: 0;
+		overflow: hidden;
+		padding: 0 6px;
+		text-align: center;
+	}
+
+	.nav-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 38px;
+		height: 38px;
+		flex-shrink: 0;
+		border: 1px solid transparent;
+		border-radius: 8px;
 		background: transparent;
 		color: var(--color-surface-text, #e2e8f0);
 		cursor: pointer;
-		transition: background-color 0.15s;
+		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 	}
 
-	.nav-btn:hover { background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85)); }
-	.nav-btn:disabled { opacity: 0.3; cursor: not-allowed; }
-	.nav-btn.active { background: var(--color-primary-500, #22c55e); color: white; }
+	.nav-btn:hover:not(:disabled) {
+		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
+	}
+
+	.nav-btn:focus-visible {
+		outline: 2px solid var(--color-primary-500, #f97316);
+		outline-offset: 2px;
+	}
+
+	.nav-btn:disabled {
+		opacity: 0.3;
+		cursor: not-allowed;
+	}
+
+	.nav-btn.active {
+		border-color: color-mix(in srgb, var(--color-primary-500) 55%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 12%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
+	}
+
+	.nav-btn.active:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--color-primary-400) 70%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 18%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
+	}
 
 	.book-title {
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 14px;
+		color: var(--color-surface-text-muted, #94a3b8);
+		font-size: 13px;
 		font-weight: 500;
+		line-height: 1.25;
 		max-width: 100%;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 
-	.icon { width: 20px; height: 20px; }
+	.icon { width: 19px; height: 19px; }
+	.icon-sm { width: 16px; height: 16px; }
 	.icon-lg { width: 24px; height: 24px; }
 
 	.main-content {
@@ -1664,34 +1869,128 @@
 		position: relative;
 	}
 
+	.sidebar-close-overlay {
+		position: absolute;
+		inset: 0;
+		z-index: 110;
+		background: transparent;
+		border: none;
+		padding: 0;
+		cursor: pointer;
+	}
+
 	.left-sidebar {
 		position: absolute;
 		left: 0;
 		top: var(--reader-top-bar-height);
 		bottom: 0;
-		width: 300px;
+		width: 280px;
+		max-width: min(300px, 88vw);
 		display: flex;
 		flex-direction: column;
 		background: var(--color-surface-base, #0f172a);
 		border-right: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
+		box-shadow: 12px 0 36px rgb(0 0 0 / 0.24);
 		transform: translateX(-100%);
-		transition: transform 0.25s ease-in-out;
-		z-index: 50;
+		transition: transform 0.24s ease-in-out;
+		z-index: 120;
 	}
 
 	.left-sidebar.open { transform: translateX(0); }
 
-	.sidebar-header {
-		padding: 12px 16px;
-		border-bottom: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--color-surface-text-muted, #94a3b8);
-		text-transform: uppercase;
-		letter-spacing: 0.5px;
+	.sidebar-content { flex: 1; overflow-y: auto; }
+	.sidebar-content:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -3px; }
+
+	.bookmarks-panel { padding: 12px; }
+
+	.bookmark-panel-button {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 9px 11px;
+		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
+		border-radius: 7px;
+		background: transparent;
+		color: var(--color-surface-text, #e2e8f0);
+		font-size: 12.5px;
+		text-align: left;
+		cursor: pointer;
+		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 	}
 
-	.sidebar-content { flex: 1; overflow-y: auto; }
+	.bookmark-panel-button:hover,
+	.bookmark-panel-button.active {
+		border-color: color-mix(in srgb, var(--color-primary-500) 60%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 14%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
+	}
+
+	.bookmark-list {
+		list-style: none;
+		margin: 12px 0 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.bookmark-item {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		border-radius: 8px;
+		border: 1px solid var(--color-surface-border, rgba(148, 163, 184, 0.2));
+		padding: 4px 6px;
+	}
+
+	.bookmark-jump-btn {
+		flex: 1;
+		min-width: 0;
+		text-align: left;
+		background: transparent;
+		border: none;
+		color: var(--color-surface-text, #e2e8f0);
+		font-size: 13px;
+		line-height: 1.4;
+		cursor: pointer;
+		padding: 5px 8px;
+		border-radius: 6px;
+	}
+
+	.bookmark-jump-btn:hover,
+	.bookmark-jump-btn.active {
+		background: color-mix(in srgb, var(--color-primary-500) 16%, transparent);
+		color: var(--color-primary-300);
+	}
+
+	.bookmark-label {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.bookmark-delete-btn {
+		flex: none;
+		background: transparent;
+		border: none;
+		color: var(--color-surface-text-muted, #94a3b8);
+		cursor: pointer;
+		font-size: 16px;
+		padding: 2px 6px;
+		border-radius: 4px;
+	}
+
+	.bookmark-delete-btn:hover { color: #f87171; }
+
+	.empty-message {
+		color: var(--color-surface-text-muted, #94a3b8);
+		font-size: 12.5px;
+		line-height: 1.45;
+		text-align: center;
+		padding: 20px 8px;
+	}
 
 	.thumbnails-panel {
 		display: grid;
@@ -1863,18 +2162,18 @@
 		right: 0;
 		top: var(--reader-top-bar-height);
 		bottom: 0;
-		width: 400px;
+		width: 300px;
+		max-width: min(320px, 90vw);
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
 		overflow: hidden;
 		background: var(--color-surface-base, #0f172a);
-		border-radius: 16px 0 0 16px;
-		box-shadow: -12px 0 40px rgb(0 0 0 / 0.18);
+		box-shadow: -12px 0 40px rgb(0 0 0 / 0.28);
 		border-left: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
 		transform: translateX(100%);
-		transition: transform 0.25s ease-in-out;
-		z-index: 50;
+		transition: transform 0.24s ease-in-out;
+		z-index: 120;
 	}
 
 	.right-sidebar.open { transform: translateX(0); }
@@ -1890,13 +2189,16 @@
 
 	.settings-section { margin-bottom: 20px; }
 	.settings-content:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -3px; }
-	.settings-defaults { padding: 12px; border: 1px solid var(--color-surface-border); border-radius: 12px; background: var(--color-surface-overlay); }
+	.settings-defaults { padding: 12px; border: 1px solid var(--color-surface-border); border-radius: 10px; background: var(--color-surface-overlay); }
 	.settings-defaults strong { color: var(--color-surface-text); font-weight: 600; }
 	.settings-help.tab-help { margin: 0 0 16px; }
 
 	.settings-label {
 		display: block;
-		font-size: 12px;
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
 		color: var(--color-surface-text-muted, #94a3b8);
 		margin-bottom: 8px;
 	}
@@ -1919,24 +2221,50 @@
 		cursor: pointer;
 	}
 
-	.color-picker {
+	.bg-swatch-row {
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: 8px;
+	}
+
+	.bg-swatch-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 34px;
+		height: 34px;
+		padding: 3px;
+		border: 1.5px solid var(--color-surface-border, rgba(55, 65, 81, 0.65));
+		border-radius: 8px;
+		background: transparent;
+		cursor: pointer;
+		transition: border-color 0.15s, transform 0.15s;
+	}
+
+	.bg-swatch-btn:hover {
+		border-color: var(--color-primary-400, #f97316);
+	}
+
+	.bg-swatch-btn.active {
+		border-color: var(--color-primary-500, #f97316);
+		box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary-500) 28%, transparent);
+	}
+
+	.bg-swatch-dot {
+		width: 100%;
+		height: 100%;
+		border-radius: 5px;
+		border: 1px solid rgba(148, 163, 184, 0.25);
 	}
 
 	.color-input {
-		width: 40px;
-		height: 40px;
-		border: none;
-		border-radius: 6px;
+		width: 34px;
+		height: 34px;
+		padding: 2px;
+		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.65));
+		border-radius: 8px;
+		background: transparent;
 		cursor: pointer;
-	}
-
-	.color-value {
-		font-family: monospace;
-		font-size: 13px;
-		color: var(--color-surface-text, #e2e8f0);
 	}
 
 	.settings-help { font-size: 12px; color: var(--color-surface-text-muted); margin: 8px 0; }
@@ -1964,50 +2292,32 @@
 	@media (max-width: 768px) {
 		.floating-nav.hide-mobile-arrows { display: none; }
 		.cbx-reader {
-			--reader-top-bar-height: 72px;
+			--reader-top-bar-height: 56px;
 		}
 
 		.top-nav {
-			padding: 0 10px;
-			column-gap: 8px;
+			padding: 0 6px;
+			column-gap: 6px;
 		}
 
 		.nav-left,
 		.nav-right {
-			gap: 6px;
-			min-width: 0;
+			gap: 2px;
 		}
-
-		.nav-center {
-			display: none;
-		}
-		.top-nav { grid-template-columns: auto minmax(0, 1fr); }
 
 		.nav-btn {
-			width: 44px;
-			height: 44px;
+			width: 40px;
+			height: 40px;
 		}
 
+		.icon {
+			width: 20px;
+			height: 20px;
+		}
 
-		.icon,
 		.icon-lg {
 			width: 22px;
 			height: 22px;
-		}
-
-		.left-sidebar,
-		.right-sidebar {
-			width: 100vw;
-			max-width: 100vw;
-		}
-
-		.left-sidebar {
-			border-right: none;
-		}
-
-		.right-sidebar {
-			border-left: none;
-			border-radius: 0;
 		}
 
 		.long-strip {
@@ -2031,6 +2341,20 @@
 		.loading-spinner {
 			width: 40px;
 			height: 40px;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.nav-center {
+			display: none;
+		}
+
+		.top-nav {
+			grid-template-columns: auto 1fr;
+		}
+
+		.nav-right {
+			justify-content: flex-end;
 		}
 	}
 </style>

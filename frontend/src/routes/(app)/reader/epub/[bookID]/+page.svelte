@@ -2,6 +2,8 @@
 	import ReaderSwitch from '$lib/components/ReaderSwitch.svelte';
 	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
 	import ReaderClock from '$lib/components/ReaderClock.svelte';
+	import ReaderPageStepper from '$lib/components/ReaderPageStepper.svelte';
+	import ReaderBookmarkRibbon from '$lib/components/ReaderBookmarkRibbon.svelte';
 	import { requireReadableFile, fileResponseError } from '$lib/utils/file-availability';
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { page } from '$app/stores';
@@ -15,7 +17,6 @@
 	import { getPreferredTextFormat, getReaderRouteKind, normalizeBookFormat } from '$lib/utils/book-formats';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
 	import { toggleReaderFullscreen } from '$lib/utils/fullscreen';
-	import { isBottomSystemGestureStart } from '$lib/utils/system-gesture-guard';
 	import {
 		ReadingProgressController,
 		readingPositionAsLegacy,
@@ -58,6 +59,7 @@
 	let closeTasksStarted = false;
 	let readerReady = $state(false);
 	let showCurrentSection = $state(true);
+	let showReaderClock = $state(false);
 	let loadedBookKey = '';
 	let bookLoadToken = 0;
 	let unsubReaderSettings: (() => void) | null = null;
@@ -136,16 +138,6 @@
 	let progressPreviewPercent = $state<number | null>(null);
 	let progressPreviewSection = $state<number | null>(null);
 	let progressBarEl = $state<HTMLElement | null>(null);
-	let bottomBarHeight = $state(86);
-	$effect(() => {
-		const element = progressBarEl;
-		if (!element) return;
-		const measure = () => bottomBarHeight = element.getBoundingClientRect().height;
-		const observer = new ResizeObserver(measure);
-		observer.observe(element);
-		measure();
-		return () => observer.disconnect();
-	});
 	let activeProgressPointerId: number | null = null;
 	let currentProgress = $state(0);
 	let lastSavedProgress: number | null = null;
@@ -162,6 +154,8 @@
 	let readerPointerMoved = false;
 
 	const progress = $derived(currentProgress);
+	const canStepPrev = $derived(settings.continuousMode ? currentProgress > 0.05 : canPrev);
+	const canStepNext = $derived(settings.continuousMode ? currentProgress < 99.95 : canNext);
 	const readerTitle = $derived(getReaderDisplayTitle(book, readerFiles, loading, bookFormat));
 	const bookCacheFormat = $derived(activeFile ? `${bookFormat}-${activeFile.id}` : bookFormat);
 	const currentBookmarkKey = $derived(
@@ -337,6 +331,7 @@
 	onMount(() => {
 		unsubReaderSettings = readerSettings.subscribe(s => {
 			showCurrentSection = s.showCurrentSection ?? true;
+			showReaderClock = Boolean(s.showReaderClock);
 			settings = { ...s.epub, theme: s.readerTheme || s.epub.theme };
 			applyTheme(settings.theme);
 			if (rendition) {
@@ -347,6 +342,12 @@
 			}
 		});
 	});
+
+	function updateShowClock(value: boolean) {
+		showReaderClock = value;
+		readerSettings.update((s) => ({ ...s, showReaderClock: value }));
+		resetTopBarBehavior();
+	}
 
 	$effect(() => {
 		const bookId = $page.params.bookID;
@@ -591,7 +592,7 @@
 
 		if (controlsNeedToStayVisible()) return;
 		const target = e.target as Element | null;
-		if (target?.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .tap-zone, .center-reveal-zone')) {
+		if (target?.closest('input, textarea, select, [contenteditable="true"], .top-nav, .reader-bookmark-ribbon, .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .tap-zone, .center-reveal-zone')) {
 			return;
 		}
 		if (pointerStart && pointerStart.id !== e.pointerId) return;
@@ -998,19 +999,6 @@
 		resetTopBarBehavior();
 	}
 
-	function toggleSearchSidebar() {
-		if (leftSidebarOpen && activeSidebarTab === 'search' && !rightSidebarOpen) {
-			leftSidebarOpen = false;
-			resetTopBarBehavior();
-			return;
-		}
-
-		activeSidebarTab = 'search';
-		leftSidebarOpen = true;
-		rightSidebarOpen = false;
-		resetTopBarBehavior();
-	}
-
 	async function toggleBookmark() {
 		if (!book?.id || bookmarkSaving) return;
 		const key = currentBookmarkKey;
@@ -1140,6 +1128,12 @@
 	}
 
 	async function goNext() {
+		if (settings.continuousMode && continuousScrollEl) {
+			const step = Math.max(120, Math.round(continuousScrollEl.clientHeight * 0.85));
+			continuousScrollEl.scrollBy({ top: step, behavior: 'smooth' });
+			showTopBar(false);
+			return;
+		}
 		if (rendition) {
 			await rendition.next();
 			updateNavState();
@@ -1147,6 +1141,12 @@
 	}
 
 	async function goPrev() {
+		if (settings.continuousMode && continuousScrollEl) {
+			const step = Math.max(120, Math.round(continuousScrollEl.clientHeight * 0.85));
+			continuousScrollEl.scrollBy({ top: -step, behavior: 'smooth' });
+			showTopBar(false);
+			return;
+		}
 		if (rendition) {
 			await rendition.prev();
 			updateNavState();
@@ -1231,7 +1231,8 @@
 
 	function getProgressPercentageFromClientX(clientX: number) {
 		if (!progressBarEl) return null;
-		const rect = progressBarEl.getBoundingClientRect();
+		const track = progressBarEl.querySelector('.reader-progress-track') ?? progressBarEl;
+		const rect = track.getBoundingClientRect();
 		if (rect.width <= 0) return null;
 		const x = clientX - rect.left;
 		return Math.max(0, Math.min(1, x / rect.width));
@@ -1271,9 +1272,6 @@
 	}
 
 	function handleProgressPointerDown(e: PointerEvent) {
-		if (isBottomSystemGestureStart(e)) {
-			return;
-		}
 		e.preventDefault();
 		e.stopPropagation();
 		showTopBar(false);
@@ -2143,57 +2141,69 @@
 				href={getReaderReturnUrl()}
 				class="nav-btn nav-close"
 				title="Close (Esc)"
+				aria-label="Close reader"
 				onclick={closeReader}
 			>
-				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 					<line x1="18" y1="6" x2="6" y2="18"></line>
 					<line x1="6" y1="6" x2="18" y2="18"></line>
 				</svg>
 			</a>
 
 			<button
+				type="button"
 				onclick={toggleLeftSidebar}
 				class="nav-btn"
 				class:active={leftSidebarOpen}
-				title="Toggle Sidebar"
+				aria-expanded={leftSidebarOpen}
+				title="Navigation sidebar"
+				aria-label="Toggle navigation sidebar"
 			>
-				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<line x1="3" y1="6" x2="21" y2="6"></line>
-					<line x1="3" y1="12" x2="21" y2="12"></line>
-					<line x1="3" y1="18" x2="21" y2="18"></line>
+				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<rect x="3" y="3" width="18" height="18" rx="2"></rect>
+					<line x1="9" y1="3" x2="9" y2="21"></line>
 				</svg>
 			</button>
+
+			<ReaderPageStepper
+				currentPage={Math.round(progress)}
+				totalPages={100}
+				labelOverride={`${Math.max(0, Math.min(100, Math.round(progress)))}%`}
+				disabled={!readerReady}
+				canPrev={canStepPrev}
+				canNext={canStepNext}
+				onPrev={() => void goPrev()}
+				onNext={() => void goNext()}
+			/>
 		</div>
 
-			<div class="nav-center">
-					<span class="book-title">{readerTitle}</span>
-					{#if showCurrentSection && currentChapter}
-						<span class="chapter-title">{currentChapter}</span>
-					{/if}
-				</div>
+		<div class="nav-center">
+			<span class="book-title" title={readerTitle}>{readerTitle}</span>
+			{#if showCurrentSection && currentChapter}
+				<span class="chapter-title" title={currentChapter}>{currentChapter}</span>
+			{/if}
+		</div>
 
 		<div class="nav-right">
 			<ReaderClock />
-			<button
-				onclick={toggleSearchSidebar}
-				class="nav-btn mobile-secondary"
-				title="Search (Ctrl+F)"
-			>
-				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<circle cx="11" cy="11" r="8"></circle>
-					<line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-				</svg>
-			</button>
 
-			<button onclick={toggleRightSidebar} class="nav-btn" class:active={rightSidebarOpen} title="Settings">
-				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+			<button
+				type="button"
+				onclick={toggleRightSidebar}
+				class="nav-btn"
+				class:active={rightSidebarOpen}
+				aria-expanded={rightSidebarOpen}
+				title="Settings"
+				aria-label="Reader settings"
+			>
+				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
 					<circle cx="12" cy="12" r="3"></circle>
 					<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
 				</svg>
 			</button>
 
-			<button onclick={toggleFullscreen} class="nav-btn fullscreen-btn mobile-secondary" title="Fullscreen">
-				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+			<button type="button" onclick={toggleFullscreen} class="nav-btn" title="Fullscreen" aria-label="Toggle fullscreen">
+				<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
 					<polyline points="15 3 21 3 21 9"></polyline>
 					<polyline points="9 21 3 21 3 15"></polyline>
 					<line x1="21" y1="3" x2="14" y2="10"></line>
@@ -2203,42 +2213,43 @@
 		</div>
 
 		<ReaderProgressTrack
+			bind:element={progressBarEl}
 			progress={progress}
 			visible={topBarVisible}
 			variant="top"
+			interactive={true}
+			showThumb={true}
 			ariaLabel="Reading progress"
+			ariaValueMin={0}
+			ariaValueMax={100}
 			ariaValueNow={Math.max(0, Math.min(100, Math.round(progress)))}
+			previewLabel={progressPreviewLabel}
+			previewDetail={currentChapter}
+			previewProgress={progressPreviewPercent}
+			onpointerdown={(e) => handleProgressPointerDown(e)}
+			onpointerenter={(e) => handleProgressPointerEnter(e)}
+			onpointerleave={() => clearProgressPreview()}
+			onpointermove={(e) => handleProgressPointerMove(e)}
+			onpointerup={(e) => handleProgressPointerUp(e)}
+			onpointercancel={(e) => handleProgressPointerCancel(e)}
+			onkeydown={handleProgressBarKeydown}
 		/>
 	</header>
 
-	<ReaderProgressTrack
-		bind:element={progressBarEl}
-		progress={progress}
-		visible={topBarVisible}
-		variant="bottom"
-		metaAlign="center"
-		interactive={true}
-		showThumb={true}
-		label={`${Math.max(0, Math.min(100, Math.round(progress)))}%`}
-		ariaLabel="Reading progress"
-		ariaValueMin={0}
-		ariaValueMax={100}
-		ariaValueNow={Math.max(0, Math.min(100, Math.round(progress)))}
-		previewLabel={progressPreviewLabel}
-		previewProgress={progressPreviewPercent}
-		onpointerdown={(e) => handleProgressPointerDown(e)}
-		onpointerenter={(e) => handleProgressPointerEnter(e)}
-		onpointerleave={() => clearProgressPreview()}
-		onpointermove={(e) => handleProgressPointerMove(e)}
-		onpointerup={(e) => handleProgressPointerUp(e)}
-		onpointercancel={(e) => handleProgressPointerCancel(e)}
-		onkeydown={handleProgressBarKeydown}
-	/>
+	{#if readerReady && !error}
+		<ReaderBookmarkRibbon
+			bookmarked={isBookmarked}
+			hidden={leftSidebarOpen}
+			topBarVisible={topBarVisible}
+			disabled={bookmarkSaving}
+			onclick={() => void toggleBookmark()}
+		/>
+	{/if}
 
 	<!-- Main Content Area -->
 	<div class="main-content">
 		<!-- Left Sidebar -->
-		<aside class="left-sidebar" class:open={leftSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
+		<aside class="left-sidebar" class:open={leftSidebarOpen}>
 			<ReaderTabs tabs={readerNavigationTabs} value={activeSidebarTab} idPrefix="epub-navigation" label="EPUB navigation tabs" onchange={(value) => activeSidebarTab = value} />
 
 			<div class="sidebar-content" id={`epub-navigation-panel-${activeSidebarTab}`} role="tabpanel" aria-labelledby={`epub-navigation-tab-${activeSidebarTab}`} tabindex="0">
@@ -2370,16 +2381,21 @@
 			</div>
 		</aside>
 
+		<!-- Click outside to close open sidebars -->
+		{#if leftSidebarOpen || rightSidebarOpen}
+			<button
+				type="button"
+				class="sidebar-close-overlay"
+				onclick={() => { leftSidebarOpen = false; rightSidebarOpen = false; }}
+				aria-label="Close sidebar"
+			></button>
+		{/if}
+
 		<!-- EPUB Container - Both modes rendered, show/hide based on mode -->
 		<div
 			id="continuous-container"
 			class="continuous-container"
 			class:hidden-mode={!settings.continuousMode}
-			onclick={() => { if (leftSidebarOpen || rightSidebarOpen) { leftSidebarOpen = false; rightSidebarOpen = false; } }}
-			role="button"
-			tabindex="0"
-			aria-label="Close sidebars"
-			onkeydown={(e) => { if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') { e.preventDefault(); leftSidebarOpen = false; rightSidebarOpen = false; } }}
 		>
 			<div class="continuous-content" bind:this={continuousScrollEl} onscroll={handleContinuousScroll}>
 				{#if continuousContent}
@@ -2452,19 +2468,11 @@
 						</svg>
 					</button>
 				{/if}
-				<!-- Click to close sidebar overlay -->
-				{#if leftSidebarOpen || rightSidebarOpen}
-					<button
-						class="sidebar-close-overlay"
-						onclick={() => { leftSidebarOpen = false; rightSidebarOpen = false; }}
-						aria-label="Close sidebar"
-					></button>
-				{/if}
 			{/if}
 		</div>
 
 		<!-- Right Sidebar - Settings -->
-		<aside class="right-sidebar" class:open={rightSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
+		<aside class="right-sidebar" class:open={rightSidebarOpen}>
 			<ReaderTabs tabs={readerSettingsTabs} value={activeSettingsTab} idPrefix="epub" label="EPUB settings tabs" onchange={(value) => activeSettingsTab = value} />
 
 			<div class="settings-content" id={`epub-panel-${activeSettingsTab}`} role="tabpanel" aria-labelledby={`epub-tab-${activeSettingsTab}`} tabindex="0">
@@ -2726,11 +2734,13 @@
 					{/if}
 
 					<div class="settings-section">
-						<ReaderSwitch label="Use Standard Fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updateSetting('useStandardFullscreen', value)} />
-					</div>
-
-					<div class="settings-section">
-						<ReaderSwitch label="Show Current Section" checked={showCurrentSection} onchange={(value) => readerSettings.update((s) => ({ ...s, showCurrentSection: value }))} />
+						<div class="settings-label">Controls &amp; Display</div>
+						<div class="switch-stack">
+							<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updateSetting('autoHideControls', value)} />
+							<ReaderSwitch label="Show clock" checked={showReaderClock} onchange={updateShowClock} />
+							<ReaderSwitch label="Show current section" checked={showCurrentSection} onchange={(value) => readerSettings.update((s) => ({ ...s, showCurrentSection: value }))} />
+							<ReaderSwitch label="Use browser fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updateSetting('useStandardFullscreen', value)} />
+						</div>
 					</div>
 
 					<div class="settings-section">
@@ -2751,6 +2761,10 @@
 								Original
 							</button>
 						</div>
+					</div>
+
+					<div class="settings-section">
+						<button type="button" class="settings-action" onclick={resetToDefaults}>Reset defaults</button>
 					</div>
 				{/if}
 			</div>
@@ -2835,7 +2849,7 @@
 		color: var(--color-surface-text-muted, #94a3b8);
 	}
 	.epub-reader {
-		--reader-top-bar-height: 64px;
+		--reader-top-bar-height: 52px;
 		position: fixed;
 		inset: 0;
 		z-index: 9999;
@@ -2854,13 +2868,13 @@
 		display: grid;
 		grid-template-columns: auto minmax(0, 1fr) auto;
 		align-items: center;
-		column-gap: 16px;
+		column-gap: 12px;
 		height: var(--reader-top-bar-height);
-		padding: 0 12px;
+		padding: 0 10px;
 		background: var(--color-surface-base, #0f172a);
 		border-bottom: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
 		flex-shrink: 0;
-		z-index: 120;
+		z-index: 150;
 		transform: translateY(0);
 		transition: transform 0.22s ease, opacity 0.22s ease;
 		will-change: transform, opacity;
@@ -2873,65 +2887,75 @@
 	}
 
 	.nav-left,
-	.nav-center,
 	.nav-right {
 		display: flex;
 		align-items: center;
 		gap: 4px;
+		flex-shrink: 0;
 	}
 
-	.nav-left { min-width: 0; }
 	.nav-center {
+		display: flex;
 		justify-content: center;
 		flex-direction: column;
-		gap: 0;
+		align-items: center;
+		gap: 1px;
 		min-width: 0;
+		overflow: hidden;
+		padding: 0 6px;
 		text-align: center;
 	}
-	.nav-right {
-		justify-content: flex-end;
-		min-width: 0;
-	}
 
-	.nav-btn {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 44px;
-		height: 44px;
-		border: none;
-		border-radius: 6px;
-		background: transparent;
-		color: var(--color-surface-text, #e2e8f0);
-		cursor: pointer;
-		transition: background-color 0.15s;
-	}
-
-	.nav-btn:hover { background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85)); }
-	.nav-btn:disabled { opacity: 0.3; cursor: not-allowed; }
-	.nav-btn.active { background: var(--color-primary-500, #22c55e); color: white; }
-
+	.nav-btn,
 	.nav-close {
-		display: flex;
+		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 44px;
-		height: 44px;
-		border: none;
-		border-radius: 6px;
+		width: 38px;
+		height: 38px;
+		flex-shrink: 0;
+		border: 1px solid transparent;
+		border-radius: 8px;
 		background: transparent;
 		color: var(--color-surface-text, #e2e8f0);
 		cursor: pointer;
-		transition: background-color 0.15s;
 		text-decoration: none;
+		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 	}
 
-	.nav-close:hover { background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85)); }
+	.nav-btn:hover:not(:disabled),
+	.nav-close:hover {
+		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
+	}
+
+	.nav-btn:focus-visible,
+	.nav-close:focus-visible {
+		outline: 2px solid var(--color-primary-500, #f97316);
+		outline-offset: 2px;
+	}
+
+	.nav-btn:disabled {
+		opacity: 0.3;
+		cursor: not-allowed;
+	}
+
+	.nav-btn.active {
+		border-color: color-mix(in srgb, var(--color-primary-500) 55%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 12%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
+	}
+
+	.nav-btn.active:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--color-primary-400) 70%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 18%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
+	}
 
 	.book-title {
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 14px;
+		color: var(--color-surface-text-muted, #94a3b8);
+		font-size: 13px;
 		font-weight: 500;
+		line-height: 1.2;
 		max-width: 100%;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -2940,14 +2964,16 @@
 
 	.chapter-title {
 		color: var(--color-surface-text-muted, #94a3b8);
+		opacity: 0.78;
 		font-size: 11px;
-		max-width: 300px;
+		line-height: 1.2;
+		max-width: 100%;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 
-	.icon { width: 20px; height: 20px; }
+	.icon { width: 19px; height: 19px; }
 	.icon-sm { width: 16px; height: 16px; }
 	.icon-xs { width: 12px; height: 12px; }
 
@@ -2963,14 +2989,16 @@
 		left: 0;
 		top: var(--reader-top-bar-height);
 		bottom: 0;
-		width: 300px;
+		width: 280px;
+		max-width: min(300px, 88vw);
 		display: flex;
 		flex-direction: column;
 		background: var(--color-surface-base, #0f172a);
 		border-right: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
+		box-shadow: 12px 0 36px rgb(0 0 0 / 0.24);
 		transform: translateX(-100%);
-		transition: transform 0.25s ease-in-out;
-		z-index: 50;
+		transition: transform 0.24s ease-in-out;
+		z-index: 120;
 	}
 
 	.left-sidebar.open { transform: translateX(0); }
@@ -3240,13 +3268,11 @@
 
 	.sidebar-close-overlay {
 		position: absolute;
-		top: 0;
-		left: 0;
-		right: 0;
-		bottom: 0;
-		z-index: 40;
+		inset: 0;
+		z-index: 110;
 		background: transparent;
 		border: none;
+		padding: 0;
 		cursor: pointer;
 	}
 
@@ -3269,16 +3295,18 @@
 		right: 0;
 		top: var(--reader-top-bar-height);
 		bottom: 0;
-		width: 400px;
+		width: 300px;
+		max-width: min(320px, 90vw);
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
 		overflow: hidden;
 		background: var(--color-surface-base, #0f172a);
 		border-left: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
+		box-shadow: -12px 0 40px rgb(0 0 0 / 0.28);
 		transform: translateX(100%);
-		transition: transform 0.25s ease-in-out;
-		z-index: 50;
+		transition: transform 0.24s ease-in-out;
+		z-index: 120;
 	}
 
 	.right-sidebar.open { transform: translateX(0); }
@@ -3300,29 +3328,61 @@
 
 	.settings-label {
 		display: block;
-		font-size: 12px;
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
 		color: var(--color-surface-text-muted, #94a3b8);
 		margin-bottom: 8px;
+	}
+
+	.switch-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+
+	.settings-action {
+		width: 100%;
+		padding: 9px 10px;
+		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
+		border-radius: 7px;
+		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
+		color: var(--color-surface-text, #e2e8f0);
+		font-size: 12.5px;
+		font-weight: 500;
+		cursor: pointer;
+		transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+	}
+
+	.settings-action:hover {
+		border-color: color-mix(in srgb, var(--color-primary-400) 70%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 16%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
 	}
 
 	.grid { display: grid; gap: 8px; }
 	.grid-cols-2 { grid-template-columns: repeat(2, 1fr); }
 
 	.font-btn {
-		padding: 10px 8px;
+		padding: 9px 8px;
 		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 6px;
-		background: transparent;
-		color: var(--color-surface-text, #e2e8f0);
+		border-radius: 7px;
+		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
+		color: var(--color-surface-text-muted, #94a3b8);
 		font-size: 12px;
 		cursor: pointer;
 		transition: all 0.15s;
 	}
 
-	.font-btn:hover { border-color: var(--color-primary-500, #22c55e); }
+	.font-btn:hover {
+		border-color: color-mix(in srgb, var(--color-primary-400) 55%, transparent);
+		color: var(--color-surface-text, #e2e8f0);
+	}
 	.font-btn.active {
-		border-color: var(--color-primary-500, #22c55e);
-		background: rgba(34, 197, 94, 0.1);
+		border-color: color-mix(in srgb, var(--color-primary-500) 65%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 16%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
 	}
 
 	.range-row {
@@ -3388,25 +3448,30 @@
 
 	.option-btn {
 		flex: 1;
-		padding: 8px 12px;
+		padding: 8px 10px;
 		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 6px;
-		background: transparent;
-		color: var(--color-surface-text, #e2e8f0);
+		border-radius: 7px;
+		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
+		color: var(--color-surface-text-muted, #94a3b8);
 		font-size: 12px;
+		font-weight: 500;
 		cursor: pointer;
 		transition: all 0.15s;
 	}
 
-	.option-btn:hover { border-color: var(--color-primary-500, #22c55e); }
+	.option-btn:hover {
+		border-color: color-mix(in srgb, var(--color-primary-400) 55%, transparent);
+		color: var(--color-surface-text, #e2e8f0);
+	}
 	.option-btn.active {
-		border-color: var(--color-primary-500, #22c55e);
-		background: rgba(34, 197, 94, 0.1);
+		border-color: color-mix(in srgb, var(--color-primary-500) 65%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 16%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
 	}
 
 	.theme-grid {
 		display: grid;
-		grid-template-columns: repeat(4, 1fr);
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 8px;
 	}
 
@@ -3564,55 +3629,29 @@
 
 	@media (max-width: 768px) {
 		.epub-reader {
-			--reader-top-bar-height: 72px;
+			--reader-top-bar-height: 56px;
 		}
 
 		.top-nav {
 			padding: 0 6px;
-			column-gap: 8px;
+			column-gap: 6px;
 		}
 
 		.nav-left,
 		.nav-right {
 			gap: 2px;
-			min-width: 0;
 		}
 
-		.nav-center {
-			display: none;
-		}
-
-		.nav-btn {
-			width: 44px;
-			height: 44px;
-		}
-
-		.mobile-secondary {
-			display: none;
-		}
-
-		.fullscreen-btn.mobile-secondary {
-			display: flex;
+		.nav-btn,
+		.nav-close {
+			width: 40px;
+			height: 40px;
 		}
 
 		.icon,
 		.icon-lg {
-			width: 22px;
-			height: 22px;
-		}
-
-		.left-sidebar,
-		.right-sidebar {
-			width: 100vw;
-			max-width: 100vw;
-		}
-
-		.left-sidebar {
-			border-right: none;
-		}
-
-		.right-sidebar {
-			border-left: none;
+			width: 20px;
+			height: 20px;
 		}
 
 		.continuous-container,
@@ -3654,6 +3693,20 @@
 		.initial-loading-logo {
 			width: 52px;
 			height: 52px;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.nav-center {
+			display: none;
+		}
+
+		.top-nav {
+			grid-template-columns: auto 1fr;
+		}
+
+		.nav-right {
+			justify-content: flex-end;
 		}
 	}
 </style>

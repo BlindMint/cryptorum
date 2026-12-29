@@ -1391,7 +1391,7 @@
 	{#if showSettings}
 		<div
 			bind:this={settingsPanelRef}
-			class="fixed right-0 w-[480px] max-w-full min-h-0 overflow-hidden shadow-xl z-[60] flex flex-col transform transition-transform duration-300"
+			class="fixed right-0 w-[320px] max-w-[90vw] min-h-0 overflow-hidden shadow-xl z-[60] flex flex-col transform transition-transform duration-300"
 			aria-label="Speed reader settings"
 			style="
 				top: var(--speed-reader-top-bar-height);
@@ -1698,7 +1698,7 @@
 
 <style>
 	.speed-reader-root {
-		--speed-reader-top-bar-height: 68px;
+		--speed-reader-top-bar-height: 52px;
 		--speed-reader-accent: var(--speed-reader-chrome, currentColor);
 		--speed-reader-accent-soft: color-mix(in srgb, var(--speed-reader-chrome, currentColor) 12%, transparent);
 		--speed-reader-accent-strong: color-mix(in srgb, var(--speed-reader-chrome, currentColor) 20%, transparent);
@@ -1713,9 +1713,9 @@
 		display: grid;
 		grid-template-columns: auto minmax(0, 1fr) auto;
 		align-items: center;
-		column-gap: 16px;
+		column-gap: 12px;
 		height: var(--speed-reader-top-bar-height);
-		padding: 0 clamp(12px, 3vw, 32px);
+		padding: 0 10px;
 		color: var(--speed-reader-chrome, currentColor);
 		flex-shrink: 0;
 		z-index: 100;
@@ -1723,7 +1723,7 @@
 
 	.speed-footer {
 		z-index: 50;
-		padding: 0 clamp(12px, 4vw, 48px) calc(14px + env(safe-area-inset-bottom));
+		padding: 0 clamp(12px, 4vw, 48px) calc(18px + env(safe-area-inset-bottom));
 		color: var(--speed-reader-chrome, currentColor);
 	}
 
@@ -2101,30 +2101,39 @@
 
 	.nav-btn,
 	.nav-close {
-		display: flex;
+		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 44px;
-		height: 44px;
-		border: none;
-		border-radius: 6px;
+		width: 38px;
+		height: 38px;
+		flex-shrink: 0;
+		border: 1px solid transparent;
+		border-radius: 8px;
 		background: transparent;
 		color: currentColor;
 		cursor: pointer;
-		transition: background-color 0.15s, color 0.15s;
+		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 	}
 
 	.nav-btn:hover,
 	.nav-close:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 	.nav-btn:disabled { opacity: 0.3; cursor: not-allowed; }
-	.nav-btn.active { background: color-mix(in srgb, currentColor 16%, transparent); color: currentColor; }
+	.nav-btn.active {
+		border-color: color-mix(in srgb, currentColor 35%, transparent);
+		background: color-mix(in srgb, currentColor 14%, transparent);
+		color: currentColor;
+	}
 
 	.nav-close { text-decoration: none; }
 
 	@media (max-width: 768px) {
 		.top-nav {
-			padding: 0 10px;
-			column-gap: 8px;
+			padding: 0 6px;
+			column-gap: 6px;
+		}
+
+		.speed-footer {
+			padding-bottom: calc(22px + env(safe-area-inset-bottom));
 		}
 
 		.speed-status-row {
@@ -2178,19 +2187,19 @@
 
 		.nav-left,
 		.nav-right {
-			gap: 6px;
+			gap: 4px;
 			min-width: 0;
 		}
 
 		.nav-btn,
 		.nav-close {
-			width: 44px;
-			height: 44px;
+			width: 40px;
+			height: 40px;
 		}
 
 		.icon {
-			width: 22px;
-			height: 22px;
+			width: 20px;
+			height: 20px;
 		}
 	}
 
@@ -2237,7 +2246,8 @@
 
 	.book-title {
 		color: currentColor;
-		font-size: 14px;
+		opacity: 0.78;
+		font-size: 13px;
 		font-weight: 500;
 		max-width: 100%;
 		overflow: hidden;
@@ -2245,7 +2255,7 @@
 		white-space: nowrap;
 	}
 
-	.icon { width: 20px; height: 20px; }
+	.icon { width: 19px; height: 19px; }
 
 	.speed-word-stage {
 		left: 0;
@@ -2290,7 +2300,7 @@
 
 	@media (max-width: 768px) {
 		.speed-reader-root {
-			--speed-reader-top-bar-height: 80px;
+			--speed-reader-top-bar-height: 56px;
 		}
 	}
 </style>
