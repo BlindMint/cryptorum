@@ -1,0 +1,202 @@
+namespace cryptorum_media
+
+@derive(std.Json, Eq, Show)
+pub struct PdfMetaResult {
+    pub title: str = ""
+    pub authors: Vec<str> = []
+    pub subject: str = ""
+    pub publisher: str = ""
+    pub description: str = ""
+    pub pub_date: str = ""
+    pub language: str = ""
+    pub page_count: u64 = 0
+}
+
+pub fn probe_pdf_bytes(data: [u8]) -> PdfMetaResult fails { MediaError } {
+    let doc = pdf.parse_doc(data) catch {
+        e => fail .InvalidFormat("failed to parse PDF: ${pdf.format_pdf_error(e)}")
+    }
+    let res = PdfMetaResult {}
+
+    // 1. Page count (fast path, fallback to full page tree walk)
+    let qc = pdf.quick_page_count(data, mut doc) ?? 0
+    if qc > 0 {
+        res.page_count = qc
+    } else {
+        let pages = pdf.collect_pages(data, mut doc) ?? []
+        res.page_count = pages.len()
+    }
+
+    // 2. Classic /Info dictionary
+    if doc.info_ref is .Some((info_num, _)) {
+        if (try pdf.get_obj(data, mut doc, info_num)) is .Ok(info_id) {
+            let resolved_info = (try pdf.resolve_obj(data, mut doc, info_id)).ok() ?? info_id
+            if pdf.arena_get(doc.arena, resolved_info) is .Dict { .. } {
+                let title = read_pdf_dict_string(data, mut doc, resolved_info, b"Title")
+                if !title.is_empty() { res.title = title }
+                let author = read_pdf_dict_string(data, mut doc, resolved_info, b"Author")
+                if !author.is_empty() { push_split_artists(mut res.authors, author) }
+                let subj = read_pdf_dict_string(data, mut doc, resolved_info, b"Subject")
+                if !subj.is_empty() {
+                    res.subject = subj.clone()
+                    res.description = subj
+                }
+                let cdate = read_pdf_dict_string(data, mut doc, resolved_info, b"CreationDate")
+                if !cdate.is_empty() {
+                    res.pub_date = normalize_pdf_date(cdate)
+                }
+            }
+        }
+    }
+
+    // 3. XMP /Metadata stream inside Catalog (/Root)
+    if doc.root_ref is .Some((root_num, _)) {
+        if (try pdf.get_obj(data, mut doc, root_num)) is .Ok(root_id) {
+            let resolved_root = (try pdf.resolve_obj(data, mut doc, root_id)).ok() ?? root_id
+            if pdf.dict_get(data, doc.arena, doc.objstm_pool, resolved_root, b"Metadata") is .Some(meta_ref) {
+                let meta_id = (try pdf.resolve_obj(data, mut doc, meta_ref)).ok() ?? meta_ref
+                if pdf.arena_get(doc.arena, meta_id) is .Stream { dict, data_start, data_len, .. } {
+                    if data_len > 0 && data_len <= 4 * 1024 * 1024 && data_start + data_len <= data.len() {
+                        let raw_stream = data[data_start..data_start + data_len]
+                        let decoded = pdf.decode_stream_with_dict(
+                            data, doc.arena, doc.objstm_pool, dict, raw_stream, 4 * 1024 * 1024
+                        ) ?? raw_stream.to_vec()
+                        parse_pdf_xmp(decoded, mut res)
+                    }
+                }
+            }
+        }
+    }
+
+    res
+}
+
+pub fn extract_pdf_text_bytes(data: [u8]) -> str fails { MediaError } {
+    let doc = pdf.parse_doc(data) catch {
+        e => fail .InvalidFormat("failed to parse PDF: ${pdf.format_pdf_error(e)}")
+    }
+    let pages = pdf.collect_pages(data, mut doc) catch {
+        e => fail .InvalidFormat("failed to collect PDF pages: ${pdf.format_pdf_error(e)}")
+    }
+    let out = std.bytes.Bytes.with_capacity(4096)
+    pdf.extract_all_text(data, mut doc, pages, mut out) catch {
+        e => fail .InvalidFormat("failed to extract PDF text: ${pdf.format_pdf_error(e)}")
+    }
+    normalize_paragraphs(out.into_str_lossy())
+}
+
+priv fn read_pdf_dict_string(data: [u8], mut doc: pdf.Doc, dict_id: pdf.ObjId, key: [u8]) -> str {
+    let .Some(val_id) = pdf.dict_get(data, doc.arena, doc.objstm_pool, dict_id, key) else {
+        return ""
+    }
+    let resolved = (try pdf.resolve_obj(data, mut doc, val_id)).ok() ?? val_id
+    if pdf.arena_get(doc.arena, resolved) is .Str(span) {
+        let buf = std.bytes.Bytes.new()
+        pdf.push_span(mut buf, data, doc.arena.pool(), doc.objstm_pool, span)
+        let raw = buf.into_vec()
+        return decode_pdf_string_bytes(raw).trim()
+    }
+    ""
+}
+
+priv fn decode_pdf_string_bytes(raw: [u8]) -> str {
+    if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+        return decode_utf16_bytes(raw, true, false)
+    }
+    if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+        return decode_utf16_bytes(raw, true, true)
+    }
+    decode_text_bytes(raw, false)
+}
+
+priv fn normalize_pdf_date(raw: str) -> str {
+    // PDF date format: D:YYYYMMDDHHmmSS... -> YYYY-MM-DD (or YYYY)
+    let t = raw.trim()
+    let body: str = if t.starts_with("D:") || t.starts_with("d:") {
+        let sub: view str = t[2..]
+        sub.to_owned()
+    } else {
+        t
+    }
+    if body.len() >= 8 && is_all_ascii_digits(body[0..8]) {
+        let y: view str = body[0..4]
+        let m: view str = body[4..6]
+        let d: view str = body[6..8]
+        return "$y-$m-$d"
+    }
+    if body.len() >= 4 && is_all_ascii_digits(body[0..4]) {
+        let y: view str = body[0..4]
+        return y.to_owned()
+    }
+    body
+}
+
+priv fn is_all_ascii_digits(s: view str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn parse_pdf_xmp(xmp: [u8], mut res: PdfMetaResult) {
+    let sc = xml.Scanner.new()
+    sc.push(xmp)
+    sc.finish()
+
+    let stack: Vec<str> = []
+    let xmp_authors: Vec<str> = []
+    let text_buf = std.bytes.Bytes.new()
+
+    loop () {
+        let .Ok(step) = try sc.next() else { break }
+        match step {
+            .Token { token } => {
+                let buf = sc.buffer()
+                match token.kind {
+                    .StartTag => {
+                        let local = ascii_lower(std.text.from_utf8_lossy(token.local(buf)))
+                        stack.push(local)
+                        text_buf.clear()
+                    }
+                    .Text | .Cdata => {
+                        if !stack.is_empty() {
+                            xml.decode_into(token.content(buf), mut text_buf)
+                        }
+                    }
+                    .EndTag => {
+                        let val = (text_buf.to_str() ?? "").trim()
+                        let n = stack.len()
+                        if !val.is_empty() && n >= 1 {
+                            let leaf = stack[n - 1]
+                            let parent = if n >= 2 { stack[n - 2] } else { "" }
+                            let grand = if n >= 3 { stack[n - 3] } else { "" }
+                            if leaf == "li" && parent == "alt" && grand == "title" {
+                                res.title = val
+                            } else if leaf == "li" && parent == "seq" && grand == "creator" {
+                                push_split_artists(mut xmp_authors, val)
+                            } else if leaf == "li" && parent == "bag" && grand == "publisher" && res.publisher.is_empty() {
+                                res.publisher = val
+                            } else if leaf == "li" && parent == "alt" && grand == "description" && res.description.is_empty() {
+                                res.description = val
+                            } else if (leaf == "createdate" || leaf == "metadatadate") && res.pub_date.is_empty() {
+                                res.pub_date = val
+                            } else if leaf == "language" && res.language.is_empty() {
+                                res.language = val
+                            }
+                        }
+                        if n > 0 { stack.truncate(n - 1) }
+                        text_buf.clear()
+                    }
+                    _ => {}
+                }
+                continue()
+            }
+            .NeedMore | .Eof => break
+        }
+    }
+    if !xmp_authors.is_empty() {
+        res.authors = xmp_authors
+    }
+}

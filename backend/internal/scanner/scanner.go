@@ -21,6 +21,7 @@ import (
 	"cryptorum/internal/coverprefs"
 	"cryptorum/internal/covers"
 	"cryptorum/internal/filenameinfo"
+	"cryptorum/internal/mediatool"
 	"cryptorum/internal/metadata"
 	"cryptorum/internal/metaprotection"
 )
@@ -37,9 +38,9 @@ const (
 // Supported formats
 var supportedFormats = map[string]bool{
 	"epub": true, "pdf": true,
-	"cbz": true, "cbr": true, "cb7": true,
+	"cbz": true, "cbr": true, "cb7": true, "cbt": true,
 	"mp3": true, "m4a": true, "m4b": true,
-	"flac": true, "ogg": true, "wav": true,
+	"flac": true, "ogg": true, "opus": true, "wav": true,
 	"mobi": true, "azw3": true,
 	"fb2": true, "rtf": true, "txt": true,
 }
@@ -227,7 +228,12 @@ func (s *Scanner) ScanLibraryWithOptions(libraryID int64, paths []string, onProg
 		emit()
 		return nil
 	}
-	err = runPreparationPipeline(context.Background(), s.preparationWorkers, files, prepare, consume, shouldCancel)
+	scanCtx := context.Background()
+	if batchClient, batchErr := mediatool.NewBatchClient(); batchErr == nil {
+		defer batchClient.Close()
+		scanCtx = mediatool.WithBatchClient(scanCtx, batchClient)
+	}
+	err = runPreparationPipeline(scanCtx, s.preparationWorkers, files, prepare, consume, shouldCancel)
 	if err != nil {
 		if errors.Is(err, ErrScanCancelled) {
 			progress.Phase = "cancelled"

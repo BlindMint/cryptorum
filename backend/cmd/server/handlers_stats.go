@@ -1264,7 +1264,7 @@ func extractPdfTextWithPdftotext(filePath string) (string, error) {
 }
 
 func extractPdfTextWithMediaTool(filePath string) (string, error) {
-	raw, err := mediatool.EbookExtractText(context.Background(), filePath)
+	raw, err := mediatool.PdfText(context.Background(), filePath)
 	if err != nil {
 		return "", err
 	}

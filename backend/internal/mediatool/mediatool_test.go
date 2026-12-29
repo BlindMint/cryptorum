@@ -124,3 +124,52 @@ esac
 		t.Fatalf("expected audio cover written, got len=%d err=%v", len(raw), err)
 	}
 }
+
+func TestPdfMetaArchiveAndBatchClient(t *testing.T) {
+	writeFakeMediaTool(t, `
+if [ "$1" = "batch" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *'"op":"ping"'*)
+        printf '{"ok":true,"text":"pong"}\n'
+        ;;
+      *'"op":"pdf-meta"'*)
+        printf '{"ok":true,"pdf_meta":{"title":"Batch PDF","authors":["Ada"],"subject":"","publisher":"","description":"","pub_date":"2026-04-01","language":"en","page_count":42}}\n'
+        ;;
+      *'"op":"archive-list"'*)
+        printf '{"ok":true,"archive_list":{"entries":["1.png","2.png"],"page_count":2}}\n'
+        ;;
+      *)
+        printf '{"ok":false,"error":"unexpected"}\n'
+        ;;
+    esac
+  done
+  exit 0
+fi
+exit 1
+`)
+
+	client, err := NewBatchClient()
+	if err != nil {
+		t.Fatalf("NewBatchClient: %v", err)
+	}
+	defer client.Close()
+
+	ctx := WithBatchClient(context.Background(), client)
+
+	pdfMeta, err := PdfMeta(ctx, "/tmp/test.pdf")
+	if err != nil {
+		t.Fatalf("PdfMeta via batch: %v", err)
+	}
+	if pdfMeta.Title != "Batch PDF" || pdfMeta.PageCount != 42 {
+		t.Fatalf("unexpected pdfMeta: %+v", pdfMeta)
+	}
+
+	listed, err := ArchiveList(ctx, "/tmp/test.cbt")
+	if err != nil {
+		t.Fatalf("ArchiveList via batch: %v", err)
+	}
+	if listed.PageCount != 2 || len(listed.Entries) != 2 {
+		t.Fatalf("unexpected archive list: %+v", listed)
+	}
+}

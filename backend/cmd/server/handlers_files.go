@@ -527,6 +527,9 @@ func countCbxPages(filePath, format string) (int, error) {
 }
 
 func countPdfPages(filePath string) (int, error) {
+	if meta, err := mediatool.PdfMeta(context.Background(), filePath); err == nil && meta != nil && meta.PageCount > 0 {
+		return meta.PageCount, nil
+	}
 	file, reader, err := pdf.Open(filePath)
 	if err != nil {
 		return 0, err

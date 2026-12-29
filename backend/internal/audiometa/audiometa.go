@@ -44,7 +44,11 @@ func Supported(format string) bool {
 }
 
 func Probe(path string) (Metadata, error) {
-	probed, err := mediatool.AudioProbe(context.Background(), path, "")
+	return ProbeContext(context.Background(), path)
+}
+
+func ProbeContext(ctx context.Context, path string) (Metadata, error) {
+	probed, err := mediatool.AudioProbe(ctx, path, "")
 	if err != nil {
 		return Metadata{}, err
 	}
@@ -88,6 +92,10 @@ func Probe(path string) (Metadata, error) {
 }
 
 func SyncFile(db *sql.DB, ownerID, bookID, fileID int64, path, format, sourceHash string) error {
+	return SyncFileContext(context.Background(), db, ownerID, bookID, fileID, path, format, sourceHash)
+}
+
+func SyncFileContext(ctx context.Context, db *sql.DB, ownerID, bookID, fileID int64, path, format, sourceHash string) error {
 	if !Supported(format) {
 		return nil
 	}
@@ -100,7 +108,7 @@ func SyncFile(db *sql.DB, ownerID, bookID, fileID int64, path, format, sourceHas
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	metadata, probeErr := Probe(path)
+	metadata, probeErr := ProbeContext(ctx, path)
 	storedSourceHash := sourceHash
 	metadataSource := "cryptorum-media"
 	if probeErr != nil {
