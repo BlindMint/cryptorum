@@ -18,7 +18,7 @@ export interface CoverCropRect {
 	height: number;
 }
 
-interface BloodWasmExports {
+export interface BloodWasmExports {
 	memory: WebAssembly.Memory;
 	blood_alloc: (size: number, align: number) => number;
 	blood_free: (ptr: number, size: number) => void;
@@ -36,14 +36,30 @@ interface BloodWasmExports {
 		smartCrop: number
 	) => bigint;
 	natural_sort_cmp: (aPtr: number, aLen: number, bPtr: number, bLen: number) => number;
+	natural_sort_indices?: (candPtr: number, candLen: number, outPtr: number, outLen: number) => number;
+	fuzzy_filter_batch?: (
+		queryPtr: number,
+		queryLen: number,
+		candPtr: number,
+		candLen: number,
+		outPtr: number,
+		outLen: number
+	) => number;
 }
 
 const SPEED_MAGIC = 0x43525352;
 const SPEED_OVERFLOW = 0xffffffff;
+const UNIT_SEP = '\u001f';
+const NON_ASCII_RE = /[^\x00-\x7f]/;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 let wasmPromise: Promise<BloodWasmExports | null> | null = null;
+let loadedWasmExports: BloodWasmExports | null = null;
+
+export function getLoadedBloodWasm(): BloodWasmExports | null {
+	return loadedWasmExports;
+}
 
 function initExports(instance: WebAssembly.Instance): BloodWasmExports | null {
 	const raw = instance.exports as unknown as Partial<BloodWasmExports>;
@@ -87,13 +103,15 @@ export function loadBloodWasm(): Promise<BloodWasmExports | null> {
 			if (typeof WebAssembly.instantiateStreaming === 'function') {
 				try {
 					const { instance } = await WebAssembly.instantiateStreaming(response.clone(), {});
-					return initExports(instance);
+					loadedWasmExports = initExports(instance);
+					return loadedWasmExports;
 				} catch {
 					// Fall back to ArrayBuffer instantiation if MIME type header isn't application/wasm.
 				}
 			}
 			const bytes = await response.arrayBuffer();
-			return loadBloodWasmFromBytes(bytes);
+			loadedWasmExports = await loadBloodWasmFromBytes(bytes);
+			return loadedWasmExports;
 		} catch {
 			return null;
 		}
@@ -231,4 +249,108 @@ export async function estimateCoverSmartCropWasm(
 	const exports = await loadBloodWasm();
 	if (!exports) return null;
 	return estimateCoverSmartCropWithExports(exports, rgba, width, height, options);
+}
+
+/**
+ * Batch lenient/fuzzy filter powered by Blood WASM (`fuzzy_filter_batch`).
+ * Returns matching 0-based indices into `labels`, or `null` if unavailable/incompatible.
+ */
+export function fuzzyFilterIndicesWithExports(
+	exports: BloodWasmExports,
+	query: string,
+	labels: string[]
+): number[] | null {
+	if (typeof exports.fuzzy_filter_batch !== 'function') return null;
+	if (labels.length === 0) return [];
+	for (let i = 0; i < labels.length; i++) {
+		if (labels[i].includes(UNIT_SEP)) return null;
+	}
+
+	const queryBytes = encoder.encode(query);
+	const candBytes = encoder.encode(labels.join(UNIT_SEP));
+	const qLen = queryBytes.byteLength;
+	const cLen = candBytes.byteLength;
+	const outLen = labels.length * 4;
+
+	const qPtr = qLen > 0 ? exports.blood_alloc(qLen, 16) >>> 0 : 0;
+	if (qLen > 0 && qPtr === 0) return null;
+	const cPtr = cLen > 0 ? exports.blood_alloc(cLen, 16) >>> 0 : 0;
+	if (cLen > 0 && cPtr === 0) {
+		if (qPtr !== 0) exports.blood_free(qPtr, qLen);
+		return null;
+	}
+	const outPtr = exports.blood_alloc(outLen, 16) >>> 0;
+	if (outPtr === 0) {
+		if (qPtr !== 0) exports.blood_free(qPtr, qLen);
+		if (cPtr !== 0) exports.blood_free(cPtr, cLen);
+		return null;
+	}
+
+	try {
+		if (qLen > 0) new Uint8Array(exports.memory.buffer, qPtr, qLen).set(queryBytes);
+		if (cLen > 0) new Uint8Array(exports.memory.buffer, cPtr, cLen).set(candBytes);
+
+		const matched = exports.fuzzy_filter_batch(qPtr, qLen, cPtr, cLen, outPtr, outLen) >>> 0;
+		if (matched === SPEED_OVERFLOW || matched > labels.length) return null;
+
+		const view = new DataView(exports.memory.buffer, outPtr, matched * 4);
+		const result = new Array<number>(matched);
+		for (let i = 0; i < matched; i++) {
+			result[i] = view.getUint32(i * 4, true);
+		}
+		return result;
+	} finally {
+		if (qPtr !== 0) exports.blood_free(qPtr, qLen);
+		if (cPtr !== 0) exports.blood_free(cPtr, cLen);
+		exports.blood_free(outPtr, outLen);
+	}
+}
+
+/**
+ * Batch natural alphanumeric sort powered by Blood WASM (`natural_sort_indices`).
+ * Returns a permutation of 0-based indices into `labels`, or `null` if unavailable
+ * or when `asciiOnly` is true (default) and any label contains non-ASCII characters
+ * so locale-aware `Intl.Collator` can handle diacritics.
+ */
+export function naturalSortIndicesWithExports(
+	exports: BloodWasmExports,
+	labels: string[],
+	options: { asciiOnly?: boolean } = {}
+): number[] | null {
+	if (typeof exports.natural_sort_indices !== 'function') return null;
+	if (labels.length <= 1) return labels.length === 1 ? [0] : [];
+	const asciiOnly = options.asciiOnly !== false;
+	for (let i = 0; i < labels.length; i++) {
+		if (labels[i].includes(UNIT_SEP)) return null;
+		if (asciiOnly && NON_ASCII_RE.test(labels[i])) return null;
+	}
+
+	const candBytes = encoder.encode(labels.join(UNIT_SEP));
+	const cLen = candBytes.byteLength;
+	const outLen = labels.length * 4;
+
+	const cPtr = cLen > 0 ? exports.blood_alloc(cLen, 16) >>> 0 : 0;
+	if (cLen > 0 && cPtr === 0) return null;
+	const outPtr = exports.blood_alloc(outLen, 16) >>> 0;
+	if (outPtr === 0) {
+		if (cPtr !== 0) exports.blood_free(cPtr, cLen);
+		return null;
+	}
+
+	try {
+		if (cLen > 0) new Uint8Array(exports.memory.buffer, cPtr, cLen).set(candBytes);
+
+		const count = exports.natural_sort_indices(cPtr, cLen, outPtr, outLen) >>> 0;
+		if (count === SPEED_OVERFLOW || count !== labels.length) return null;
+
+		const view = new DataView(exports.memory.buffer, outPtr, count * 4);
+		const result = new Array<number>(count);
+		for (let i = 0; i < count; i++) {
+			result[i] = view.getUint32(i * 4, true);
+		}
+		return result;
+	} finally {
+		if (cPtr !== 0) exports.blood_free(cPtr, cLen);
+		exports.blood_free(outPtr, outLen);
+	}
 }

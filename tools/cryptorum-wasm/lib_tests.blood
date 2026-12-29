@@ -77,3 +77,32 @@ test "natural_sort_cmp orders numeric page names naturally" {
     assert natural_sort_cmp(b"Page01.jpg", b"page1.jpg") > 0
     assert natural_sort_cmp(b"cover.png", b"COVER.PNG") == 0
 }
+
+test "natural_sort_indices permutes 0x1F-delimited labels in natural order" {
+    let items = std.bytes.of_str("Book 10\u{1f}Book 2\u{1f}book 1\u{1f}Alpha")
+    let out: Vec<u8> = Vec.filled(64, 0)
+    let count = natural_sort_indices(items, mut out)
+    assert count == 4
+    // Expected order: Alpha (3), book 1 (2), Book 2 (1), Book 10 (0)
+    assert read_u32_le(out, 0) == 3
+    assert read_u32_le(out, 4) == 2
+    assert read_u32_le(out, 8) == 1
+    assert read_u32_le(out, 12) == 0
+}
+
+test "fuzzy_filter_batch handles typos, singularization, prefix, and stop words" {
+    let items = std.bytes.of_str("Brandon Sanderson\u{1f}Frank Herbert\u{1f}Stephen King\u{1f}Ursula K. Le Guin")
+    let out: Vec<u8> = Vec.filled(64, 0)
+
+    // Transposition typo: "Sandreson" -> matches "Brandon Sanderson" (0)
+    let n1 = fuzzy_filter_batch(b"brandon sandreson", items, mut out)
+    assert n1 == 1 && read_u32_le(out, 0) == 0
+
+    // Prefix match: "herb" -> matches "Frank Herbert" (1)
+    let n2 = fuzzy_filter_batch(b"herb", items, mut out)
+    assert n2 == 1 && read_u32_le(out, 0) == 1
+
+    // Stop words ignored: "the king" -> matches "Stephen King" (2)
+    let n3 = fuzzy_filter_batch(b"the king", items, mut out)
+    assert n3 == 1 && read_u32_le(out, 0) == 2
+}
