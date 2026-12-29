@@ -726,13 +726,7 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 			FROM book b
 			LEFT JOIN library l ON b.library_id = l.id
 			LEFT JOIN book_metadata bm ON b.id = bm.book_id
-			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-			LEFT JOIN (
-				SELECT book_id, MIN(format) AS format
-				FROM book_file
-			WHERE missing_at IS NULL
-			GROUP BY book_id
-		) bf ON b.id = bf.book_id`
+			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?`
 
 	args := []interface{}{userIDForScopedRows(current)}
 	var conditions []string
@@ -784,8 +778,6 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 		conditions = append(conditions, "l.owner_user_id = ?")
 		args = append(args, current.ID)
 	}
-	conditions = append(conditions, "EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)")
-	conditions = append(conditions, bookCatalogAudioVisibilitySQL)
 	conditions = append(conditions, bookCatalogAudioVisibilitySQL)
 	if discoveryOnly {
 		conditions = append(conditions, "COALESCE(l.exclude_from_suggestions, 0) = 0")
@@ -911,7 +903,7 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(rp.percent, 0) as percent,
 		       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
 		       COALESCE(rp.updated_at, 0) as last_read_at,
-		       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), bf.format, '') as format,
+		       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), (SELECT bf.format FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL ORDER BY bf.format ASC LIMIT 1), '') as format,
 		       COALESCE(rp.file_id, 0) as resume_file_id,
 		       ` + bookHasAudioSQL + ` as has_audio`
 	query += baseQuery
@@ -921,8 +913,11 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 		countQuery := "SELECT COUNT(*) " + baseQuery
 		countArgs := make([]interface{}, len(args))
 		copy(countArgs, args)
-		err := appDB.QueryRow(countQuery, countArgs...).Scan(&total)
+		err := appDB.QueryRowContext(r.Context(), countQuery, countArgs...).Scan(&total)
 		if err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
 			errorResponse(w, http.StatusInternalServerError, "Failed to count books")
 			return
 		}
@@ -937,8 +932,11 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 	query += " ORDER BY " + orderBy + " LIMIT ? OFFSET ?"
 	args = append(args, queryLimit, offset)
 
-	rows, err := appDB.Query(query, args...)
+	rows, err := appDB.QueryContext(r.Context(), query, args...)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		errorResponse(w, http.StatusInternalServerError, "Failed to fetch books")
 		return
 	}
@@ -1032,19 +1030,17 @@ func buildBookListQuery(r *http.Request, current *AppUser) bookListQuery {
 	discoveryOnly := r.URL.Query().Get("discovery") == "true"
 	filterMode = normalizeAcrossFilterMode(filterMode)
 
+	needsProgressJoin := status != "" || sortBy == "last_read"
 	baseQuery := `
 			FROM book b
 			LEFT JOIN library l ON b.library_id = l.id
-			LEFT JOIN book_metadata bm ON b.id = bm.book_id
-			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-			LEFT JOIN (
-				SELECT book_id, MIN(format) AS format
-				FROM book_file
-			WHERE missing_at IS NULL
-			GROUP BY book_id
-		) bf ON b.id = bf.book_id`
-
-	args := []interface{}{userIDForScopedRows(current)}
+			LEFT JOIN book_metadata bm ON b.id = bm.book_id`
+	args := []interface{}{}
+	if needsProgressJoin {
+		baseQuery += `
+			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?`
+		args = append(args, userIDForScopedRows(current))
+	}
 	var conditions []string
 	var filterGroups []sqlFilterGroup
 
@@ -1085,7 +1081,6 @@ func buildBookListQuery(r *http.Request, current *AppUser) bookListQuery {
 		conditions = append(conditions, "l.owner_user_id = ?")
 		args = append(args, current.ID)
 	}
-	conditions = append(conditions, "EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)")
 	conditions = append(conditions, bookCatalogAudioVisibilitySQL)
 	if discoveryOnly {
 		conditions = append(conditions, "COALESCE(l.exclude_from_suggestions, 0) = 0")
@@ -1241,8 +1236,11 @@ func getBookNavigationHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	listQuery := buildBookListQuery(r, current)
-	rows, err := appDB.Query("SELECT b.id "+listQuery.baseQuery+" ORDER BY "+listQuery.orderBy, listQuery.args...)
+	rows, err := appDB.QueryContext(r.Context(), "SELECT b.id "+listQuery.baseQuery+" ORDER BY "+listQuery.orderBy, listQuery.args...)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		errorResponse(w, http.StatusInternalServerError, "Failed to resolve book navigation")
 		return
 	}
@@ -3918,136 +3916,121 @@ func buildScopedBookIDSubquery(r *http.Request, current *AppUser) (string, []int
 	return "SELECT DISTINCT b.id " + listQuery.baseQuery, listQuery.args
 }
 
-func getJSONMetadataOptionsForScope(column string, hierarchical bool, scopedBookIDsSQL string, scopedArgs []interface{}) ([]metadataOption, error) {
-	rows, err := appDB.Query(fmt.Sprintf(`
-		SELECT bm.%s, COUNT(*) as book_count
+type scopedMetadataOptionSet struct {
+	authors    []metadataOption
+	series     []metadataOption
+	genres     []metadataOption
+	tags       []metadataOption
+	publishers []metadataOption
+	languages  []metadataOption
+}
+
+func getScopedMetadataOptions(ctx context.Context, scopedBookIDsSQL string, scopedArgs []interface{}) (*scopedMetadataOptionSet, error) {
+	rows, err := appDB.QueryContext(ctx, fmt.Sprintf(`
+		SELECT COALESCE(bm.authors, ''),
+		       COALESCE(bm.series, ''),
+		       COALESCE(bm.genres, ''),
+		       COALESCE(bm.tags, ''),
+		       COALESCE(bm.publisher, ''),
+		       COALESCE(bm.language, '')
 		FROM book_metadata bm
 		JOIN (%s) scoped_books ON scoped_books.id = bm.book_id
-		WHERE bm.%s IS NOT NULL AND bm.%s != '[]' AND bm.%s != ''
-		GROUP BY bm.%s
-	`, column, scopedBookIDsSQL, column, column, column, column), scopedArgs...)
+	`, scopedBookIDsSQL), scopedArgs...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	counts := make(map[string]int64)
 	authorCounts := make(map[string]*authorMetadataOption)
+	seriesCounts := make(map[string]int64)
+	genreCounts := make(map[string]int64)
+	tagCounts := make(map[string]int64)
+	publisherCounts := make(map[string]int64)
+	languageCounts := make(map[string]int64)
+
 	for rows.Next() {
-		var jsonStr string
-		var bookCount int64
-		if err := rows.Scan(&jsonStr, &bookCount); err != nil {
+		var authorsJSON, series, genresJSON, tagsJSON, publisher, language string
+		if err := rows.Scan(&authorsJSON, &series, &genresJSON, &tagsJSON, &publisher, &language); err != nil {
 			continue
 		}
 
-		var values []string
-		if err := json.Unmarshal([]byte(jsonStr), &values); err != nil {
-			continue
-		}
-
-		prefixesInRow := make(map[string]bool)
-		for _, value := range values {
-			if !hierarchical && column == "authors" {
-				addAuthorMetadataOption(authorCounts, prefixesInRow, value, bookCount)
-				continue
-			}
-
-			parts := strings.Split(value, ".")
-			for i := range parts {
-				prefix := strings.TrimSpace(strings.Join(parts[:i+1], "."))
-				if prefix == "" || prefixesInRow[prefix] {
-					continue
+		if authorsJSON != "" && authorsJSON != "[]" {
+			var values []string
+			if err := json.Unmarshal([]byte(authorsJSON), &values); err == nil {
+				seenAuthors := make(map[string]bool, len(values))
+				for _, value := range values {
+					addAuthorMetadataOption(authorCounts, seenAuthors, value, 1)
 				}
-				prefixesInRow[prefix] = true
-				counts[prefix] += bookCount
 			}
 		}
-	}
 
-	if !hierarchical && column == "authors" {
-		return sortedAuthorMetadataOptions(authorCounts), rows.Err()
-	}
-	return sortedMetadataOptions(counts), rows.Err()
-}
+		if trimmed := strings.TrimSpace(series); trimmed != "" {
+			seriesCounts[trimmed]++
+		}
 
-func getCombinedJSONMetadataOptionsForScope(primaryColumn string, legacyColumn string, hierarchical bool, scopedBookIDsSQL string, scopedArgs []interface{}) ([]metadataOption, error) {
-	rows, err := appDB.Query(fmt.Sprintf(`
-		SELECT COALESCE(bm.%s, '[]'), COALESCE(bm.%s, '[]')
-		FROM book_metadata bm
-		JOIN (%s) scoped_books ON scoped_books.id = bm.book_id
-		WHERE (bm.%s IS NOT NULL AND bm.%s != '[]' AND bm.%s != '')
-		   OR (bm.%s IS NOT NULL AND bm.%s != '[]' AND bm.%s != '')
-	`, primaryColumn, legacyColumn, scopedBookIDsSQL, primaryColumn, primaryColumn, primaryColumn, legacyColumn, legacyColumn, legacyColumn), scopedArgs...)
-	if err != nil {
+		hasGenres := genresJSON != "" && genresJSON != "[]"
+		hasTags := tagsJSON != "" && tagsJSON != "[]"
+		var parsedGenres []string
+		if hasGenres {
+			parsedGenres = parseMetadataJSONList(genresJSON)
+			seenGenres := make(map[string]bool, len(parsedGenres))
+			for _, value := range parsedGenres {
+				parts := strings.Split(value, ".")
+				for i := range parts {
+					prefix := strings.TrimSpace(strings.Join(parts[:i+1], "."))
+					if prefix == "" || seenGenres[prefix] {
+						continue
+					}
+					seenGenres[prefix] = true
+					genreCounts[prefix]++
+				}
+			}
+		}
+
+		if hasTags || hasGenres {
+			var parsedTags []string
+			if hasTags {
+				parsedTags = parseMetadataJSONList(tagsJSON)
+			}
+			merged := mergeMetadataTagLists(parsedTags, parsedGenres)
+			seenTags := make(map[string]bool, len(merged))
+			for _, value := range merged {
+				parts := strings.Split(value, ".")
+				for i := range parts {
+					prefix := strings.TrimSpace(strings.Join(parts[:i+1], "."))
+					if prefix == "" || seenTags[prefix] {
+						continue
+					}
+					seenTags[prefix] = true
+					tagCounts[prefix]++
+				}
+			}
+		}
+
+		if trimmed := strings.TrimSpace(publisher); trimmed != "" {
+			publisherCounts[trimmed]++
+		}
+
+		if trimmed := strings.TrimSpace(language); trimmed != "" {
+			languageCounts[trimmed]++
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	counts := make(map[string]int64)
-	for rows.Next() {
-		var primaryJSON string
-		var legacyJSON string
-		if err := rows.Scan(&primaryJSON, &legacyJSON); err != nil {
-			continue
-		}
-
-		prefixesInRow := make(map[string]bool)
-		for _, value := range mergeMetadataTagLists(parseMetadataJSONList(primaryJSON), parseMetadataJSONList(legacyJSON)) {
-			if !hierarchical {
-				value = strings.TrimSpace(value)
-				if value != "" && !prefixesInRow[value] {
-					prefixesInRow[value] = true
-					counts[value]++
-				}
-				continue
-			}
-
-			parts := strings.Split(value, ".")
-			for i := range parts {
-				prefix := strings.TrimSpace(strings.Join(parts[:i+1], "."))
-				if prefix == "" || prefixesInRow[prefix] {
-					continue
-				}
-				prefixesInRow[prefix] = true
-				counts[prefix]++
-			}
-		}
-	}
-
-	return sortedMetadataOptions(counts), rows.Err()
+	return &scopedMetadataOptionSet{
+		authors:    sortedAuthorMetadataOptions(authorCounts),
+		series:     sortedMetadataOptions(seriesCounts),
+		genres:     sortedMetadataOptions(genreCounts),
+		tags:       sortedMetadataOptions(tagCounts),
+		publishers: sortedMetadataOptions(publisherCounts),
+		languages:  sortedMetadataOptions(languageCounts),
+	}, nil
 }
 
-func getScalarMetadataOptionsForScope(column string, scopedBookIDsSQL string, scopedArgs []interface{}) ([]metadataOption, error) {
-	rows, err := appDB.Query(fmt.Sprintf(`
-		SELECT bm.%s, COUNT(*) as book_count
-		FROM book_metadata bm
-		JOIN (%s) scoped_books ON scoped_books.id = bm.book_id
-		WHERE bm.%s IS NOT NULL AND bm.%s != ''
-		GROUP BY bm.%s
-	`, column, scopedBookIDsSQL, column, column, column), scopedArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	counts := make(map[string]int64)
-	for rows.Next() {
-		var name string
-		var bookCount int64
-		if err := rows.Scan(&name, &bookCount); err != nil {
-			continue
-		}
-		name = strings.TrimSpace(name)
-		if name != "" {
-			counts[name] += bookCount
-		}
-	}
-
-	return sortedMetadataOptions(counts), rows.Err()
-}
-
-func getFormatMetadataOptionsForScope(scopedBookIDsSQL string, scopedArgs []interface{}) ([]metadataOption, error) {
-	rows, err := appDB.Query(`
+func getFormatMetadataOptionsForScope(ctx context.Context, scopedBookIDsSQL string, scopedArgs []interface{}) ([]metadataOption, error) {
+	rows, err := appDB.QueryContext(ctx, `
 		SELECT LOWER(bf.format), COUNT(DISTINCT bf.book_id) as book_count
 		FROM book_file bf
 		JOIN (`+scopedBookIDsSQL+`) scoped_books ON scoped_books.id = bf.book_id
@@ -4079,50 +4062,31 @@ func getFilterOptionsHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
 	scopedBookIDsSQL, scopedArgs := buildScopedBookIDSubquery(r, current)
 
-	authors, err := getJSONMetadataOptionsForScope("authors", false, scopedBookIDsSQL, scopedArgs)
+	metaOptions, err := getScopedMetadataOptions(r.Context(), scopedBookIDsSQL, scopedArgs)
 	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to fetch authors")
+		if r.Context().Err() != nil {
+			return
+		}
+		errorResponse(w, http.StatusInternalServerError, "Failed to fetch filter options")
 		return
 	}
-	series, err := getScalarMetadataOptionsForScope("series", scopedBookIDsSQL, scopedArgs)
+	formats, err := getFormatMetadataOptionsForScope(r.Context(), scopedBookIDsSQL, scopedArgs)
 	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to fetch series")
-		return
-	}
-	genres, err := getJSONMetadataOptionsForScope("genres", true, scopedBookIDsSQL, scopedArgs)
-	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to fetch genres")
-		return
-	}
-	tags, err := getCombinedJSONMetadataOptionsForScope("tags", "genres", true, scopedBookIDsSQL, scopedArgs)
-	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to fetch tags")
-		return
-	}
-	publishers, err := getScalarMetadataOptionsForScope("publisher", scopedBookIDsSQL, scopedArgs)
-	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to fetch publishers")
-		return
-	}
-	languages, err := getScalarMetadataOptionsForScope("language", scopedBookIDsSQL, scopedArgs)
-	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to fetch languages")
-		return
-	}
-	formats, err := getFormatMetadataOptionsForScope(scopedBookIDsSQL, scopedArgs)
-	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		errorResponse(w, http.StatusInternalServerError, "Failed to fetch formats")
 		return
 	}
 
 	jsonResponse(w, http.StatusOK, map[string][]metadataOption{
-		"authors":    authors,
-		"series":     series,
-		"genres":     genres,
-		"tags":       tags,
+		"authors":    metaOptions.authors,
+		"series":     metaOptions.series,
+		"genres":     metaOptions.genres,
+		"tags":       metaOptions.tags,
 		"formats":    formats,
-		"publishers": publishers,
-		"languages":  languages,
+		"publishers": metaOptions.publishers,
+		"languages":  metaOptions.languages,
 	})
 }
 

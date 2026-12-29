@@ -224,7 +224,7 @@ func invalidateCoverThumbs(bookID int64) {
 	if appConfig == nil {
 		return
 	}
-	thumbDir := filepath.Join(appConfig.GetCoversPath(), "thumbs")
+	thumbDir := appConfig.GetThumbsPath()
 	matches, err := filepath.Glob(filepath.Join(thumbDir, fmt.Sprintf("%d-*.jpg", bookID)))
 	if err != nil {
 		return
@@ -234,7 +234,7 @@ func invalidateCoverThumbs(bookID int64) {
 	}
 }
 
-func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
+func generateCoverThumb(parentCtx context.Context, sourcePath, thumbPath string, sizeName string) error {
 	target, ok := coverThumbSizes[sizeName]
 	if !ok {
 		target = coverThumbSizes["medium"]
@@ -242,6 +242,10 @@ func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
 
 	unlock := coverThumbLocks.lock(thumbPath)
 	defer unlock()
+
+	if parentCtx != nil && parentCtx.Err() != nil {
+		return parentCtx.Err()
+	}
 
 	if err := os.MkdirAll(filepath.Dir(thumbPath), 0o755); err != nil {
 		return err
@@ -255,7 +259,11 @@ func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
 	tmpFile.Close()
 	_ = os.Remove(tmpPath)
 
-	ctx, cancel := context.WithTimeout(context.Background(), coverThumbTimeout)
+	baseCtx := parentCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, coverThumbTimeout)
 	defer cancel()
 
 	if err := mediatool.ImageThumb(ctx, sourcePath, tmpPath, target, target, 85); err != nil {
@@ -1340,7 +1348,10 @@ func ServeCoverThumbHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := generateCoverThumb(coverPath, thumbPath, sizeName); err != nil {
+	if err := generateCoverThumb(r.Context(), coverPath, thumbPath, sizeName); err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		log.Printf("Failed to generate cover thumb for book %s (%s): %v", bookID, sizeName, err)
 		serveCoverFile(w, r, bookID, coverPath, coverUpdatedOn)
 		return

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 )
@@ -50,25 +51,21 @@ func getDashboardSummaryHandler(w http.ResponseWriter, r *http.Request) {
 	ownerClause, ownerArgs := userOwnershipClause(current, "l")
 
 	var summary dashboardSummaryResponse
-	_ = appDB.QueryRow(`
+	_ = appDB.QueryRowContext(r.Context(), `
 		SELECT COUNT(DISTINCT b.id)
 		FROM book b
 		JOIN library l ON b.library_id = l.id
 		WHERE `+ownerClause+`
-		  AND EXISTS (
-			SELECT 1 FROM book_file bf
-			WHERE bf.book_id = b.id AND bf.missing_at IS NULL
-		  )
 		  AND `+bookCatalogAudioVisibilitySQL+`
 	`, ownerArgs...).Scan(&summary.TotalBooks)
 
-	_ = appDB.QueryRow(`
+	_ = appDB.QueryRowContext(r.Context(), `
 		SELECT COUNT(*)
 		FROM library l
 		WHERE `+ownerClause, ownerArgs...).Scan(&summary.Libraries)
 
 	progressArgs := append([]interface{}{userIDForScopedRows(current)}, ownerArgs...)
-	_ = appDB.QueryRow(`
+	_ = appDB.QueryRowContext(r.Context(), `
 		SELECT
 			COUNT(DISTINCT CASE WHEN rp.status = 'reading' THEN rp.book_id END),
 			COUNT(DISTINCT CASE WHEN rp.status = 'finished' THEN rp.book_id END)
@@ -76,10 +73,6 @@ func getDashboardSummaryHandler(w http.ResponseWriter, r *http.Request) {
 		JOIN book b ON rp.book_id = b.id
 		JOIN library l ON b.library_id = l.id
 		WHERE rp.owner_user_id = ? AND `+ownerClause+`
-		  AND EXISTS (
-			SELECT 1 FROM book_file bf
-			WHERE bf.book_id = b.id AND bf.missing_at IS NULL
-		  )
 		  AND `+bookCatalogAudioVisibilitySQL+`
 	`, progressArgs...).Scan(&summary.Reading, &summary.Finished)
 
@@ -95,23 +88,16 @@ func getDiscoverBooksHandler(w http.ResponseWriter, r *http.Request) {
 		FROM book b
 		JOIN library l ON b.library_id = l.id
 		LEFT JOIN book_metadata bm ON b.id = bm.book_id
-		LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-		LEFT JOIN (
-			SELECT book_id, MIN(format) AS format
-			FROM book_file
-			WHERE missing_at IS NULL
-			GROUP BY book_id
-		) bf ON b.id = bf.book_id`
+		LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?`
 	baseWhere := ` WHERE ` + ownerClause + `
 		AND COALESCE(l.exclude_from_suggestions, 0) = 0
-		AND EXISTS (
-			SELECT 1 FROM book_file active_bf
-			WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL
-		)
 		AND ` + bookCatalogAudioVisibilitySQL
 
-	books, err := fetchDiscoverBooks(baseFrom, baseWhere, ownerArgs, userIDForScopedRows(current), 0, limit)
+	books, err := fetchDiscoverBooksContext(r.Context(), baseFrom, baseWhere, ownerArgs, userIDForScopedRows(current), 0, limit)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		errorResponse(w, http.StatusInternalServerError, "Failed to fetch discovery books")
 		return
 	}
@@ -124,7 +110,11 @@ func getDiscoverBooksHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func fetchDiscoverBooks(baseFrom, baseWhere string, ownerArgs []interface{}, progressOwnerID int64, _ int64, limit int) ([]dashboardBookResponse, error) {
+func fetchDiscoverBooks(baseFrom, baseWhere string, ownerArgs []interface{}, progressOwnerID int64, seed int64, limit int) ([]dashboardBookResponse, error) {
+	return fetchDiscoverBooksContext(context.Background(), baseFrom, baseWhere, ownerArgs, progressOwnerID, seed, limit)
+}
+
+func fetchDiscoverBooksContext(ctx context.Context, baseFrom, baseWhere string, ownerArgs []interface{}, progressOwnerID int64, _ int64, limit int) ([]dashboardBookResponse, error) {
 	if limit <= 0 {
 		return []dashboardBookResponse{}, nil
 	}
@@ -141,12 +131,12 @@ func fetchDiscoverBooks(baseFrom, baseWhere string, ownerArgs []interface{}, pro
 		       COALESCE(rp.percent, 0) as percent,
 		       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
 		       COALESCE(rp.updated_at, 0) as last_read_at,
-		       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), bf.format, '') as format,
+		       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), (SELECT bf.format FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL ORDER BY bf.format ASC LIMIT 1), '') as format,
 		       COALESCE(rp.file_id, 0) as resume_file_id` + baseFrom + baseWhere + `
 		ORDER BY RANDOM()
 		LIMIT ?`
 
-	rows, err := appDB.Query(query, args...)
+	rows, err := appDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

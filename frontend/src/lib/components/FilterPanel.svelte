@@ -36,6 +36,7 @@
 		isPublisherSelected: (value: string) => boolean;
 		isLanguageSelected: (value: string) => boolean;
 		isStatusSelected: (value: string) => boolean;
+		loading?: boolean;
 		open?: boolean;
 		showBackdrop?: boolean;
 	};
@@ -68,6 +69,7 @@
 		isPublisherSelected,
 		isLanguageSelected,
 		isStatusSelected,
+		loading = false,
 		open = true,
 		showBackdrop = false
 	}: Props = $props();
@@ -82,6 +84,8 @@
 		{ value: 'reading', label: 'Reading' },
 		{ value: 'finished', label: 'Finished' }
 	];
+	const OPTION_RENDER_STEP = 100;
+	const filterOptionCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 	let showSettings = $state(false);
 	let filterOptionSort = $state<FilterOptionSort>('alpha');
@@ -97,17 +101,37 @@
 	let formatSearch = $state('');
 	let publisherSearch = $state('');
 	let languageSearch = $state('');
+	let authorRenderLimit = $state(OPTION_RENDER_STEP);
+	let seriesRenderLimit = $state(OPTION_RENDER_STEP);
+	let tagRenderLimit = $state(OPTION_RENDER_STEP);
+	let formatRenderLimit = $state(OPTION_RENDER_STEP);
+	let publisherRenderLimit = $state(OPTION_RENDER_STEP);
+	let languageRenderLimit = $state(OPTION_RENDER_STEP);
 	let isResizing = $state(false);
 	let activeResizePointerId: number | null = null;
 	let tooltip = $state<{ text: string; top: number; right: number } | null>(null);
 	let tooltipTimer: number | null = null;
 
-	let visibleAuthors = $derived(visibleFilterOptions(authors, authorSearch, filterOptionSort));
-	let visibleSeries = $derived(visibleFilterOptions(series, seriesSearch, filterOptionSort));
-	let visibleTags = $derived(visibleFilterOptions(tags, tagSearch, filterOptionSort));
-	let visibleFormats = $derived(visibleFilterOptions(formats, formatSearch, filterOptionSort));
-	let visiblePublishers = $derived(visibleFilterOptions(publishers, publisherSearch, filterOptionSort));
-	let visibleLanguages = $derived(visibleFilterOptions(languages, languageSearch, filterOptionSort));
+	$effect(() => { authorSearch; authorRenderLimit = OPTION_RENDER_STEP; });
+	$effect(() => { seriesSearch; seriesRenderLimit = OPTION_RENDER_STEP; });
+	$effect(() => { tagSearch; tagRenderLimit = OPTION_RENDER_STEP; });
+	$effect(() => { formatSearch; formatRenderLimit = OPTION_RENDER_STEP; });
+	$effect(() => { publisherSearch; publisherRenderLimit = OPTION_RENDER_STEP; });
+	$effect(() => { languageSearch; languageRenderLimit = OPTION_RENDER_STEP; });
+
+	let visibleAuthors = $derived(open && authorsOpen ? visibleFilterOptions(authors, authorSearch, filterOptionSort) : []);
+	let visibleSeries = $derived(open && seriesOpen ? visibleFilterOptions(series, seriesSearch, filterOptionSort) : []);
+	let visibleTags = $derived(open && tagsOpen ? visibleFilterOptions(tags, tagSearch, filterOptionSort) : []);
+	let visibleFormats = $derived(open && formatsOpen ? visibleFilterOptions(formats, formatSearch, filterOptionSort) : []);
+	let visiblePublishers = $derived(open && publishersOpen ? visibleFilterOptions(publishers, publisherSearch, filterOptionSort) : []);
+	let visibleLanguages = $derived(open && languagesOpen ? visibleFilterOptions(languages, languageSearch, filterOptionSort) : []);
+
+	let renderedAuthors = $derived(sliceFilterOptions(visibleAuthors, authorRenderLimit, (option) => isAuthorSelected(filterOptionValue(option)) || isAuthorSelected(option.name)));
+	let renderedSeries = $derived(sliceFilterOptions(visibleSeries, seriesRenderLimit, (option) => isSeriesSelected(option.name)));
+	let renderedTags = $derived(sliceFilterOptions(visibleTags, tagRenderLimit, (option) => isTagSelected(option.name)));
+	let renderedFormats = $derived(sliceFilterOptions(visibleFormats, formatRenderLimit, (option) => isFormatSelected(option.name)));
+	let renderedPublishers = $derived(sliceFilterOptions(visiblePublishers, publisherRenderLimit, (option) => isPublisherSelected(option.name)));
+	let renderedLanguages = $derived(sliceFilterOptions(visibleLanguages, languageRenderLimit, (option) => isLanguageSelected(option.name)));
 
 	function getModeIndex(mode: FilterMode): number {
 		return FILTER_MODES.indexOf(mode);
@@ -115,7 +139,23 @@
 
 	function sortedFilterOptions<T extends FilterOption>(options: T[], sort: FilterOptionSort): T[] {
 		if (sort === 'count') return options;
-		return [...options].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+		return [...options].sort((a, b) => filterOptionCollator.compare(a.name, b.name));
+	}
+
+	function sliceFilterOptions<T extends FilterOption>(
+		options: T[],
+		limit: number,
+		isSelected: (option: T) => boolean
+	): T[] {
+		if (options.length <= limit) return options;
+		const head = options.slice(0, limit);
+		const extraSelected: T[] = [];
+		for (let i = limit; i < options.length; i++) {
+			if (isSelected(options[i])) {
+				extraSelected.push(options[i]);
+			}
+		}
+		return extraSelected.length > 0 ? [...extraSelected, ...head] : head;
 	}
 
 	function visibleFilterOptions<T extends FilterOption>(options: T[], query: string, sort: FilterOptionSort): T[] {
@@ -366,7 +406,11 @@
 		{/if}
 	</div>
 
+	{#if open}
 	<div class="space-y-2 p-3">
+		{#if loading && authors.length === 0 && formats.length === 0}
+			<p class="px-1 py-1 text-xs text-[var(--color-surface-text-muted)]">Loading filter options…</p>
+		{/if}
 		<section class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-2.5" aria-labelledby="reading-status-filter-label">
 			<div id="reading-status-filter-label" class="mb-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--color-surface-text)]">Reading Status</div>
 			<div class="flex flex-wrap gap-2">
@@ -404,7 +448,7 @@
 					<input type="search" bind:value={authorSearch} placeholder="Search authors" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
 				</div>
 				<div class="max-h-48 overflow-y-auto">
-					{#each visibleAuthors as author}
+					{#each renderedAuthors as author}
 						{@const authorValue = filterOptionValue(author)}
 						{@const selected = isAuthorSelected(authorValue) || isAuthorSelected(author.name)}
 						<button
@@ -426,8 +470,13 @@
 							<span class={countClass(selected)}>{author.book_count}</span>
 						</button>
 					{/each}
+					{#if visibleAuthors.length > renderedAuthors.length}
+						<button type="button" onclick={() => authorRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
+							Show more ({renderedAuthors.length} of {visibleAuthors.length})
+						</button>
+					{/if}
 					{#if authors.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No authors found</p>
+						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading authors…' : 'No authors found'}</p>
 					{:else if visibleAuthors.length === 0}
 						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching authors</p>
 					{/if}
@@ -450,7 +499,7 @@
 					<input type="search" bind:value={seriesSearch} placeholder="Search series" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
 				</div>
 				<div class="max-h-48 overflow-y-auto">
-					{#each visibleSeries as serie}
+					{#each renderedSeries as serie}
 						{@const selected = isSeriesSelected(serie.name)}
 						<button
 							onclick={() => onToggleSeries(serie.name)}
@@ -471,8 +520,13 @@
 							<span class={countClass(selected)}>{serie.book_count}</span>
 						</button>
 					{/each}
+					{#if visibleSeries.length > renderedSeries.length}
+						<button type="button" onclick={() => seriesRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
+							Show more ({renderedSeries.length} of {visibleSeries.length})
+						</button>
+					{/if}
 					{#if series.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No series found</p>
+						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading series…' : 'No series found'}</p>
 					{:else if visibleSeries.length === 0}
 						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching series</p>
 					{/if}
@@ -495,7 +549,7 @@
 					<input type="search" bind:value={tagSearch} placeholder="Search tags" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
 				</div>
 				<div class="max-h-48 overflow-y-auto">
-					{#each visibleTags as tag}
+					{#each renderedTags as tag}
 						{@const selected = isTagSelected(tag.name)}
 						<button
 							onclick={() => onToggleTag(tag.name)}
@@ -516,8 +570,13 @@
 							<span class={countClass(selected)}>{tag.book_count}</span>
 						</button>
 					{/each}
+					{#if visibleTags.length > renderedTags.length}
+						<button type="button" onclick={() => tagRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
+							Show more ({renderedTags.length} of {visibleTags.length})
+						</button>
+					{/if}
 					{#if tags.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No tags found</p>
+						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading tags…' : 'No tags found'}</p>
 					{:else if visibleTags.length === 0}
 						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching tags</p>
 					{/if}
@@ -540,7 +599,7 @@
 					<input type="search" bind:value={formatSearch} placeholder="Search formats" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
 				</div>
 				<div class="max-h-48 overflow-y-auto">
-					{#each visibleFormats as format}
+					{#each renderedFormats as format}
 						{@const selected = isFormatSelected(format.name)}
 						<button
 							onclick={() => onToggleFormat(format.name)}
@@ -561,8 +620,13 @@
 							<span class={countClass(selected)}>{format.book_count}</span>
 						</button>
 					{/each}
+					{#if visibleFormats.length > renderedFormats.length}
+						<button type="button" onclick={() => formatRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
+							Show more ({renderedFormats.length} of {visibleFormats.length})
+						</button>
+					{/if}
 					{#if formats.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No formats found</p>
+						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading formats…' : 'No formats found'}</p>
 					{:else if visibleFormats.length === 0}
 						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching formats</p>
 					{/if}
@@ -585,7 +649,7 @@
 					<input type="search" bind:value={publisherSearch} placeholder="Search publishers" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
 				</div>
 				<div class="max-h-48 overflow-y-auto">
-					{#each visiblePublishers as publisher}
+					{#each renderedPublishers as publisher}
 						{@const selected = isPublisherSelected(publisher.name)}
 						<button
 							onclick={() => onTogglePublisher(publisher.name)}
@@ -606,8 +670,13 @@
 							<span class={countClass(selected)}>{publisher.book_count}</span>
 						</button>
 					{/each}
+					{#if visiblePublishers.length > renderedPublishers.length}
+						<button type="button" onclick={() => publisherRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
+							Show more ({renderedPublishers.length} of {visiblePublishers.length})
+						</button>
+					{/if}
 					{#if publishers.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No publishers found</p>
+						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading publishers…' : 'No publishers found'}</p>
 					{:else if visiblePublishers.length === 0}
 						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching publishers</p>
 					{/if}
@@ -630,7 +699,7 @@
 					<input type="search" bind:value={languageSearch} placeholder="Search languages" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
 				</div>
 				<div class="max-h-48 overflow-y-auto">
-					{#each visibleLanguages as language}
+					{#each renderedLanguages as language}
 						{@const selected = isLanguageSelected(language.name)}
 						<button
 							onclick={() => onToggleLanguage(language.name)}
@@ -651,8 +720,13 @@
 							<span class={countClass(selected)}>{language.book_count}</span>
 						</button>
 					{/each}
+					{#if visibleLanguages.length > renderedLanguages.length}
+						<button type="button" onclick={() => languageRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
+							Show more ({renderedLanguages.length} of {visibleLanguages.length})
+						</button>
+					{/if}
 					{#if languages.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No languages found</p>
+						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading languages…' : 'No languages found'}</p>
 					{:else if visibleLanguages.length === 0}
 						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching languages</p>
 					{/if}
@@ -660,6 +734,7 @@
 			{/if}
 		</div>
 	</div>
+	{/if}
 </div>
 
 {#if tooltip}
