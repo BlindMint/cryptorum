@@ -37,20 +37,24 @@ A quick tour of the main library, reader, and settings views:
 
 ### Prerequisites
 
-- Docker and Docker Compose
+- Docker and Docker Compose (builds the frontend, Go backend, and [Blood](https://blood-lang.org/) media/WASM tooling automatically)
 - Books stored as files on your server
-- **cryptorum-media** (custom [Blood](https://blood-lang.org/) tool in `tools/cryptorum-media/`) for non-EPUB ebook normalization, conversion, and metadata/cover extraction (EPUBs are processed directly with zero external tools)
 
-### Building cryptorum-media Locally
+### Building Blood Tooling Locally
 
-Docker builds `cryptorum-media` automatically. For local development of non-EPUB text-ebook processing (`mobi`, `azw3`, `fb2`, `rtf`, `docx`, `odt`), install Blood (`https://blood-lang.org/`) and Clang 16+, then build:
+Docker compiles and bundles both [Blood](https://blood-lang.org/) projects automatically during image build. For local development outside Docker, install Blood (`v0.0.26` or newer) and Clang 16+, then build:
 
 ```bash
+# Native media CLI & persistent scan batch worker (tools/cryptorum-media)
 cd tools/cryptorum-media
-blood build -o cryptorum-media
+blood check && blood test && blood build -o cryptorum-media
+
+# Optional WebAssembly module for client-side speed-reader acceleration (tools/cryptorum-wasm)
+cd ../cryptorum-wasm
+blood check && blood test && blood build --target wasm32-unknown-unknown --emit cdylib -o ../../frontend/static/wasm/cryptorum_wasm.wasm
 ```
 
-You can also point the backend to a custom path via `CRYPTORUM_MEDIA_BIN`.
+Point the backend at a custom binary location with `CRYPTORUM_MEDIA_BIN` (or place `cryptorum-media` on your `PATH`). If `cryptorum_wasm.wasm` is not built locally, the frontend automatically falls back to its pure TypeScript implementation. See [tools/README.md](tools/README.md) for subcommands, formats, and architecture details.
 
 ### Configuration
 
@@ -118,10 +122,12 @@ docker compose logs -f
 
 The app will be available at `http://localhost:6060` (or your configured port).
 
-The Docker image builds and bundles `cryptorum-media` (a lightweight native Blood binary) to
-extract metadata/covers and normalize non-EPUB text ebooks (`mobi`, `azw3`, `fb2`, `rtf`, `txt`,
-`html`, `docx`, `odt`) into a cached canonical EPUB package that powers both continuous and
-paginated reading modes. Already-valid EPUBs are processed directly without re-encoding.
+The Docker image builds and bundles two [Blood](https://blood-lang.org/) artifacts:
+
+- **`cryptorum-media`** (native CLI + persistent NDJSON `batch` worker): handles non-EPUB ebook normalization/conversion and metadata/cover extraction (`mobi`, `azw3`, `fb2`, `rtf`, `txt`, `html`, `docx`, `odt`), WebP cover thumbnail generation, audio container probing (`mp3`, `m4a`, `m4b`, `flac`, `ogg`, `opus`, `wav`), PDF metadata/page-count/text extraction, and native `.cbz`/`.cbt` comic archive listing/extraction. Already-valid EPUBs take a direct fast path without re-encoding.
+- **`cryptorum_wasm.wasm`** (freestanding WebAssembly module): accelerates client-side speed-reader tokenization, paragraphing, and fingerprinting in the browser, with a transparent TypeScript fallback.
+
+The runtime container stays slim (`debian:trixie-slim`), retaining only `p7zip-full`, `libarchive-tools`, and `poppler-utils` for `.cbr`/`.cb7` archive extraction and PDF cover rendering.
 
 ## Readers
 
@@ -237,14 +243,21 @@ When `auth.mode` is `password`, OPDS clients use the same configured username an
 ## Development
 
 ```bash
+# Blood media CLI (required for non-EPUB ebooks, WebP thumbnails, audio probing, PDF/CBZ helpers)
+cd tools/cryptorum-media
+blood build -o cryptorum-media
+
+# Blood WebAssembly module (optional; frontend falls back to TypeScript)
+cd ../cryptorum-wasm
+blood build --target wasm32-unknown-unknown --emit cdylib -o ../../frontend/static/wasm/cryptorum_wasm.wasm
+
 # Backend
-cd backend
-go build -o cryptorum ./cmd/server
-./cryptorum
+cd ../../backend
+CRYPTORUM_MEDIA_BIN=../tools/cryptorum-media/cryptorum-media go run ./cmd/server ../config.yaml
 
 # Frontend
-cd frontend
-npm install
+cd ../frontend
+npm ci
 npm run dev
 ```
 
@@ -253,7 +266,7 @@ npm run dev
 - **Backend**: Go + chi router + SQLite
 - **Frontend**: SvelteKit + Tailwind CSS
 - **Readers**: epub.js, EmbedPDF/PDFium, custom CBX/audio/speed readers
-- **Processing**: Custom `cryptorum-media` CLI written in [Blood](https://blood-lang.org/) for ebook metadata, cover extraction, text extraction, and format conversion
+- **Media & WASM Tooling**: Custom `cryptorum-media` native CLI/batch worker and `cryptorum-wasm` WebAssembly module written in [Blood](https://blood-lang.org/) (see [tools/README.md](tools/README.md))
 
 ## License
 
