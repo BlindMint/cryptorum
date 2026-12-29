@@ -14,12 +14,14 @@ A native Blood CLI binary (built into `/usr/local/bin/cryptorum-media` in Docker
 | `ebook-convert <input> <output>` | Normalize non-EPUB ebooks into canonical EPUB (or `fb2`, `rtf`, `txt`). Valid EPUB-to-EPUB requests pass through losslessly. |
 | `ebook-extract-text <input>` | Extract plain UTF-8 text for full-text search indexing and speed reading. |
 | `image-thumb <input> <output> <max_w> <max_h> [--quality N]` | Resize covers with Lanczos resampling and encode WebP/JPEG/PNG thumbnails. |
+| `cover-process <input> <output> [flags]` | Normalize covers (aspect-ratio bounds, smart-crop, Lanczos3 resize, JPEG encoding). |
 | `audio-probe <input> [--cover-out <path>]` | Probe duration, bitrate, codec, tags, chapters, and embedded cover art from `mp3`, `m4a`, `m4b`, `flac`, `ogg`, `opus`, and `wav`. |
 | `pdf-meta <input>` | Extract PDF metadata and page counts. |
 | `pdf-text <input>` | Extract plain text from PDF documents. |
-| `archive-list <input>` | List entries in `.cbz` (ZIP) and `.cbt` (TAR) comic archives. |
-| `archive-extract <input> <entry> <output>` | Extract a single page/entry from `.cbz` or `.cbt` archives. |
-| `batch` | Persistent NDJSON stdio worker used by library scans to amortize process startup across files. |
+| `pdf-cover <input> <output>` | Fast-path extraction of embedded page-1 JPEG XObject covers from image-based/scanned PDFs. |
+| `archive-list <input>` | List entries in `.cbz` (ZIP), `.cbt` (TAR), and `.cb7` (7-Zip: Copy/LZMA1/LZMA2/Deflate) comic archives. |
+| `archive-extract <input> <entry> <output>` | Extract a single page/entry from `.cbz`, `.cbt`, or `.cb7` archives. |
+| `batch` | Persistent NDJSON stdio worker used by library scans and pooled cover/comic requests to amortize process startup. |
 
 ### Building & Testing
 
@@ -52,6 +54,8 @@ A freestanding Blood WebAssembly module (`wasm32-unknown-unknown --emit cdylib`)
 - `speed_tokenize(input, out)` — Tokenizes book text into cleaned speed-reader words, paragraph boundaries, and an FNV-1a fingerprint.
 - `cover_smart_crop(...)` — Computes edge-energy crop offsets for tall/wide covers.
 - `natural_sort_cmp(a, b)` — Natural numeric-aware string comparison.
+- `natural_sort_indices(candidates, out)` — Batch natural alphanumeric sorting over `0x1F`-delimited lists (used in `FilterPanel.svelte`).
+- `fuzzy_filter_batch(query, candidates, out)` — Batch lenient/fuzzy search matching (stop words, singularization, prefix/substring, Damerau-Levenshtein) over `0x1F`-delimited lists (used in `FilterPanel.svelte`).
 
 If the `.wasm` artifact is unavailable (for example, during local `npm run dev` without building the WASM target), the frontend transparently falls back to its equivalent TypeScript implementation.
 
