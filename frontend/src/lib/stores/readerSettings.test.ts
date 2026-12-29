@@ -140,4 +140,12 @@ describe('comic series preferences', () => {
 			autoHideControls: false
 		});
 	});
+
+	it('migrates legacy trueDark PDF view mode to inverted and preserves sepia', async () => {
+		localStorage.setItem('readerSettings', JSON.stringify({ pdf: { viewMode: 'trueDark' } }));
+		const { readerSettings: store } = await import('./readerSettings');
+		expect(get(store).pdf.viewMode).toBe('inverted');
+		store.updatePdf({ viewMode: 'sepia' });
+		expect(get(store).pdf.viewMode).toBe('sepia');
+	});
 });

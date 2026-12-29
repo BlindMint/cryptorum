@@ -15,6 +15,7 @@
 		label = '',
 		detail = '',
 		previewLabel = '',
+		previewDetail = '',
 		previewProgress = null as number | null,
 		ariaLabel = 'Reading progress',
 		ariaValueMin = 0,
@@ -39,6 +40,7 @@
 		label?: string;
 		detail?: string;
 		previewLabel?: string;
+		previewDetail?: string;
 		previewProgress?: number | null;
 		ariaLabel?: string;
 		ariaValueMin?: number;
@@ -58,7 +60,7 @@
 		previewProgress === null ? null : Math.max(0, Math.min(100, previewProgress))
 	);
 	const showPreview = $derived(
-		interactive && variant === 'bottom' && previewLabel && clampedPreviewProgress !== null
+		interactive && Boolean(previewLabel) && clampedPreviewProgress !== null
 	);
 </script>
 
@@ -97,7 +99,12 @@
 			<div class="reader-progress-fill"></div>
 			{#if showPreview}
 				<div class="reader-progress-preview-marker" role="presentation"></div>
-				<div class="reader-progress-preview-tooltip" role="presentation"><bdi>{previewLabel}</bdi></div>
+				<div class="reader-progress-preview-tooltip" role="presentation">
+					<span class="reader-progress-preview-primary"><bdi>{previewLabel}</bdi></span>
+					{#if previewDetail}
+						<span class="reader-progress-preview-detail"><bdi>{previewDetail}</bdi></span>
+					{/if}
+				</div>
 			{/if}
 			{#if showThumb}
 				<div class="reader-progress-thumb" role="presentation"></div>
@@ -149,6 +156,13 @@
 		bottom: 0;
 		height: 5px;
 		pointer-events: none;
+	}
+
+	.reader-progress-top.reader-progress-interactive {
+		bottom: -9px;
+		height: 18px;
+		pointer-events: auto;
+		z-index: 160;
 	}
 
 	.reader-progress-bottom {
@@ -223,9 +237,18 @@
 		align-items: flex-end;
 	}
 
+	.reader-progress-top.reader-progress-interactive .reader-progress-track {
+		height: 18px;
+		align-items: center;
+	}
+
 	.reader-progress-top .reader-progress-track::before {
 		height: 3px;
 		border-radius: 0;
+	}
+
+	.reader-progress-top.reader-progress-interactive:hover .reader-progress-track::before {
+		height: 4px;
 	}
 
 	.reader-progress-fill {
@@ -244,20 +267,37 @@
 		border-radius: 0;
 	}
 
+	.reader-progress-top.reader-progress-interactive .reader-progress-fill {
+		bottom: auto;
+		height: 3px;
+		border-radius: 0;
+		transition: width 0.08s ease, height 0.12s ease;
+	}
+
+	.reader-progress-top.reader-progress-interactive:hover .reader-progress-fill {
+		height: 4px;
+	}
+
 	.reader-progress-thumb {
 		position: absolute;
-		inset-inline-start: calc(var(--reader-progress) - 7px);
+		inset-inline-start: clamp(0px, calc(var(--reader-progress) - 7px), calc(100% - 14px));
 		width: 14px;
 		height: 14px;
 		border-radius: 50%;
 		background: var(--reader-progress-accent);
 		border: 2px solid var(--color-surface-base, #0f172a);
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-		transition: inset-inline-start 0.05s ease, transform 0.1s ease;
+		box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+		transition: inset-inline-start 0.06s ease, transform 0.14s ease;
+	}
+
+	.reader-progress-top.reader-progress-interactive .reader-progress-thumb {
+		inset-inline-start: clamp(0px, calc(var(--reader-progress) - 6px), calc(100% - 12px));
+		width: 12px;
+		height: 12px;
 	}
 
 	.reader-progress-interactive:hover .reader-progress-thumb {
-		transform: scale(1.12);
+		transform: scale(1.2);
 	}
 
 	.reader-progress-preview-marker,
@@ -265,8 +305,59 @@
 		display: none;
 	}
 
+	.reader-progress-preview-primary {
+		display: block;
+		color: var(--color-surface-text, #e2e8f0);
+		font-size: 12px;
+		font-weight: 600;
+		line-height: 1.25;
+	}
+
+	.reader-progress-preview-detail {
+		display: block;
+		margin-top: 2px;
+		color: var(--color-surface-text-muted, #94a3b8);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 1.25;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.reader-progress-top.reader-progress-interactive .reader-progress-preview-marker {
+		position: absolute;
+		inset-inline-start: var(--reader-preview-progress);
+		width: 2px;
+		height: 12px;
+		border-radius: 999px;
+		background: var(--color-surface-text, #e2e8f0);
+		box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+		transform: translateX(-1px);
+		pointer-events: none;
+		display: block;
+		z-index: 2;
+	}
+
+	.reader-progress-top.reader-progress-interactive .reader-progress-preview-tooltip {
+		position: absolute;
+		inset-inline-start: clamp(96px, var(--reader-preview-progress), calc(100% - 96px));
+		top: 22px;
+		max-width: min(260px, calc(100vw - 24px));
+		padding: 6px 10px;
+		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.8));
+		border-radius: 8px;
+		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.96));
+		white-space: nowrap;
+		box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+		transform: translateX(-50%);
+		pointer-events: none;
+		display: block;
+		z-index: 170;
+	}
+
 	@media (hover: hover) and (pointer: fine) {
-		.reader-progress-preview-marker {
+		.reader-progress-bottom .reader-progress-preview-marker {
 			position: absolute;
 			inset-inline-start: var(--reader-preview-progress);
 			width: 2px;
@@ -280,7 +371,7 @@
 			z-index: 2;
 		}
 
-		.reader-progress-preview-tooltip {
+		.reader-progress-bottom .reader-progress-preview-tooltip {
 			position: absolute;
 			inset-inline-start: clamp(64px, var(--reader-preview-progress), calc(100% - 64px));
 			bottom: 24px;

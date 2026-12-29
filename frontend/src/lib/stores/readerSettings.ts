@@ -45,7 +45,7 @@ export interface EpubReaderSetting {
 	imageGrayscale: boolean;
 }
 
-export type PdfViewMode = 'light' | 'dark' | 'trueDark';
+export type PdfViewMode = 'light' | 'dark' | 'inverted' | 'sepia';
 
 export type OpeningFitMode = 'fit-page' | 'fit-width';
 
@@ -358,11 +358,21 @@ function normalizeComicPreferences(value: ReaderSettings): ReaderSettings {
 	return { ...value, cbx, comicSeriesOverrides, comicPreferencesVersion: 1, comicScopeVersion: 1 };
 }
 
+function normalizePdfViewMode(value: unknown): PdfViewMode {
+	if (value === 'light' || value === 'dark' || value === 'inverted' || value === 'sepia') {
+		return value;
+	}
+	if (value === 'trueDark') {
+		return 'inverted';
+	}
+	return defaultReaderSettings.pdf.viewMode;
+}
+
 function normalizePdfSettings(settings: (Partial<PdfReaderSetting> & Record<string, any>) | undefined): PdfReaderSetting {
 	return {
 		openingFitMode: settings?.openingFitMode === 'fit-width' ? 'fit-width' : 'fit-page',
 		autoHideControls: settings?.autoHideControls ?? defaultReaderSettings.pdf.autoHideControls,
-		viewMode: settings?.viewMode ?? defaultReaderSettings.pdf.viewMode,
+		viewMode: normalizePdfViewMode(settings?.viewMode),
 		useStandardFullscreen: settings?.useStandardFullscreen ?? defaultReaderSettings.pdf.useStandardFullscreen
 	};
 }

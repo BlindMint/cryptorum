@@ -1602,7 +1602,8 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 								>
 									<option value="light">Light</option>
 									<option value="dark">Dark</option>
-									<option value="trueDark">True Black</option>
+									<option value="inverted">Extra Dark (Inverted)</option>
+									<option value="sepia">Sepia</option>
 								</select>
 							</div>
 

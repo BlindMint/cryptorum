@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { PdfActionType, PdfZoomMode, type PdfBookmarkObject } from '@embedpdf/models';
 import {
 	PDF_TILING_ZOOM_THRESHOLD,
+	findOutlineTitleForPage,
 	flattenPdfBookmarks,
 	getBaseRenderLayerScale,
+	parsePdfBookmarkPage,
+	pdfBookmarkKey,
 	resolveBookmarkPageNumber,
 	shouldEnableTilingOverlay
 } from './viewerUtils';
@@ -75,5 +78,19 @@ describe('PDF bookmark helpers', () => {
 			{ id: 'bm-0', title: 'Chapter 1', pageNumber: 5, depth: 0 },
 			{ id: 'bm-0-0', title: 'Section 1.1', pageNumber: 7, depth: 1 }
 		]);
+	});
+
+	it('round-trips PDF bookmark keys and finds outline titles by page', () => {
+		expect(pdfBookmarkKey(55)).toBe('pdf:page:55');
+		expect(parsePdfBookmarkPage('pdf:page:55')).toBe(55);
+		expect(parsePdfBookmarkPage('epubcfi(/6/4)')).toBeNull();
+
+		const outline = [
+			{ id: 'bm-0', title: 'Intro', pageNumber: 1, depth: 0 },
+			{ id: 'bm-1', title: 'Scions of the Storm', pageNumber: 33, depth: 0 },
+			{ id: 'bm-2', title: 'Showcase', pageNumber: 55, depth: 0 }
+		];
+		expect(findOutlineTitleForPage(outline, 35)).toBe('Scions of the Storm');
+		expect(findOutlineTitleForPage(outline, 55)).toBe('Showcase');
 	});
 });
