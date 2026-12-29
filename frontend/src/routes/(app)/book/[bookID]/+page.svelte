@@ -37,7 +37,6 @@
 	} from '$lib/utils/metadata-edit-session';
 	import {
 		buildMetadataPayload,
-		comicSpreadFallbackOptions,
 		createMetadataEditForm,
 		formatSeriesNumber,
 		metadataStatusOptions,
@@ -73,6 +72,7 @@
 		getReaderRouteKind,
 		getSpeedReaderHref,
 		isAudioFormat,
+		isComicFormat,
 		isReadableBookFile,
 		normalizeBookFormat,
 		uniqueBookFormats
@@ -544,6 +544,7 @@
 	const primarySpeedReadFile = $derived(getPrimarySpeedReadFile());
 	const coverFormat = $derived(primaryReadFile?.format || primaryReadFormat || getPreferredBookFormat(files) || book?.format || book?.resume_format);
 	const isAudioItem = $derived(getReaderRouteKind(coverFormat) === 'audio');
+	const hasComicFile = $derived(files.some((file) => isComicFormat(file.format)) || isComicFormat(coverFormat));
 	const audioFiles = $derived.by(() => files.filter((file) => isAudioFormat(file.format)).sort((left, right) => String(left.path || '').localeCompare(String(right.path || ''), undefined, { numeric: true, sensitivity: 'base' })));
 	const queuedAudioFileCount = $derived(audioFiles.filter((file) => $audioPlayer.items.some((item) => item.file_id === Number(file.id))).length);
 	const allAudioFilesQueued = $derived(audioFiles.length > 0 && queuedAudioFileCount === audioFiles.length);
@@ -564,10 +565,10 @@
 
 	function getPrimaryReadActionLabel(): string {
 		const hasProgress = !!book?.opened && (book.percent || 0) > 0;
-		if (isAudioItem) {
-			return hasProgress ? 'Continue Listening' : 'Play Audio';
+		if (hasProgress) {
+			return 'Continue';
 		}
-		return hasProgress ? 'Continue Reading' : 'Read Now';
+		return isAudioItem ? 'Play Audio' : 'Read Now';
 	}
 
 	function getUnavailableReadActionLabel(): string {
@@ -1033,6 +1034,7 @@
 				})
 			});
 			if (res.ok) {
+				clearPendingCover();
 				applyCoverMutation(await res.json());
 				invalidateBookCache(Number(book.id));
 			} else {
@@ -1473,7 +1475,19 @@
 							/>
 						</button>
 						{#if editing}
-							<div class="absolute bottom-2 right-2 z-20 flex gap-1.5">
+							<div class="absolute bottom-2 right-2 z-20 flex items-center gap-1.5">
+								<button
+									type="button"
+									onclick={regenerateCover}
+									disabled={coverUploading || regeneratingCover}
+									title={regeneratingCover ? 'Regenerating cover...' : 'Regenerate cover'}
+									aria-label={regeneratingCover ? 'Regenerating cover' : 'Regenerate cover'}
+									class="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-900)]/90 text-[var(--color-surface-text)] shadow-lg backdrop-blur transition-all duration-200 ease-out hover:-translate-y-px hover:bg-[var(--color-surface-800)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] disabled:opacity-50 disabled:hover:translate-y-0"
+								>
+									<svg class="h-3.5 w-3.5 {regeneratingCover ? 'animate-spin' : 'transition-transform duration-200 ease-out group-hover:-rotate-45'}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+									</svg>
+								</button>
 								{#if displayCoverIsCustom}
 									<button
 										type="button"
@@ -1495,40 +1509,6 @@
 							</div>
 							{/if}
 							</div>
-
-						{#if editing}
-							<div class="mt-4 space-y-3 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-700)]/40 p-3">
-								<label class="block text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-surface-text-muted)]" for="inline-comic-fallback">Wide comic fallback</label>
-								<select
-									id="inline-comic-fallback"
-									bind:value={editForm.comic_spread_fallback}
-									class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-								>
-									{#each comicSpreadFallbackOptions as option}
-										<option value={option.value} class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">{option.label}</option>
-									{/each}
-								</select>
-								<button
-									type="button"
-									onclick={regenerateCover}
-									disabled={regeneratingCover}
-									class="group inline-flex w-full items-center justify-center rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-3 py-2 text-sm font-medium text-[var(--color-surface-text)] transition-all duration-200 ease-out hover:-translate-y-px hover:bg-[var(--color-surface-600)] hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-base)] disabled:opacity-50"
-								>
-									{#if regeneratingCover}
-										<svg class="mr-2 h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-											<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-											<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-										</svg>
-										Regenerating...
-									{:else}
-										<svg class="mr-2 h-4 w-4 transition-transform duration-200 ease-out group-hover:-rotate-45 group-hover:scale-110" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-											<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-										</svg>
-										Regenerate Cover
-									{/if}
-								</button>
-							</div>
-						{/if}
 
 						<div class="mt-4">
 							<div class="flex items-center justify-between mb-2">
@@ -1574,10 +1554,10 @@
 									href={getBookReaderHref(book.id, primaryReadFile?.format || book.resume_format || primaryReadFormat, getCurrentBookDetailUrl(), primaryReadFile?.id || book.resume_file_id)}
 										onclick={(event) => handleReadAction(event, primaryReadFile)}
 										title={formatHasDuplicateFiles(files, primaryReadFile?.format) ? getFileName(primaryReadFile?.path || '') : undefined}
-												class="flex min-w-0 flex-1 items-center justify-between gap-3 px-3 py-2 text-sm font-medium transition-colors duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-base)] sm:px-4"
+												class="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-sm font-medium transition-colors duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-base)]"
 										>
 											<span class="truncate">{getPrimaryReadActionLabel()}</span>
-											<span class="text-[10px] uppercase tracking-[0.14em] text-[var(--color-primary-300)]">{getFormatDisplayLabel(primaryReadFile?.format || primaryReadFormat)}</span>
+											<span class="shrink-0 text-[10px] uppercase tracking-[0.14em] text-[var(--color-primary-300)]">{getFormatDisplayLabel(primaryReadFile?.format || primaryReadFormat)}</span>
 										</a>
 								{:else}
 									<button
@@ -2242,6 +2222,14 @@
 		previewSrc={displayCoverSrc}
 		format={coverFormat}
 		title={book.title || 'book'}
+		isComic={hasComicFile}
+		comicSpreadFallback={editForm.comic_spread_fallback}
+		onComicSpreadFallbackChange={(value) => (editForm.comic_spread_fallback = value)}
+		onRegenerateCover={regenerateCover}
+		{regeneratingCover}
+		customCover={displayCoverIsCustom}
+		onResetCover={resetCustomCover}
+		resetBusy={coverUploading}
 		onClose={() => showCoverUpload = false}
 		onSelected={stageSelectedCover}
 	/>

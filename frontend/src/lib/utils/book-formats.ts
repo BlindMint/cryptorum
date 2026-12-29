@@ -38,6 +38,10 @@ export function isAudioFormat(format: string | null | undefined): boolean {
 	return AUDIO_FORMATS.has(normalizeBookFormat(format));
 }
 
+export function isComicFormat(format: string | null | undefined): boolean {
+	return CBX_FORMATS.has(normalizeBookFormat(format));
+}
+
 export function getBookMediaKind(format: string | null | undefined): BookMediaKind {
 	return isAudioFormat(format) ? 'audio' : 'book';
 }
