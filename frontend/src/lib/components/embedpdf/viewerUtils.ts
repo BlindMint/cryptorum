@@ -3,13 +3,46 @@ import { PdfActionType, type PdfBookmarkObject, type PdfLinkTarget } from '@embe
 export const PDF_BUFFER_PAGES = 5;
 export const PDF_TILING_ZOOM_THRESHOLD = 2.0;
 
-export type PdfLeftPanel = 'none' | 'pages' | 'search';
+export type PdfLeftPanel = 'none' | 'thumbnails' | 'outline' | 'search' | 'bookmarks';
+
+export interface PdfUserBookmark {
+	id: number;
+	cfi: string;
+	label: string;
+	created_at: number;
+}
 
 export interface FlattenedPdfBookmark {
 	id: string;
 	title: string;
 	pageNumber: number | null;
 	depth: number;
+}
+
+export function pdfBookmarkKey(pageNumber: number): string {
+	return `pdf:page:${Math.max(1, Math.floor(pageNumber || 1))}`;
+}
+
+export function parsePdfBookmarkPage(cfi: string): number | null {
+	if (!cfi) return null;
+	const match = /^pdf:page:(\d+)$/.exec(cfi.trim());
+	if (!match) return null;
+	const page = Number.parseInt(match[1], 10);
+	return Number.isFinite(page) && page >= 1 ? page : null;
+}
+
+export function findOutlineTitleForPage(
+	outline: FlattenedPdfBookmark[],
+	pageNumber: number
+): string {
+	if (!Array.isArray(outline) || outline.length === 0 || pageNumber < 1) return '';
+	let matched = '';
+	for (const item of outline) {
+		if (item.pageNumber !== null && item.pageNumber <= pageNumber) {
+			matched = item.title;
+		}
+	}
+	return matched;
 }
 
 export function shouldEnableTilingOverlay(scale: number): boolean {

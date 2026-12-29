@@ -9,7 +9,6 @@
 	import CoverUploadModal from '$lib/components/CoverUploadModal.svelte';
 	import {
 		buildMetadataPayload,
-		comicSpreadFallbackOptions,
 		createMetadataEditForm,
 		parseAuthors,
 		prepareAuthorRows,
@@ -23,7 +22,7 @@
 	} from '$lib/utils/metadata-edit-session';
 	import { addMetadataSuggestionsFromPayload, refreshMetadataSuggestions } from '$lib/stores/metadataSuggestions';
 	import { getCoverThumbUrl } from '$lib/utils/covers';
-	import { getPreferredBookFormat } from '$lib/utils/book-formats';
+	import { getPreferredBookFormat, isComicFormat } from '$lib/utils/book-formats';
 	import {
 		createPendingCover,
 		discardPendingCover,
@@ -49,6 +48,7 @@
 	let displayCoverSrc = $derived(pendingCoverDisplaySrc(pendingCover, savedCoverSrc));
 	let displayCoverIsCustom = $derived(pendingCoverIsCustom(pendingCover, book?.cover_source));
 	let coverFormat = $derived(book?.format || book?.resume_format || getPreferredBookFormat(files));
+	let hasComicFile = $derived(files.some((file) => isComicFormat(file.format)) || isComicFormat(coverFormat));
 	let showMetadataLookup = $state(false);
 	let showMetadataProtection = $state(false);
 	let editForm = $state<MetadataEditForm>(createMetadataEditForm(null));
@@ -278,6 +278,7 @@
 				})
 			});
 			if (res.ok) {
+				clearPendingCover();
 				applyCoverMutation(await res.json());
 			} else {
 				saveError = `Failed to regenerate cover: ${await res.text()}`;
@@ -373,8 +374,10 @@
 					customCover={displayCoverIsCustom}
 					coverActionLabel={coverUploading ? 'Saving...' : 'Edit'}
 					coverActionBusy={coverUploading}
+					{regeneratingCover}
 					onEditCover={openCoverPicker}
 					onResetCover={resetCustomCover}
+					onRegenerateCover={regenerateCover}
 				/>
 			</div>
 
@@ -385,36 +388,6 @@
 						<p class="mt-1 text-sm text-[var(--color-surface-text-muted)]">{book.title || 'Untitled'}</p>
 					</div>
 					<div class="flex flex-wrap items-center gap-2">
-						<label class="flex items-center gap-2 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-3 py-1.5 text-sm text-[var(--color-surface-text)]">
-							<span class="whitespace-nowrap text-[var(--color-surface-text-muted)]">Wide comic fallback</span>
-							<select
-								bind:value={editForm.comic_spread_fallback}
-								class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-1 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-							>
-								{#each comicSpreadFallbackOptions as option}
-									<option value={option.value} class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">{option.label}</option>
-								{/each}
-							</select>
-						</label>
-						<button
-							onclick={regenerateCover}
-							type="button"
-							disabled={regeneratingCover}
-							class="group inline-flex items-center rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-3 py-1.5 text-sm text-[var(--color-surface-text)] transition-all duration-200 ease-out hover:-translate-y-0.5 hover:bg-[var(--color-surface-600)] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-base)] disabled:opacity-50"
-						>
-							{#if regeneratingCover}
-								<svg class="mr-2 h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-									<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-									<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-								</svg>
-								Regenerating...
-							{:else}
-								<svg class="mr-2 h-4 w-4 transition-transform duration-200 ease-out group-hover:-rotate-45 group-hover:scale-110" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-								</svg>
-								Regenerate Cover
-							{/if}
-						</button>
 						<button
 							onclick={() => showMetadataProtection = true}
 							type="button"
@@ -504,6 +477,14 @@
 		previewSrc={displayCoverSrc}
 		format={coverFormat}
 		title={book.title || 'book'}
+		isComic={hasComicFile}
+		comicSpreadFallback={editForm.comic_spread_fallback}
+		onComicSpreadFallbackChange={(value) => (editForm.comic_spread_fallback = value)}
+		onRegenerateCover={regenerateCover}
+		{regeneratingCover}
+		customCover={displayCoverIsCustom}
+		onResetCover={resetCustomCover}
+		resetBusy={coverUploading}
 		onClose={() => showCoverUpload = false}
 		onSelected={stageSelectedCover}
 	/>

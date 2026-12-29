@@ -11,6 +11,7 @@ import ThemePreviewSwatch from '$lib/components/ThemePreviewSwatch.svelte';
 import SystemPanel from './SystemPanel.svelte';
 import JobsPanel from './JobsPanel.svelte';
 import OpdsPanel from './OpdsPanel.svelte';
+import RemovedBooksPanel from './RemovedBooksPanel.svelte';
 import LibraryModal from '$lib/components/LibraryModal.svelte';
 import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	
@@ -1601,7 +1602,8 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 								>
 									<option value="light">Light</option>
 									<option value="dark">Dark</option>
-									<option value="trueDark">True Black</option>
+									<option value="inverted">Extra Dark (Inverted)</option>
+									<option value="sepia">Sepia</option>
 								</select>
 							</div>
 
@@ -2155,6 +2157,12 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 					{/if}
 				</div>
 			</div>
+
+			<!-- Removed Books (Re-Import Prevention) -->
+			<RemovedBooksPanel
+				libraries={settings.libraries ?? []}
+				onScanLibraries={triggerScan}
+			/>
 
 			<!-- BookDrop -->
 			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">

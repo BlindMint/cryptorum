@@ -3,7 +3,8 @@ import {
 	bookFileName,
 	formatHasDuplicateFiles,
 	getPrimaryReadableFile,
-	getReadableBookFiles
+	getReadableBookFiles,
+	isComicFormat
 } from './book-formats';
 
 const files = [
@@ -39,5 +40,16 @@ describe('getPrimaryReadableFile', () => {
 describe('bookFileName', () => {
 	it('returns the basename', () => {
 		expect(bookFileName('/books/Nmap Official.pdf')).toBe('Nmap Official.pdf');
+	});
+});
+
+describe('isComicFormat', () => {
+	it('matches comic archive formats case-insensitively', () => {
+		expect(isComicFormat('cbz')).toBe(true);
+		expect(isComicFormat('CB7')).toBe(true);
+		expect(isComicFormat('cbr')).toBe(true);
+		expect(isComicFormat('cbt')).toBe(true);
+		expect(isComicFormat('pdf')).toBe(false);
+		expect(isComicFormat('epub')).toBe(false);
 	});
 });
