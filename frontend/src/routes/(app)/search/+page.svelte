@@ -23,6 +23,7 @@
 	import CombineBooksModal from '$lib/components/CombineBooksModal.svelte';
 	import ShelfPickerRow from '$lib/components/ShelfPickerRow.svelte';
 	import ShelfModal from '$lib/components/ShelfModal.svelte';
+	import DeleteBooksModal from '$lib/components/DeleteBooksModal.svelte';
 	import { combineSelectionError } from '$lib/utils/combine-books';
 	import BulkAddToQueueButton from '$lib/components/BulkAddToQueueButton.svelte';
 	import { trackBulkActionBar } from '$lib/stores/bulkActionBar';
@@ -879,26 +880,37 @@
 		}
 	}
 
-	async function deleteSelectedBooks() {
+	let showDeleteBooksModal = $state(false);
+	let deleteBooksError = $state('');
+
+	function deleteSelectedBooks() {
+		if (selectedBooks.size === 0 || actionInProgress) return;
+		deleteBooksError = '';
+		showDeleteBooksModal = true;
+	}
+
+	async function confirmDeleteSelectedBooks({ suppress }: { suppress: boolean }) {
 		if (selectedBooks.size === 0) return;
-		if (!confirmBulkAction({ action: 'delete', count: selectedBooks.size, destructive: true, alwaysConfirm: true })) return;
 
 		actionInProgress = true;
+		deleteBooksError = '';
 		try {
 			const res = await fetch('/api/books/bulk-delete', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ book_ids: Array.from(selectedBooks) })
+				body: JSON.stringify({ book_ids: Array.from(selectedBooks), suppress })
 			});
 
 			if (res.ok) {
+				showDeleteBooksModal = false;
 				await search(true);
 				deselectAll();
 			} else {
-				console.error('Failed to delete books');
+				deleteBooksError = (await res.text()) || 'Failed to remove selected books.';
 			}
 		} catch (error) {
 			console.error('Failed to delete books:', error);
+			deleteBooksError = 'Failed to remove selected books.';
 		} finally {
 			actionInProgress = false;
 		}
@@ -1592,6 +1604,15 @@
 		onApplied={async () => search(true)}
 	/>
 {/if}
+
+<DeleteBooksModal
+	open={showDeleteBooksModal}
+	count={selectedBooks.size}
+	busy={actionInProgress}
+	error={deleteBooksError}
+	onCancel={() => { if (!actionInProgress) showDeleteBooksModal = false; }}
+	onConfirm={confirmDeleteSelectedBooks}
+/>
 
 <style>
 	@keyframes slide-up {

@@ -25,6 +25,7 @@
 	import ShelfPickerRow from '$lib/components/ShelfPickerRow.svelte';
 	import ShelfModal from '$lib/components/ShelfModal.svelte';
 	import LibraryModal from '$lib/components/LibraryModal.svelte';
+	import DeleteBooksModal from '$lib/components/DeleteBooksModal.svelte';
 	import BulkAddToQueueButton from '$lib/components/BulkAddToQueueButton.svelte';
 	import { trackBulkActionBar } from '$lib/stores/bulkActionBar';
 	import { combineSelectionError } from '$lib/utils/combine-books';
@@ -1199,11 +1200,19 @@
 		}
 	}
 
-	async function deleteSelectedBooks() {
-		const count = selectAllMode === 'filtered' ? totalBooks : selectedBooks.size;
-		if (!confirmBulkAction({ action: 'delete', count, destructive: true, alwaysConfirm: true })) return;
+	let showDeleteBooksModal = $state(false);
+	let deleteBooksError = $state('');
 
+	function deleteSelectedBooks() {
+		const count = selectAllMode === 'filtered' ? totalBooks : selectedBooks.size;
+		if (count <= 0 || actionInProgress) return;
+		deleteBooksError = '';
+		showDeleteBooksModal = true;
+	}
+
+	async function confirmDeleteSelectedBooks({ suppress }: { suppress: boolean }) {
 		actionInProgress = true;
+		deleteBooksError = '';
 		try {
 			let res;
 			if (selectAllMode === 'filtered') {
@@ -1211,18 +1220,19 @@
 				res = await fetch('/api/books/bulk-delete-by-filter', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify(getCurrentFilterParams())
+					body: JSON.stringify({ ...getCurrentFilterParams(), suppress })
 				});
 			} else {
 				// Use individual book IDs
 				res = await fetch('/api/books/bulk-delete', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ book_ids: Array.from(selectedBooks) })
+					body: JSON.stringify({ book_ids: Array.from(selectedBooks), suppress })
 				});
 			}
 
 			if (res.ok) {
+				showDeleteBooksModal = false;
 				invalidateFilterOptionsCache();
 				await fetchBooks(true);
 				if (showFilterPanel) {
@@ -1230,10 +1240,11 @@
 				}
 				deselectAll();
 			} else {
-				console.error('Failed to delete books');
+				deleteBooksError = (await res.text()) || 'Failed to remove selected books.';
 			}
 		} catch (e) {
 			console.error('Failed to delete books:', e);
+			deleteBooksError = 'Failed to remove selected books.';
 		} finally {
 			actionInProgress = false;
 		}
@@ -2208,6 +2219,15 @@
 		onSaved={handleLibrarySaved}
 		onScan={(library) => scanLibrary(library)}
 		onRegenerateCovers={(library, mode) => regenerateLibraryCovers(library, mode)}
+	/>
+
+	<DeleteBooksModal
+		open={showDeleteBooksModal}
+		count={selectAllMode === 'filtered' ? totalBooks : selectedBooks.size}
+		busy={actionInProgress}
+		error={deleteBooksError}
+		onCancel={() => { if (!actionInProgress) showDeleteBooksModal = false; }}
+		onConfirm={confirmDeleteSelectedBooks}
 	/>
 
  <style>

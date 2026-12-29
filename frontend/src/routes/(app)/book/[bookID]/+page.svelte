@@ -9,6 +9,7 @@
 	import MetadataLookupModal from '$lib/components/MetadataLookupModal.svelte';
 	import MetadataProtectionModal from '$lib/components/MetadataProtectionModal.svelte';
 	import CoverUploadModal from '$lib/components/CoverUploadModal.svelte';
+	import DeleteBooksModal from '$lib/components/DeleteBooksModal.svelte';
 	import PathDisplay from '$lib/components/PathDisplay.svelte';
 	import ShelfPickerRow from '$lib/components/ShelfPickerRow.svelte';
 	import ShelfModal from '$lib/components/ShelfModal.svelte';
@@ -115,6 +116,8 @@
 	let hoveredRating = $state(0);
 	let showFullDescription = $state(false);
 	let deletingBook = $state(false);
+	let showDeleteBookModal = $state(false);
+	let deleteBookError = $state('');
 	let coverUploading = $state(false);
 	let showCoverUpload = $state(false);
 	let pendingCover = $state(createPendingCover());
@@ -824,24 +827,31 @@
 		showMetadataLookup = false;
 	}
 
-	async function deleteBook() {
+	function deleteBook() {
 		if (!book?.id || deletingBook) return;
-		if (!confirm(`Delete "${book.title || 'this book'}" from your library? This removes its database record and reading history.`)) return;
+		deleteBookError = '';
+		showDeleteBookModal = true;
+	}
+
+	async function confirmDeleteBook({ suppress }: { suppress: boolean }) {
+		if (!book?.id || deletingBook) return;
 		deletingBook = true;
+		deleteBookError = '';
 		try {
-			const res = await fetch(`/api/books/${book.id}`, { method: 'DELETE' });
+			const res = await fetch(`/api/books/${book.id}?suppress=${suppress ? 'true' : 'false'}`, { method: 'DELETE' });
 			if (res.ok) {
+				showDeleteBookModal = false;
 				invalidateBookCache(Number(book.id));
 				clearMetadataDraftContext();
 				await (window as any).refreshSidebar?.();
 				await goto('/library');
 			} else {
 				const errText = await res.text();
-				saveError = errText || 'Failed to delete book.';
+				deleteBookError = errText || 'Failed to remove book.';
 			}
 		} catch (e) {
 			console.error('Failed to delete book:', e);
-			saveError = 'Failed to delete book.';
+			deleteBookError = 'Failed to remove book.';
 		} finally {
 			deletingBook = false;
 		}
@@ -2234,6 +2244,16 @@
 		onSelected={stageSelectedCover}
 	/>
 {/if}
+
+<DeleteBooksModal
+	open={showDeleteBookModal}
+	count={1}
+	bookTitle={book?.title || ''}
+	busy={deletingBook}
+	error={deleteBookError}
+	onCancel={() => { if (!deletingBook) showDeleteBookModal = false; }}
+	onConfirm={confirmDeleteBook}
+/>
 
 {#if showShelfPicker}
 	<div class="fixed inset-0 z-[80] flex items-center justify-center p-4">

@@ -154,6 +154,11 @@ func (s *Scanner) ScanLibraryWithOptions(libraryID int64, paths []string, onProg
 		return 0, err
 	}
 
+	suppressedPaths, err := s.loadSuppressedPaths(libraryID)
+	if err != nil {
+		return 0, err
+	}
+
 	checkpoints, err := s.loadCheckpoints(options.JobID)
 	if err != nil {
 		return imported, err
@@ -162,6 +167,9 @@ func (s *Scanner) ScanLibraryWithOptions(libraryID int64, paths []string, onProg
 	progress.Phase = "processing"
 	emit()
 	prepare := func(ctx context.Context, file fileInventoryItem) preparedFile {
+		if suppressedPaths[file.Path] {
+			return preparedFile{file: file, fastStatus: scanStatusSuppressed}
+		}
 		if record, ok := checkpoints[file.Path]; ok && record.Status != "failed" && record.Size == file.Size && record.ModifiedNS == file.ModTimeNS {
 			if known, ok := existing[file.Path]; ok && known.IndexingComplete && known.HasMetadata && known.MissingAt == 0 && known.Size == file.Size && known.LastModified == file.ModTimeUnix {
 				return preparedFile{file: file, fastStatus: record.Status, checkpointed: true}
@@ -301,6 +309,7 @@ const (
 	scanStatusRelinked     = "relinked"
 	scanStatusMovedLibrary = "moved_library"
 	scanStatusDuplicate    = "duplicate"
+	scanStatusSuppressed   = "suppressed"
 )
 
 func (s *Scanner) extractMetadata(bookID, libraryID int64, path string) (*metadata.BookMetadata, error) {
@@ -400,6 +409,64 @@ func collectProcessableFiles(paths []string, shouldCancel ScanCancelFunc) ([]fil
 		}
 	}
 	return files, firstErr
+}
+
+func (s *Scanner) loadSuppressedPaths(libraryID int64) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT path FROM suppressed_book_file WHERE library_id = ?`, libraryID)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return map[string]bool{}, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+
+	paths := map[string]bool{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			continue
+		}
+		if p != "" {
+			paths[filepath.Clean(p)] = true
+		}
+	}
+	return paths, rows.Err()
+}
+
+func (s *Scanner) isFileSuppressed(libraryID int64, path, fullHash, legacyHash string) (bool, error) {
+	cleanPath := filepath.Clean(path)
+	var exists bool
+	var err error
+	if fullHash != "" && legacyHash != "" {
+		err = s.db.QueryRow(`
+			SELECT EXISTS(
+				SELECT 1 FROM suppressed_book_file
+				WHERE library_id = ? AND (path = ? OR file_hash IN (?, ?))
+			)
+		`, libraryID, cleanPath, fullHash, legacyHash).Scan(&exists)
+	} else if fullHash != "" {
+		err = s.db.QueryRow(`
+			SELECT EXISTS(
+				SELECT 1 FROM suppressed_book_file
+				WHERE library_id = ? AND (path = ? OR file_hash = ?)
+			)
+		`, libraryID, cleanPath, fullHash).Scan(&exists)
+	} else {
+		err = s.db.QueryRow(`
+			SELECT EXISTS(
+				SELECT 1 FROM suppressed_book_file
+				WHERE library_id = ? AND path = ?
+			)
+		`, libraryID, cleanPath).Scan(&exists)
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return false, nil
+		}
+		return false, err
+	}
+	return exists, nil
 }
 
 func (s *Scanner) loadLibraryFileInventory(libraryID int64) (map[string]existingFileRecord, error) {
@@ -737,6 +804,15 @@ func (s *Scanner) processPreparedFile(libraryID int64, value preparedFile, owner
 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return processFileResult{}, err
+	}
+
+	suppressed, err := s.isFileSuppressed(libraryID, file.Path, hashes.Full, hashes.Legacy)
+	if err != nil {
+		return processFileResult{}, err
+	}
+	if suppressed {
+		slog.Debug("Skipping suppressed book file", "path", file.Path, "hash", hashes.Full)
+		return processFileResult{Status: scanStatusSuppressed}, nil
 	}
 
 	match, hasRelinkableMatch, hasActiveDuplicate, hasActiveDuplicateInLibrary, err := s.findRelinkableChecksumMatch(libraryID, file, hashes, scanSeenAt)

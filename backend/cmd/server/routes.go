@@ -88,6 +88,7 @@ type bulkFilterRequest struct {
 	Query           string     `json:"q"`
 	FilterMode      string     `json:"filter_mode"`
 	ValueFilterMode string     `json:"value_filter_mode"`
+	Suppress        bool       `json:"suppress"`
 }
 
 func cleanFilterValues(values []string, splitComma bool) []string {
@@ -408,6 +409,13 @@ func initRoutes(r *chi.Mux) {
 				r.Put("/metadata-protection", updateLibraryMetadataProtectionHandler)
 				r.Get("/books", getLibraryBooksHandler)
 			})
+		})
+
+		// Removed / suppressed book files (re-import prevention)
+		r.Route("/suppressed-books", func(r chi.Router) {
+			r.Get("/", listSuppressedBooksHandler)
+			r.Post("/allow", bulkAllowSuppressedBooksHandler)
+			r.Delete("/{id}", allowSuppressedBookHandler)
 		})
 
 		// Shelves
@@ -1745,12 +1753,30 @@ func deleteBookHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	suppress := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("suppress")), "true") ||
+		strings.TrimSpace(r.URL.Query().Get("suppress")) == "1"
+	if !suppress && r.Body != nil {
+		var body struct {
+			Suppress bool `json:"suppress"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.Suppress {
+			suppress = true
+		}
+	}
+
 	tx, err := appDB.Begin()
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to start delete transaction")
 		return
 	}
 	defer tx.Rollback()
+
+	if suppress {
+		if err := suppressBookFilesInTx(tx, bookIDInt, "deleted"); err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to record removed book files")
+			return
+		}
+	}
 
 	coverPath, err := deleteBookInTx(tx, bookIDInt)
 	if err != nil {
@@ -1776,7 +1802,8 @@ func deleteBookHandler(w http.ResponseWriter, r *http.Request) {
 func bulkDeleteBooksHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
 	var req struct {
-		BookIDs []int64 `json:"book_ids"`
+		BookIDs  []int64 `json:"book_ids"`
+		Suppress bool    `json:"suppress"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.BookIDs) == 0 {
 		errorResponse(w, http.StatusBadRequest, "Invalid request: book_ids array is required")
@@ -1811,6 +1838,12 @@ func bulkDeleteBooksHandler(w http.ResponseWriter, r *http.Request) {
 	coverPaths := make([]string, 0, len(authorizedIDs))
 	deleted := 0
 	for _, bookID := range authorizedIDs {
+		if req.Suppress {
+			if err := suppressBookFilesInTx(tx, bookID, "deleted"); err != nil {
+				errorResponse(w, http.StatusInternalServerError, "Failed to record removed book files")
+				return
+			}
+		}
 		coverPath, err := deleteBookInTx(tx, bookID)
 		if err != nil {
 			errorResponse(w, http.StatusInternalServerError, "Failed to delete books")
@@ -1879,6 +1912,12 @@ func bulkDeleteByFilterHandler(w http.ResponseWriter, r *http.Request) {
 	coverPaths := make([]string, 0, len(bookIDs))
 	deleted := 0
 	for _, bookID := range bookIDs {
+		if req.Suppress {
+			if err := suppressBookFilesInTx(tx, bookID, "deleted"); err != nil {
+				errorResponse(w, http.StatusInternalServerError, "Failed to record removed book files")
+				return
+			}
+		}
 		coverPath, err := deleteBookInTx(tx, bookID)
 		if err != nil {
 			errorResponse(w, http.StatusInternalServerError, "Failed to delete books")
@@ -1920,7 +1959,8 @@ func bulkAddToShelfHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		BookIDs []int64 `json:"book_ids"`
+		BookIDs  []int64 `json:"book_ids"`
+		Suppress bool    `json:"suppress"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.BookIDs) == 0 {
 		errorResponse(w, http.StatusBadRequest, "Invalid request: book_ids array is required")
@@ -3452,6 +3492,12 @@ func deleteLibraryHandler(w http.ResponseWriter, r *http.Request) {
 		if coverPath != "" {
 			coverPaths = append(coverPaths, coverPath)
 		}
+	}
+
+	// Delete suppressed file records for this library
+	if _, err = tx.Exec(`DELETE FROM suppressed_book_file WHERE library_id = ?`, libraryID); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to delete removed book records")
+		return
 	}
 
 	// Delete library paths
