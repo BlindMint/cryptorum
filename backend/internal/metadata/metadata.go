@@ -75,7 +75,7 @@ func ExtractWithOptions(filePath string, options ExtractOptions) (*BookMetadata,
 		return extractPDFMetadata(filePath)
 	case "cbz", "cbr", "cb7", "cbt":
 		return extractCBXMetadata(filePath, options)
-	case "mp3", "m4a", "m4b", "flac", "ogg", "wav":
+	case "mp3", "m4a", "m4b", "flac", "ogg", "opus", "wav":
 		return extractAudioMetadata(filePath)
 	case "mobi", "azw3", "fb2", "rtf", "docx", "odt":
 		return extractMediaToolEbookMetadata(filePath)
@@ -1554,14 +1554,14 @@ func renderPDFCover(filePath string) []byte {
 	return data
 }
 
-// Audio metadata extraction
+// Audio metadata & embedded cover extraction via cryptorum-media (Blood tool)
 func extractAudioMetadata(filePath string) (*BookMetadata, error) {
-	metadata := extractFFProbeMetadata(filePath)
+	metadata, coverData := extractAudioWithMediaTool(filePath)
 	if metadata == nil {
 		metadata = extractFromFilename(filePath)
 	}
-	if !isRenderableCoverData(metadata.CoverData) {
-		metadata.CoverData = extractEmbeddedAudioCover(filePath)
+	if isRenderableCoverData(coverData) {
+		metadata.CoverData = coverData
 	}
 	if !isRenderableCoverData(metadata.CoverData) {
 		metadata.CoverData = findFolderCoverImage(filePath)
@@ -1569,93 +1569,49 @@ func extractAudioMetadata(filePath string) (*BookMetadata, error) {
 	return metadata, nil
 }
 
-func extractEmbeddedAudioCover(filePath string) []byte {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return nil
-	}
+func extractAudioWithMediaTool(filePath string) (*BookMetadata, []byte) {
 	tempDir, err := os.MkdirTemp("", "cryptorum-audio-cover-*")
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer os.RemoveAll(tempDir)
 
-	coverPath := filepath.Join(tempDir, "cover.jpg")
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpegPath, "-y", "-v", "error", "-i", filePath, "-an", "-vcodec", "mjpeg", "-frames:v", "1", coverPath)
-	if err := cmd.Run(); err != nil {
-		return nil
-	}
-	data, err := os.ReadFile(coverPath)
-	if err != nil || !isRenderableCoverData(data) {
-		return nil
-	}
-	return data
-}
-
-func extractFFProbeMetadata(filePath string) *BookMetadata {
-	if _, err := exec.LookPath("ffprobe"); err != nil {
-		return nil
+	coverPath := filepath.Join(tempDir, "cover.bin")
+	probed, err := mediatool.AudioProbe(context.Background(), filePath, coverPath)
+	if err != nil || probed == nil {
+		return nil, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", filePath)
-	output, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-
-	var parsed struct {
-		Format struct {
-			Tags map[string]string `json:"tags"`
-		} `json:"format"`
-		Streams []struct {
-			Tags map[string]string `json:"tags"`
-		} `json:"streams"`
-	}
-	if err := json.Unmarshal(output, &parsed); err != nil {
-		return nil
-	}
-
-	tags := map[string]string{}
-	// Ogg Vorbis / Opus place tags under streams[0].tags; merge stream tags first then format tags.
-	for _, stream := range parsed.Streams {
-		for key, value := range stream.Tags {
-			k := strings.ToLower(strings.TrimSpace(key))
-			if v := strings.TrimSpace(value); v != "" && tags[k] == "" {
-				tags[k] = v
-			}
+	var coverBytes []byte
+	if probed.HasCover {
+		if data, readErr := os.ReadFile(coverPath); readErr == nil && isRenderableCoverData(data) {
+			coverBytes = data
 		}
 	}
-	for key, value := range parsed.Format.Tags {
-		if v := strings.TrimSpace(value); v != "" {
-			tags[strings.ToLower(strings.TrimSpace(key))] = v
-		}
+
+	authors := []string{}
+	for _, artist := range probed.Artists {
+		authors = append(authors, splitAuthors(artist)...)
 	}
-	if len(tags) == 0 {
-		return nil
+	if len(authors) == 0 && strings.TrimSpace(probed.AlbumArtist) != "" {
+		authors = splitAuthors(probed.AlbumArtist)
 	}
 
 	metadata := &BookMetadata{
-		Authors: []string{},
-		Genres:  []string{},
-		Source:  "ffprobe",
+		Title:       firstNonEmpty(probed.Title, probed.Album),
+		Authors:     cleanStringList(authors),
+		Publisher:   strings.TrimSpace(probed.Publisher),
+		PubDate:     normalizeISODate(probed.ReleaseDate),
+		Description: strings.TrimSpace(probed.Description),
+		Genres:      splitList(probed.Genre),
+		ISBN:        strings.TrimSpace(probed.ISBN),
+		ASIN:        normalizeASIN(probed.ASIN),
+		Language:    firstListValue(probed.Language),
+		Source:      "cryptorum-media",
 	}
-	metadata.Title = firstNonEmpty(tags["title"], tags["album"])
-	author := firstNonEmpty(tags["artist"], tags["album_artist"], tags["author"], tags["composer"])
-	metadata.Authors = splitAuthors(author)
-	metadata.Publisher = tags["publisher"]
-	metadata.PubDate = normalizeISODate(firstNonEmpty(tags["date"], tags["year"]))
-	metadata.Genres = splitList(tags["genre"])
-	metadata.ISBN = firstNonEmpty(tags["isbn"], tags["isbn13"], tags["isbn10"])
-	metadata.ASIN = normalizeASIN(tags["asin"])
-	metadata.Description = firstNonEmpty(tags["description"], tags["comment"])
-	metadata.Language = tags["language"]
 
 	if metadata.Title == "" && len(metadata.Authors) == 0 && metadata.Publisher == "" && metadata.PubDate == "" {
-		return nil
+		return nil, coverBytes
 	}
 
 	filenameMetadata := extractFromFilename(filePath)
@@ -1665,7 +1621,7 @@ func extractFFProbeMetadata(filePath string) *BookMetadata {
 	if len(metadata.Authors) == 0 {
 		metadata.Authors = filenameMetadata.Authors
 	}
-	return metadata
+	return metadata, coverBytes
 }
 
 func firstNonEmpty(values ...string) string {

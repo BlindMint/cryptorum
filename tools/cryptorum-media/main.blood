@@ -1,6 +1,6 @@
 namespace cryptorum_media
 
-pub const TOOL_VERSION: str = "0.1.0"
+pub const TOOL_VERSION: str = "0.2.0"
 
 pub fn load_book_meta(path: str, data: [u8]) -> (BookMeta, Option<MediaAsset>) fails { MediaError } {
     let fmt = detect_format(path, data)
@@ -107,6 +107,12 @@ pub fn main() -> u8 {
         if cmd == "ebook-extract-text" {
             return run_ebook_extract_text(args)
         }
+        if cmd == "image-thumb" {
+            return run_image_thumb(args)
+        }
+        if cmd == "audio-probe" {
+            return run_audio_probe(args)
+        }
         std.sys.Stdio.eprintln("cryptorum-media: unknown command '$cmd'")
         print_usage()
         2
@@ -119,6 +125,8 @@ priv fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  cryptorum-media ebook-meta <input> [--cover-out <path>]")
     std.sys.Stdio.eprintln("  cryptorum-media ebook-convert <input> <output>")
     std.sys.Stdio.eprintln("  cryptorum-media ebook-extract-text <input>")
+    std.sys.Stdio.eprintln("  cryptorum-media image-thumb <input> <output> <max_w> <max_h> [--quality N]")
+    std.sys.Stdio.eprintln("  cryptorum-media audio-probe <input> [--cover-out <path>]")
 }
 
 priv fn run_ebook_meta(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -233,6 +241,111 @@ priv fn run_ebook_extract_text(args: [str]) -> u8 needs { std.sys.Fs, std.sys.St
     std.sys.Stdio.write_out(plain) catch {
         e => {
             std.sys.Stdio.eprintln("ebook-extract-text: stdout error: $e")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn run_image_thumb(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln("image-thumb requires <input> <output> <max_w> <max_h> [--quality N]")
+        return 2
+    }
+    let input_path = args[1]
+    let output_path = args[2]
+    let max_w = std.num.parse_u64(args[3]) catch {
+        _ => {
+            std.sys.Stdio.eprintln("image-thumb: invalid max_w '${args[3]}'")
+            return 2
+        }
+    }
+    let max_h = std.num.parse_u64(args[4]) catch {
+        _ => {
+            std.sys.Stdio.eprintln("image-thumb: invalid max_h '${args[4]}'")
+            return 2
+        }
+    }
+    let quality: u32 = DEFAULT_THUMB_QUALITY
+    let i: u64 = 5
+    while i < args.len() {
+        if args[i] == "--quality" && i + 1 < args.len() {
+            let parsed = std.num.parse_u64(args[i + 1]) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("image-thumb: invalid quality '${args[i + 1]}'")
+                    return 2
+                }
+            }
+            quality = parsed.to_u32()
+            i += 2
+        } else {
+            std.sys.Stdio.eprintln("image-thumb: unexpected argument '${args[i]}'")
+            return 2
+        }
+    }
+
+    let raw = std.sys.Fs.read_regular_bounded(input_path, MAX_INPUT_BYTES) catch {
+        e => {
+            std.sys.Stdio.eprintln("image-thumb: failed to read '$input_path': $e")
+            return 1
+        }
+    }
+    let out_ext = file_extension_lower(output_path)
+    let thumb = make_thumbnail_bytes(raw, max_w.to_u32(), max_h.to_u32(), out_ext, quality) catch {
+        e => {
+            std.sys.Stdio.eprintln("image-thumb: $e")
+            return 1
+        }
+    }
+    std.sys.Fs.write_atomic(output_path, thumb) catch {
+        e => {
+            std.sys.Stdio.eprintln("image-thumb: failed to write '$output_path': $e")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn run_audio_probe(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("audio-probe requires <input> [--cover-out <path>]")
+        return 2
+    }
+    let input_path = args[1]
+    let cover_out: str = ""
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--cover-out" && i + 1 < args.len() {
+            cover_out = args[i + 1]
+            i += 2
+        } else {
+            std.sys.Stdio.eprintln("audio-probe: unexpected argument '${args[i]}'")
+            return 2
+        }
+    }
+
+    let (result, cover) = probe_audio_file(input_path) catch {
+        e => {
+            std.sys.Stdio.eprintln("audio-probe: $e")
+            return 1
+        }
+    }
+    if !cover_out.is_empty() {
+        if cover is .Some(cov_bytes) {
+            if !cov_bytes.is_empty() {
+                std.sys.Fs.write_atomic(cover_out, cov_bytes) catch {
+                    e => {
+                        std.sys.Stdio.eprintln("audio-probe: failed to write cover '$cover_out': $e")
+                        return 1
+                    }
+                }
+            }
+        }
+    }
+    let json_str = std.json.encode(result)
+    std.sys.Stdio.write_out("$json_str\n") catch {
+        e => {
+            std.sys.Stdio.eprintln("audio-probe: stdout error: $e")
             return 1
         }
     }

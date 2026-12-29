@@ -84,3 +84,43 @@ esac
 		t.Fatalf("extracted text = %q", text)
 	}
 }
+
+func TestImageThumbAndAudioProbe(t *testing.T) {
+	writeFakeMediaTool(t, `
+case "$1" in
+  image-thumb)
+    printf 'thumb:%s:%s:%s' "$4" "$5" "$7" > "$3"
+    ;;
+  audio-probe)
+    if [ "${3:-}" = "--cover-out" ]; then
+      printf '\211PNG\r\n\032\n' > "$4"
+    fi
+    printf '{"title":"Hail Mary","artists":["Andy Weir"],"album_artist":"Andy Weir","album":"Audiobook","publisher":"Audible","release_date":"2021","genre":"Audiobook","description":"Space","language":"en","isbn":"","asin":"B08GB58KD5","track_number":1,"disc_number":1,"duration_seconds":123.5,"show_title":"","episode_number":0,"published_at":"","chapters":[{"title":"Ch 1","start":0,"end":123.5}],"has_cover":true}\n'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`)
+
+	thumbOut := filepath.Join(t.TempDir(), "thumb.jpg")
+	if err := ImageThumb(context.Background(), "/tmp/src.webp", thumbOut, 300, 300, 85); err != nil {
+		t.Fatalf("ImageThumb: %v", err)
+	}
+	thumbRaw, err := os.ReadFile(thumbOut)
+	if err != nil || string(thumbRaw) != "thumb:300:300:85" {
+		t.Fatalf("thumb output = %q err=%v", string(thumbRaw), err)
+	}
+
+	coverOut := filepath.Join(t.TempDir(), "cover.png")
+	probe, err := AudioProbe(context.Background(), "/tmp/book.m4b", coverOut)
+	if err != nil {
+		t.Fatalf("AudioProbe: %v", err)
+	}
+	if probe.Title != "Hail Mary" || probe.DurationSeconds != 123.5 || len(probe.Chapters) != 1 || !probe.HasCover {
+		t.Fatalf("unexpected AudioProbe result: %+v", probe)
+	}
+	if raw, err := os.ReadFile(coverOut); err != nil || len(raw) < 8 {
+		t.Fatalf("expected audio cover written, got len=%d err=%v", len(raw), err)
+	}
+}

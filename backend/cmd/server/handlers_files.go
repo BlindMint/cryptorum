@@ -23,6 +23,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/ledongthuc/pdf"
+
+	"cryptorum/internal/mediatool"
 )
 
 const (
@@ -245,11 +247,6 @@ func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
 		return err
 	}
 
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return err
-	}
-
 	tmpFile, err := os.CreateTemp(filepath.Dir(thumbPath), ".thumb-*.jpg")
 	if err != nil {
 		return err
@@ -261,23 +258,9 @@ func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), coverThumbTimeout)
 	defer cancel()
 
-	filter := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease", target, target)
-	cmd := exec.CommandContext(
-		ctx,
-		ffmpegPath,
-		"-y",
-		"-v", "error",
-		"-i", sourcePath,
-		"-vf", filter,
-		"-frames:v", "1",
-		"-f", "image2",
-		"-q:v", "4",
-		tmpPath,
-	)
-
-	if output, runErr := cmd.CombinedOutput(); runErr != nil {
+	if err := mediatool.ImageThumb(ctx, sourcePath, tmpPath, target, target, 85); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("ffmpeg thumbnail generation failed: %w: %s", runErr, strings.TrimSpace(string(output)))
+		return fmt.Errorf("thumbnail generation failed: %w", err)
 	}
 
 	if err := os.Rename(tmpPath, thumbPath); err != nil {

@@ -1,0 +1,58 @@
+namespace cryptorum_media
+
+pub const MAX_COVER_PIXELS: u64 = 100_000_000
+pub const DEFAULT_THUMB_QUALITY: u32 = 85
+
+pub fn fit_thumb_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if src_w == 0 || src_h == 0 { return (1, 1) }
+    if max_w == 0 || max_h == 0 { return (src_w, src_h) }
+    if src_w <= max_w && src_h <= max_h {
+        return (src_w, src_h)
+    }
+    let scale_w = max_w.to_f64() / src_w.to_f64()
+    let scale_h = max_h.to_f64() / src_h.to_f64()
+    let scale = if scale_w < scale_h { scale_w } else { scale_h }
+    let w = (src_w.to_f64() * scale + 0.5).to_u32()
+    let h = (src_h.to_f64() * scale + 0.5).to_u32()
+    let clamped_w = if w < 1 { 1 } else if w > max_w { max_w } else { w }
+    let clamped_h = if h < 1 { 1 } else if h > max_h { max_h } else { h }
+    (clamped_w, clamped_h)
+}
+
+pub fn make_thumbnail_bytes(data: [u8], max_w: u32, max_h: u32, out_ext: str, quality: u32) -> Vec<u8> fails { MediaError } {
+    let caps = image.Caps { max_pixels: MAX_COVER_PIXELS, max_chunks: 4096 }
+    let src = image.decode(data, caps) catch {
+        e => fail .InvalidFormat("image decode failed: $e")
+    }
+    let (dst_w, dst_h) = fit_thumb_dimensions(src.w, src.h, max_w, max_h)
+    let resized = if dst_w != src.w || dst_h != src.h {
+        image.resample(src, dst_w, dst_h, .Lanczos) catch {
+            e => fail .InvalidFormat("image resample failed: $e")
+        }
+    } else {
+        src
+    }
+    encode_image_bytes(resized, out_ext, quality)?
+}
+
+pub fn encode_image_bytes(img: image.Image, out_ext: str, quality: u32) -> Vec<u8> fails { MediaError } {
+    let ext = ascii_lower(out_ext)
+    let q = if quality < 1 { 1 } else if quality > 100 { 100 } else { quality }
+    if ext == "png" {
+        return image.png_encode(img) catch {
+            e => fail .InvalidFormat("png encode failed: $e")
+        }
+    }
+    if ext == "webp" {
+        return image.webp_encode(img) catch {
+            e => fail .InvalidFormat("webp encode failed: $e")
+        }
+    }
+    // Flatten alpha onto white background before JPEG encoding
+    let flat = image.flatten_rgba(img, 0xFFFFFF) catch {
+        e => fail .InvalidFormat("flatten rgba failed: $e")
+    }
+    image.jpeg_encode_420(flat, q) catch {
+        e => fail .InvalidFormat("jpeg encode failed: $e")
+    }
+}

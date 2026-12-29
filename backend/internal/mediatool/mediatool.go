@@ -15,7 +15,39 @@ import (
 const (
 	DefaultMetaTimeout    = 45 * time.Second
 	DefaultConvertTimeout = 5 * time.Minute
+	DefaultImageTimeout   = 30 * time.Second
+	DefaultAudioTimeout   = 30 * time.Second
 )
+
+// AudioChapter mirrors a chapter entry emitted by `cryptorum-media audio-probe`.
+type AudioChapter struct {
+	Title string  `json:"title"`
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
+// AudioProbeResult mirrors the JSON payload emitted by `cryptorum-media audio-probe`.
+type AudioProbeResult struct {
+	Title           string         `json:"title"`
+	Artists         []string       `json:"artists"`
+	AlbumArtist     string         `json:"album_artist"`
+	Album           string         `json:"album"`
+	Publisher       string         `json:"publisher"`
+	ReleaseDate     string         `json:"release_date"`
+	Genre           string         `json:"genre"`
+	Description     string         `json:"description"`
+	Language        string         `json:"language"`
+	ISBN            string         `json:"isbn"`
+	ASIN            string         `json:"asin"`
+	TrackNumber     int            `json:"track_number"`
+	DiscNumber      int            `json:"disc_number"`
+	DurationSeconds float64        `json:"duration_seconds"`
+	ShowTitle       string         `json:"show_title"`
+	EpisodeNumber   int            `json:"episode_number"`
+	PublishedAt     string         `json:"published_at"`
+	Chapters        []AudioChapter `json:"chapters"`
+	HasCover        bool           `json:"has_cover"`
+}
 
 // EbookMetaResult mirrors the JSON payload emitted by `cryptorum-media ebook-meta`.
 type EbookMetaResult struct {
@@ -151,4 +183,74 @@ func EbookExtractText(parentCtx context.Context, inputPath string) (string, erro
 		return "", fmt.Errorf("cryptorum-media ebook-extract-text failed: %s", msg)
 	}
 	return stdout.String(), nil
+}
+
+// ImageThumb generates a proportional Lanczos-resampled thumbnail (JPEG/PNG/WebP).
+func ImageThumb(parentCtx context.Context, inputPath, outputPath string, maxW, maxH, quality int) error {
+	bin, err := FindBinary()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, DefaultImageTimeout)
+	defer cancel()
+
+	if quality <= 0 {
+		quality = 85
+	}
+	cmd := exec.CommandContext(
+		ctx,
+		bin,
+		"image-thumb",
+		inputPath,
+		outputPath,
+		fmt.Sprintf("%d", maxW),
+		fmt.Sprintf("%d", maxH),
+		"--quality",
+		fmt.Sprintf("%d", quality),
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("cryptorum-media image-thumb failed: %s", msg)
+	}
+	return nil
+}
+
+// AudioProbe extracts audio metadata, duration, chapters, and optionally embedded cover art.
+func AudioProbe(parentCtx context.Context, inputPath, coverOutPath string) (*AudioProbeResult, error) {
+	bin, err := FindBinary()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, DefaultAudioTimeout)
+	defer cancel()
+
+	args := []string{"audio-probe", inputPath}
+	if strings.TrimSpace(coverOutPath) != "" {
+		args = append(args, "--cover-out", coverOutPath)
+	}
+
+	cmd := exec.CommandContext(ctx, bin, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("cryptorum-media audio-probe failed: %s", msg)
+	}
+
+	var result AudioProbeResult
+	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &result); err != nil {
+		return nil, fmt.Errorf("failed to parse cryptorum-media audio-probe JSON: %w", err)
+	}
+	return &result, nil
 }

@@ -44,7 +44,6 @@ RUN apt-get update && \
     wget \
     p7zip-full \
     libarchive-tools \
-    ffmpeg \
     poppler-utils \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 WORKDIR /app

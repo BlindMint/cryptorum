@@ -1,0 +1,390 @@
+namespace cryptorum_media
+
+priv fn make_solid_png(w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.with_capacity((w * h * 4).to_u64())
+    for _ in 0..(w * h) {
+        pixels.push(40)
+        pixels.push(120)
+        pixels.push(210)
+        pixels.push(255)
+    }
+    let img = image.Image { w: w, h: h, pixels: move pixels }
+    image.png_encode(img)?
+}
+
+priv fn push_id3_frame(mut out: std.bytes.Bytes, id: [u8; 4], payload: [u8]) {
+    out.push_bytes(id)
+    out.push_u32_be(payload.len().to_u32())
+    out.push_u16_be(0)
+    out.push_bytes(payload)
+}
+
+priv fn push_id3_text_frame(mut out: std.bytes.Bytes, id: [u8; 4], text: str) {
+    let p = std.bytes.Bytes.with_capacity(1 + text.len())
+    p.push_byte(3) // UTF-8
+    p.push_str(text)
+    push_id3_frame(mut out, id, p)
+}
+
+priv fn encode_synchsafe(n: u32) -> [u8; 4] {
+    [
+        ((n >> 21) & 0x7F).to_u8(),
+        ((n >> 14) & 0x7F).to_u8(),
+        ((n >> 7) & 0x7F).to_u8(),
+        (n & 0x7F).to_u8(),
+    ]
+}
+
+priv fn wrap_mp4_box(btype: [u8; 4], payload: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(8 + payload.len())
+    b.push_u32_be((8 + payload.len()).to_u32())
+    b.push_bytes(btype)
+    b.push_bytes(payload)
+    b.into_vec()
+}
+
+priv fn wrap_ilst_text(atom: [u8; 4], text: str) -> Vec<u8> {
+    let d = std.bytes.Bytes.with_capacity(8 + text.len())
+    d.push_u32_be(1) // UTF-8 data type
+    d.push_u32_be(0)
+    d.push_str(text)
+    let data_box = wrap_mp4_box(b"data", d)
+    wrap_mp4_box(atom, data_box)
+}
+
+test "image-thumb resizes PNG and WebP with Lanczos preserving aspect ratio" {
+    let png_80x40 = make_solid_png(80, 40)?
+    let jpg_thumb = make_thumbnail_bytes(png_80x40, 20, 20, "jpg", 85)?
+    assert sniff_image_mime(jpg_thumb) is .Some(("jpg", "image/jpeg"))
+    let decoded = image.decode(jpg_thumb, image.Caps.default())?
+    assert decoded.w == 20 && decoded.h == 10
+
+    // WebP input -> PNG thumbnail
+    let webp_src = image.webp_encode(image.decode(png_80x40, image.Caps.default())?)?
+    let png_thumb = make_thumbnail_bytes(webp_src, 40, 10, "png", 85)?
+    let decoded_png = image.decode(png_thumb, image.Caps.default())?
+    assert decoded_png.w == 20 && decoded_png.h == 10
+
+    // Smaller image is not upscaled
+    let small = make_solid_png(12, 8)?
+    let no_up = make_thumbnail_bytes(small, 300, 300, "png", 85)?
+    let decoded_small = image.decode(no_up, image.Caps.default())?
+    assert decoded_small.w == 12 && decoded_small.h == 8
+}
+
+test "audio-probe parses MP3 ID3v2.3 tags, chapters, cover, and Xing duration" {
+    let png_cov = make_solid_png(4, 4)?
+    let body = std.bytes.Bytes.new()
+    push_id3_text_frame(mut body, b"TIT2", "Project Hail Mary")
+    push_id3_text_frame(mut body, b"TPE1", "Andy Weir")
+    push_id3_text_frame(mut body, b"TALB", "Hail Mary Audiobook")
+    push_id3_text_frame(mut body, b"TPUB", "Audible Studios")
+    push_id3_text_frame(mut body, b"TDRC", "2021")
+    push_id3_text_frame(mut body, b"TCON", "(183)")
+    push_id3_text_frame(mut body, b"TRCK", "2/10")
+
+    // TXXX ASIN
+    let txxx = std.bytes.Bytes.new()
+    txxx.push_byte(3)
+    txxx.push_str("ASIN")
+    txxx.push_byte(0)
+    txxx.push_str("B08GB58KD5")
+    push_id3_frame(mut body, b"TXXX", txxx)
+
+    // APIC cover
+    let apic = std.bytes.Bytes.new()
+    apic.push_byte(0) // latin1
+    apic.push_str("image/png")
+    apic.push_byte(0)
+    apic.push_byte(3) // front cover
+    apic.push_byte(0) // empty description
+    apic.push_bytes(png_cov)
+    push_id3_frame(mut body, b"APIC", apic)
+
+    // CHAP frame with embedded TIT2
+    let chap = std.bytes.Bytes.new()
+    chap.push_str("ch1")
+    chap.push_byte(0)
+    chap.push_u32_be(0)
+    chap.push_u32_be(12000)
+    chap.push_u32_be(0xFFFFFFFF)
+    chap.push_u32_be(0xFFFFFFFF)
+    push_id3_text_frame(mut chap, b"TIT2", "Waking Up")
+    push_id3_frame(mut body, b"CHAP", chap)
+
+    let mp3 = std.bytes.Bytes.new()
+    mp3.push_bytes(b"ID3")
+    mp3.push_byte(3) // v2.3
+    mp3.push_byte(0)
+    mp3.push_byte(0)
+    mp3.push_bytes(encode_synchsafe(body.len().to_u32()))
+    mp3.push_bytes(body)
+
+    // MPEG1 Layer III, 128kbps (idx 9), 44100Hz (idx 0), stereo (mode 0)
+    // Header: FF FB 90 00, Xing at +4+32 = +36
+    mp3.push_bytes(b"\xFF\xFB\x90\x00")
+    for _ in 0..32 { mp3.push_byte(0) }
+    mp3.push_bytes(b"Xing")
+    mp3.push_u32_be(1) // frames flag
+    mp3.push_u32_be(1000) // 1000 * 1152 / 44100 = 26.122s
+    for _ in 0..64 { mp3.push_byte(0) }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/book.mp3", mp3.into_vec())?
+        let (res, cov) = probe_audio_file("/book.mp3")?
+        assert res.title == "Project Hail Mary"
+        assert res.artists.len() == 1 && res.artists[0] == "Andy Weir"
+        assert res.album == "Hail Mary Audiobook"
+        assert res.publisher == "Audible Studios"
+        assert res.release_date == "2021"
+        assert res.genre == "Audiobook"
+        assert res.track_number == 2
+        assert res.asin == "B08GB58KD5"
+        assert res.duration_seconds > 26.0 && res.duration_seconds < 26.3
+        assert res.chapters.len() == 1
+        assert res.chapters[0].title == "Waking Up"
+        assert res.chapters[0].end > 11.9 && res.chapters[0].end < 12.1
+        assert res.has_cover && cov.is_some()
+    }
+}
+
+test "audio-probe parses M4B ilst tags, cover, duration, and Nero chpl chapters" {
+    let png_cov = make_solid_png(4, 4)?
+
+    // mvhd v0: timescale=1000, duration=600000 (600.0s)
+    let mvhd_p = std.bytes.Bytes.new()
+    for _ in 0..12 { mvhd_p.push_byte(0) }
+    mvhd_p.push_u32_be(1000)
+    mvhd_p.push_u32_be(600000)
+    for _ in 0..8 { mvhd_p.push_byte(0) }
+    let mvhd_box = wrap_mp4_box(b"mvhd", mvhd_p)
+
+    // ilst children
+    let ilst_p = std.bytes.Bytes.new()
+    ilst_p.push_bytes(wrap_ilst_text([0xA9, 'n', 'a', 'm'], "Dune Messiah"))
+    ilst_p.push_bytes(wrap_ilst_text([0xA9, 'A', 'R', 'T'], "Frank Herbert"))
+    ilst_p.push_bytes(wrap_ilst_text([0xA9, 'a', 'l', 'b'], "Dune Chronicles"))
+    ilst_p.push_bytes(wrap_ilst_text([0xA9, 'd', 'a', 'y'], "1969"))
+    ilst_p.push_bytes(wrap_ilst_text(b"desc", "Paul Atreides reigns."))
+    let cov_d = std.bytes.Bytes.new()
+    cov_d.push_u32_be(14) // PNG
+    cov_d.push_u32_be(0)
+    cov_d.push_bytes(png_cov)
+    ilst_p.push_bytes(wrap_mp4_box(b"covr", wrap_mp4_box(b"data", cov_d)))
+    let ilst_box = wrap_mp4_box(b"ilst", ilst_p)
+
+    // meta (4B version+flags + ilst)
+    let meta_p = std.bytes.Bytes.new()
+    meta_p.push_u32_be(0)
+    meta_p.push_bytes(ilst_box)
+    let meta_box = wrap_mp4_box(b"meta", meta_p)
+
+    // Nero chpl v1: 2 chapters at 0s and 300s
+    let chpl_p = std.bytes.Bytes.new()
+    chpl_p.push_byte(1) // version 1
+    chpl_p.push_bytes(b"\x00\x00\x00")
+    chpl_p.push_u32_be(0) // reserved
+    chpl_p.push_byte(2) // 2 chapters
+    chpl_p.push_u64_be(0)
+    chpl_p.push_byte(8)
+    chpl_p.push_str("Prologue")
+    chpl_p.push_u64_be(3_000_000_000) // 300s in 100ns units
+    chpl_p.push_byte(9)
+    chpl_p.push_str("Chapter 1")
+    let chpl_box = wrap_mp4_box(b"chpl", chpl_p)
+
+    let udta_p = std.bytes.Bytes.new()
+    udta_p.push_bytes(meta_box)
+    udta_p.push_bytes(chpl_box)
+    let udta_box = wrap_mp4_box(b"udta", udta_p)
+
+    let moov_p = std.bytes.Bytes.new()
+    moov_p.push_bytes(mvhd_box)
+    moov_p.push_bytes(udta_box)
+    let moov_box = wrap_mp4_box(b"moov", moov_p)
+
+    let m4b = std.bytes.Bytes.new()
+    m4b.push_bytes(wrap_mp4_box(b"ftyp", b"M4B \x00\x00\x00\x00M4B "))
+    m4b.push_bytes(wrap_mp4_box(b"mdat", b"\x00\x00\x00\x00\x00\x00\x00\x00"))
+    m4b.push_bytes(moov_box)
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/audiobook.m4b", m4b.into_vec())?
+        let (res, cov) = probe_audio_file("/audiobook.m4b")?
+        assert res.title == "Dune Messiah"
+        assert res.artists.len() == 1 && res.artists[0] == "Frank Herbert"
+        assert res.album == "Dune Chronicles"
+        assert res.release_date == "1969"
+        assert res.description == "Paul Atreides reigns."
+        assert res.duration_seconds > 599.9 && res.duration_seconds < 600.1
+        assert res.chapters.len() == 2
+        assert res.chapters[0].title == "Prologue" && res.chapters[0].end == 300.0
+        assert res.chapters[1].title == "Chapter 1" && res.chapters[1].end == 600.0
+        assert res.has_cover && cov.is_some()
+    }
+}
+
+test "audio-probe parses FLAC STREAMINFO, Vorbis comments, chapters, and PICTURE" {
+    let png_cov = make_solid_png(4, 4)?
+    let flac = std.bytes.Bytes.new()
+    flac.push_bytes(b"fLaC")
+
+    // Block 0: STREAMINFO (34 bytes): sr = 44100 (0x0AC44), total_samples = 441000 (10.0s)
+    flac.push_byte(0) // not last, type 0
+    flac.push_u24_be(34)
+    for _ in 0..10 { flac.push_byte(0) }
+    // 20-bit sr=44100 (0000_1010_1100_0100_0100), 3-bit ch=1, 5-bit bps=15, 36-bit samples=441000
+    flac.push_byte(0x0A)
+    flac.push_byte(0xC4)
+    flac.push_byte(0x42)
+    flac.push_byte(0xF0)
+    flac.push_u32_be(441000)
+    for _ in 0..16 { flac.push_byte(0) }
+
+    // Block 4: VORBIS_COMMENT
+    let vc = std.bytes.Bytes.new()
+    vc.push_u32_le(4)
+    vc.push_str("test")
+    vc.push_u32_le(4)
+    let comments = ["TITLE=Symphony", "ARTIST=Beethoven", "CHAPTER001=00:00:00.000", "CHAPTER001NAME=Allegro"]
+    for c in comments {
+        vc.push_u32_le(c.len().to_u32())
+        vc.push_str(c)
+    }
+    flac.push_byte(4) // not last, type 4
+    flac.push_u24_be(vc.len().to_u32())
+    flac.push_bytes(vc)
+
+    // Block 6: PICTURE (last block = 0x80 | 6)
+    let pic = std.bytes.Bytes.new()
+    pic.push_u32_be(3) // front cover
+    pic.push_u32_be(9)
+    pic.push_str("image/png")
+    pic.push_u32_be(0) // desc
+    pic.push_u32_be(4); pic.push_u32_be(4); pic.push_u32_be(32); pic.push_u32_be(0)
+    pic.push_u32_be(png_cov.len().to_u32())
+    pic.push_bytes(png_cov)
+    flac.push_byte(0x86) // last, type 6
+    flac.push_u24_be(pic.len().to_u32())
+    flac.push_bytes(pic)
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/track.flac", flac.into_vec())?
+        let (res, cov) = probe_audio_file("/track.flac")?
+        assert res.title == "Symphony"
+        assert res.artists.len() == 1 && res.artists[0] == "Beethoven"
+        assert res.duration_seconds > 9.99 && res.duration_seconds < 10.01
+        assert res.chapters.len() == 1 && res.chapters[0].title == "Allegro"
+        assert res.has_cover && cov.is_some()
+    }
+}
+
+test "audio-probe parses WAV fmt, data duration, and LIST/INFO tags" {
+    let wav = std.bytes.Bytes.new()
+    wav.push_bytes(b"RIFF")
+    wav.push_u32_le(0) // placeholder
+    wav.push_bytes(b"WAVE")
+
+    // fmt chunk: PCM, 2ch, 44100Hz, byte_rate=176400
+    wav.push_bytes(b"fmt ")
+    wav.push_u32_le(16)
+    wav.push_u16_le(1)
+    wav.push_u16_le(2)
+    wav.push_u32_le(44100)
+    wav.push_u32_le(176400)
+    wav.push_u16_le(4)
+    wav.push_u16_le(16)
+
+    // LIST/INFO chunk
+    let info = std.bytes.Bytes.new()
+    info.push_bytes(b"INFO")
+    info.push_bytes(b"INAM"); info.push_u32_le(10); info.push_bytes(b"Field Tape")
+    info.push_bytes(b"IART"); info.push_u32_le(8); info.push_bytes(b"Narrator")
+    wav.push_bytes(b"LIST")
+    wav.push_u32_le(info.len().to_u32())
+    wav.push_bytes(info)
+
+    // data chunk: declare 882000 bytes (5.0s) - we don't even have to read it, just keep valid file size
+    // For test file compactness, use 17640 bytes (0.1s)
+    wav.push_bytes(b"data")
+    wav.push_u32_le(17640)
+    for _ in 0..17640 { wav.push_byte(0) }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/clip.wav", wav.into_vec())?
+        let (res, _) = probe_audio_file("/clip.wav")?
+        assert res.title == "Field Tape"
+        assert res.artists.len() == 1 && res.artists[0] == "Narrator"
+        assert res.duration_seconds > 0.099 && res.duration_seconds < 0.101
+    }
+}
+
+priv fn push_ogg_page(mut out: std.bytes.Bytes, granule: u64, seq: u32, payload: [u8]) {
+    out.push_bytes(b"OggS")
+    out.push_byte(0) // version
+    out.push_byte(0) // header type
+    out.push_u64_le(granule)
+    out.push_u32_le(1) // serial
+    out.push_u32_le(seq)
+    out.push_u32_le(0) // crc (unchecked for probing)
+    let segs: Vec<u8> = []
+    let rem = payload.len()
+    while rem >= 255 {
+        segs.push(255)
+        rem -= 255
+    }
+    segs.push(rem.to_u8())
+    out.push_byte(segs.len().to_u8())
+    out.push_bytes(segs)
+    out.push_bytes(payload)
+}
+
+test "audio-probe parses OGG Opus headers, Vorbis comments, base64 cover, and granule duration" {
+    let png_cov = make_solid_png(4, 4)?
+    // Build FLAC PICTURE block for METADATA_BLOCK_PICTURE
+    let pic = std.bytes.Bytes.new()
+    pic.push_u32_be(3)
+    pic.push_u32_be(9)
+    pic.push_str("image/png")
+    pic.push_u32_be(0)
+    pic.push_u32_be(4); pic.push_u32_be(4); pic.push_u32_be(32); pic.push_u32_be(0)
+    pic.push_u32_be(png_cov.len().to_u32())
+    pic.push_bytes(png_cov)
+    let pic_b64 = std.enc.base64_str(pic.into_vec(), .Standard)
+
+    // Page 0: OpusHead (19 bytes, pre_skip=312)
+    let head = std.bytes.Bytes.new()
+    head.push_bytes(b"OpusHead")
+    head.push_byte(1)
+    head.push_byte(2)
+    head.push_u16_le(312)
+    head.push_u32_le(48000)
+    head.push_u16_le(0)
+    head.push_byte(0)
+
+    // Page 1: OpusTags
+    let tags = std.bytes.Bytes.new()
+    tags.push_bytes(b"OpusTags")
+    tags.push_u32_le(4)
+    tags.push_str("test")
+    tags.push_u32_le(3)
+    let items = ["TITLE=Opus Lecture", "ARTIST=Dr. Smith", "METADATA_BLOCK_PICTURE=$pic_b64"]
+    for item in items {
+        tags.push_u32_le(item.len().to_u32())
+        tags.push_str(item)
+    }
+
+    let ogg = std.bytes.Bytes.new()
+    push_ogg_page(mut ogg, 0, 0, head)
+    push_ogg_page(mut ogg, 0, 1, tags)
+    push_ogg_page(mut ogg, 480312, 2, b"\x00\x01\x02\x03") // (480312 - 312) / 48000 = 10.0s
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/lecture.opus", ogg.into_vec())?
+        let (res, cov) = probe_audio_file("/lecture.opus")?
+        assert res.title == "Opus Lecture"
+        assert res.artists.len() == 1 && res.artists[0] == "Dr. Smith"
+        assert res.duration_seconds > 9.99 && res.duration_seconds < 10.01
+        assert res.has_cover && cov.is_some()
+    }
+}
