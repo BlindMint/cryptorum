@@ -2,6 +2,7 @@ package covers
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"strings"
 
 	"cryptorum/internal/coverprefs"
+	"cryptorum/internal/mediatool"
 )
 
 const (
@@ -110,11 +112,26 @@ func DetectExtension(data []byte) string {
 
 // ProcessCover optionally crops and re-encodes supported cover images.
 func ProcessCover(data []byte, settings Settings) ([]byte, error) {
+	return ProcessCoverWithContext(context.Background(), data, settings)
+}
+
+// ProcessCoverWithContext processes a cover image using Blood's cryptorum-media
+// (Lanczos3 resampling + native 2:3 framing / smart crop) when available,
+// falling back transparently to the pure-Go implementation otherwise.
+func ProcessCoverWithContext(ctx context.Context, data []byte, settings Settings) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
 
 	format := strings.ToLower(strings.TrimPrefix(DetectExtension(data), "."))
+	if format == "webp" && !settings.PreserveFullCover {
+		return data, nil
+	}
+
+	if processed, ok := processCoverWithMediaTool(ctx, data, format, settings); ok {
+		return processed, nil
+	}
+
 	if format == "webp" {
 		return data, nil
 	}
@@ -167,6 +184,54 @@ func ProcessCover(data []byte, settings Settings) ([]byte, error) {
 	rect := image.Rect(startX, startY, startX+targetW, startY+targetH)
 	croppedImg := cropImage(decoded, rect)
 	return encodeCover(croppedImg, format)
+}
+
+func processCoverWithMediaTool(ctx context.Context, data []byte, format string, settings Settings) ([]byte, bool) {
+	if _, err := mediatool.FindBinary(); err != nil {
+		return nil, false
+	}
+	ext := ".jpg"
+	switch format {
+	case "png", "gif":
+		ext = ".png"
+	case "webp":
+		ext = ".webp"
+	}
+
+	tmpDir, err := os.MkdirTemp("", "cryptorum-cover-proc-*")
+	if err != nil {
+		return nil, false
+	}
+	defer os.RemoveAll(tmpDir)
+
+	inPath := filepath.Join(tmpDir, "in"+DetectExtension(data))
+	outPath := filepath.Join(tmpDir, "out"+ext)
+	if err := os.WriteFile(inPath, data, 0o600); err != nil {
+		return nil, false
+	}
+
+	opts := mediatool.CoverProcessOptions{
+		PreserveFullCover:    settings.PreserveFullCover,
+		VerticalCropping:     settings.VerticalCropping,
+		HorizontalCropping:   settings.HorizontalCropping,
+		AspectRatioThreshold: settings.AspectRatioThreshold,
+		SmartCropping:        settings.SmartCropping,
+		MaxW:                 coverFrameWidth,
+		MaxH:                 coverFrameHeight,
+		Quality:              92,
+	}
+
+	if err := mediatool.DefaultImagePool().Do(ctx, func(poolCtx context.Context) error {
+		return mediatool.CoverProcess(poolCtx, inPath, outPath, opts)
+	}); err != nil {
+		return nil, false
+	}
+
+	out, err := os.ReadFile(outPath)
+	if err != nil || len(out) == 0 {
+		return nil, false
+	}
+	return out, true
 }
 
 func fitCoverToCanvas(src image.Image, maxW, maxH int) *image.NRGBA {

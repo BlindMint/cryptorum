@@ -46,7 +46,6 @@ RUN apt-get update && \
     tzdata \
     wget \
     p7zip-full \
-    libarchive-tools \
     poppler-utils \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 WORKDIR /app

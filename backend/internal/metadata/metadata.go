@@ -565,7 +565,7 @@ func extractPDFMetadata(ctx context.Context, filePath string) (*BookMetadata, er
 		metadata.SeriesNumberDisplay = filenameMetadata.SeriesNumberDisplay
 	}
 
-	metadata.CoverData = renderPDFCover(filePath)
+	metadata.CoverData = renderPDFCoverWithContext(ctx, filePath)
 	if !isRenderableCoverData(metadata.CoverData) {
 		metadata.CoverData = findFolderCoverImage(filePath)
 	}
@@ -1592,6 +1592,22 @@ func findFolderCoverImage(filePath string) []byte {
 }
 
 func renderPDFCover(filePath string) []byte {
+	return renderPDFCoverWithContext(context.Background(), filePath)
+}
+
+func renderPDFCoverWithContext(ctx context.Context, filePath string) []byte {
+	// Fast path: extract dominant embedded page-1 JPEG XObject directly via Blood's cryptorum-media.
+	if tempDir, err := os.MkdirTemp("", "cryptorum-pdf-fastcover-*"); err == nil {
+		outPath := filepath.Join(tempDir, "cover.jpg")
+		if err := mediatool.PdfCover(ctx, filePath, outPath); err == nil {
+			if data, readErr := os.ReadFile(outPath); readErr == nil && isRenderableCoverData(data) {
+				_ = os.RemoveAll(tempDir)
+				return data
+			}
+		}
+		_ = os.RemoveAll(tempDir)
+	}
+
 	if _, err := exec.LookPath("pdftoppm"); err != nil {
 		return nil
 	}

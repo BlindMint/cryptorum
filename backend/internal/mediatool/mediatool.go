@@ -89,14 +89,31 @@ type ArchiveListResult struct {
 }
 
 type batchRequest struct {
-	Op       string `json:"op"`
-	Input    string `json:"input,omitempty"`
-	Output   string `json:"output,omitempty"`
-	CoverOut string `json:"cover_out,omitempty"`
-	Entry    string `json:"entry,omitempty"`
-	MaxW     int    `json:"max_w,omitempty"`
-	MaxH     int    `json:"max_h,omitempty"`
-	Quality  int    `json:"quality,omitempty"`
+	Op                   string  `json:"op"`
+	Input                string  `json:"input,omitempty"`
+	Output               string  `json:"output,omitempty"`
+	CoverOut             string  `json:"cover_out,omitempty"`
+	Entry                string  `json:"entry,omitempty"`
+	MaxW                 int     `json:"max_w,omitempty"`
+	MaxH                 int     `json:"max_h,omitempty"`
+	Quality              int     `json:"quality,omitempty"`
+	PreserveFullCover    *bool   `json:"preserve_full_cover,omitempty"`
+	VerticalCropping     *bool   `json:"vertical_cropping,omitempty"`
+	HorizontalCropping   *bool   `json:"horizontal_cropping,omitempty"`
+	SmartCropping        *bool   `json:"smart_cropping,omitempty"`
+	AspectRatioThreshold float64 `json:"aspect_ratio_threshold,omitempty"`
+}
+
+// CoverProcessOptions mirrors cryptorum-media cover-process settings.
+type CoverProcessOptions struct {
+	PreserveFullCover    bool
+	VerticalCropping     bool
+	HorizontalCropping   bool
+	AspectRatioThreshold float64
+	SmartCropping        bool
+	MaxW                 int
+	MaxH                 int
+	Quality              int
 }
 
 type batchResponse struct {
@@ -240,6 +257,159 @@ func (c *BatchClient) call(req batchRequest) (*batchResponse, error) {
 		return &resp, nil
 	}
 	return nil, fmt.Errorf("cryptorum-media batch worker failed after restart")
+}
+
+// BatchPool maintains a small bounded pool of persistent `cryptorum-media batch` workers
+// for low-latency on-the-fly operations (such as HTTP cover thumbnailing).
+type BatchPool struct {
+	mu      sync.Mutex
+	size    int
+	created int
+	closed  bool
+	idle    chan *BatchClient
+}
+
+// NewBatchPool creates a lazily populated pool of up to size persistent BatchClient workers.
+func NewBatchPool(size int) *BatchPool {
+	if size < 1 {
+		size = 1
+	}
+	return &BatchPool{
+		size: size,
+		idle: make(chan *BatchClient, size),
+	}
+}
+
+func (p *BatchPool) acquire(ctx context.Context) (*BatchClient, error) {
+	if p == nil {
+		return nil, fmt.Errorf("nil batch pool")
+	}
+	select {
+	case c := <-p.idle:
+		if c != nil {
+			return c, nil
+		}
+	default:
+	}
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, fmt.Errorf("batch pool is closed")
+	}
+	canSpawn := p.created < p.size
+	if canSpawn {
+		p.created++
+	}
+	p.mu.Unlock()
+
+	if canSpawn {
+		c, err := NewBatchClient()
+		if err != nil {
+			p.mu.Lock()
+			p.created--
+			p.mu.Unlock()
+			return nil, err
+		}
+		return c, nil
+	}
+
+	select {
+	case c := <-p.idle:
+		if c == nil {
+			return nil, fmt.Errorf("batch pool is closed")
+		}
+		return c, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (p *BatchPool) release(c *BatchClient) {
+	if p == nil || c == nil {
+		return
+	}
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		_ = c.Close()
+		return
+	}
+	select {
+	case p.idle <- c:
+	default:
+		_ = c.Close()
+	}
+}
+
+// Do runs fn with a pooled BatchClient attached to ctx. If a BatchClient is already
+// present on ctx, it reuses that client directly. If spawning a pooled worker fails,
+// fn still runs with the original ctx so direct CLI fallback works seamlessly.
+func (p *BatchPool) Do(ctx context.Context, fn func(context.Context) error) error {
+	if BatchClientFromContext(ctx) != nil || p == nil {
+		return fn(ctx)
+	}
+	client, err := p.acquire(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fn(ctx)
+	}
+	defer p.release(client)
+	return fn(WithBatchClient(ctx, client))
+}
+
+// Close shuts down all idle workers in the pool.
+func (p *BatchPool) Close() error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	p.mu.Unlock()
+
+	for {
+		select {
+		case c := <-p.idle:
+			if c != nil {
+				_ = c.Close()
+			}
+		default:
+			return nil
+		}
+	}
+}
+
+var (
+	defaultImagePoolMu sync.Mutex
+	defaultImagePool   *BatchPool
+)
+
+// DefaultImagePool returns the shared persistent worker pool for on-the-fly image operations.
+func DefaultImagePool() *BatchPool {
+	defaultImagePoolMu.Lock()
+	defer defaultImagePoolMu.Unlock()
+	if defaultImagePool == nil {
+		defaultImagePool = NewBatchPool(3)
+	}
+	return defaultImagePool
+}
+
+// CloseDefaultPools cleanly terminates any shared persistent BatchPool workers.
+func CloseDefaultPools() {
+	defaultImagePoolMu.Lock()
+	pool := defaultImagePool
+	defaultImagePool = nil
+	defaultImagePoolMu.Unlock()
+	if pool != nil {
+		_ = pool.Close()
+	}
 }
 
 // FindBinary locates the `cryptorum-media` executable built from Blood.
@@ -441,6 +611,127 @@ func ImageThumb(parentCtx context.Context, inputPath, outputPath string, maxW, m
 			msg = err.Error()
 		}
 		return fmt.Errorf("cryptorum-media image-thumb failed: %s", msg)
+	}
+	return nil
+}
+
+// CoverProcess normalizes, frames (native 2:3 bounds with Lanczos3), or smart-crops a cover image.
+func CoverProcess(parentCtx context.Context, inputPath, outputPath string, opts CoverProcessOptions) error {
+	maxW := opts.MaxW
+	if maxW <= 0 {
+		maxW = 1200
+	}
+	maxH := opts.MaxH
+	if maxH <= 0 {
+		maxH = 1800
+	}
+	quality := opts.Quality
+	if quality <= 0 {
+		quality = 92
+	}
+	threshold := opts.AspectRatioThreshold
+	if threshold <= 0 {
+		threshold = 2.5
+	}
+
+	if batch := BatchClientFromContext(parentCtx); batch != nil {
+		preserve := opts.PreserveFullCover
+		vcrop := opts.VerticalCropping
+		hcrop := opts.HorizontalCropping
+		smart := opts.SmartCropping
+		resp, err := batch.call(batchRequest{
+			Op:                   "cover-process",
+			Input:                inputPath,
+			Output:               outputPath,
+			MaxW:                 maxW,
+			MaxH:                 maxH,
+			Quality:              quality,
+			PreserveFullCover:    &preserve,
+			VerticalCropping:     &vcrop,
+			HorizontalCropping:   &hcrop,
+			SmartCropping:        &smart,
+			AspectRatioThreshold: threshold,
+		})
+		if err == nil {
+			if !resp.OK {
+				return fmt.Errorf("cryptorum-media cover-process failed: %s", resp.Error)
+			}
+			return nil
+		}
+	}
+
+	bin, err := FindBinary()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, DefaultImageTimeout)
+	defer cancel()
+
+	args := []string{
+		"cover-process",
+		inputPath,
+		outputPath,
+		"--max-w", fmt.Sprintf("%d", maxW),
+		"--max-h", fmt.Sprintf("%d", maxH),
+		"--quality", fmt.Sprintf("%d", quality),
+		"--aspect-threshold", fmt.Sprintf("%.4f", threshold),
+	}
+	if !opts.PreserveFullCover {
+		args = append(args, "--no-preserve-full")
+	}
+	if !opts.VerticalCropping {
+		args = append(args, "--no-vertical-crop")
+	}
+	if !opts.HorizontalCropping {
+		args = append(args, "--no-horizontal-crop")
+	}
+	if !opts.SmartCropping {
+		args = append(args, "--no-smart-crop")
+	}
+
+	cmd := exec.CommandContext(ctx, bin, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("cryptorum-media cover-process failed: %s", msg)
+	}
+	return nil
+}
+
+// PdfCover extracts a dominant embedded JPEG cover image from page 1 of a PDF if present.
+func PdfCover(parentCtx context.Context, inputPath, outputPath string) error {
+	if batch := BatchClientFromContext(parentCtx); batch != nil {
+		resp, err := batch.call(batchRequest{Op: "pdf-cover", Input: inputPath, Output: outputPath})
+		if err == nil {
+			if !resp.OK {
+				return fmt.Errorf("cryptorum-media pdf-cover failed: %s", resp.Error)
+			}
+			return nil
+		}
+	}
+
+	bin, err := FindBinary()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, DefaultPdfTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, bin, "pdf-cover", inputPath, outputPath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("cryptorum-media pdf-cover failed: %s", msg)
 	}
 	return nil
 }

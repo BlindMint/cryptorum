@@ -24,6 +24,7 @@ import (
 	"cryptorum/internal/auth"
 	"cryptorum/internal/config"
 	"cryptorum/internal/db"
+	"cryptorum/internal/mediatool"
 	"cryptorum/internal/scanner"
 	"cryptorum/internal/watcher"
 )
@@ -193,8 +194,10 @@ func main() {
 
 	if err := server.Shutdown(ctx); err != nil {
 		slog.Error("Server shutdown failed", "error", err)
+		mediatool.CloseDefaultPools()
 		os.Exit(1)
 	}
+	mediatool.CloseDefaultPools()
 
 	slog.Info("Server stopped gracefully")
 }

@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/ledongthuc/pdf"
 
 	"cryptorum/internal/mediatool"
 )
@@ -266,7 +265,9 @@ func generateCoverThumb(parentCtx context.Context, sourcePath, thumbPath string,
 	ctx, cancel := context.WithTimeout(baseCtx, coverThumbTimeout)
 	defer cancel()
 
-	if err := mediatool.ImageThumb(ctx, sourcePath, tmpPath, target, target, 85); err != nil {
+	if err := mediatool.DefaultImagePool().Do(ctx, func(poolCtx context.Context) error {
+		return mediatool.ImageThumb(poolCtx, sourcePath, tmpPath, target, target, 85)
+	}); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("thumbnail generation failed: %w", err)
 	}
@@ -538,13 +539,21 @@ func countPdfPages(filePath string) (int, error) {
 	if meta, err := mediatool.PdfMeta(context.Background(), filePath); err == nil && meta != nil && meta.PageCount > 0 {
 		return meta.PageCount, nil
 	}
-	file, reader, err := pdf.Open(filePath)
-	if err != nil {
-		return 0, err
+	if pdfinfoPath, err := exec.LookPath("pdfinfo"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		out, runErr := exec.CommandContext(ctx, pdfinfoPath, filePath).Output()
+		if runErr == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				if strings.HasPrefix(line, "Pages:") {
+					if n, parseErr := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Pages:"))); parseErr == nil && n > 0 {
+						return n, nil
+					}
+				}
+			}
+		}
 	}
-	defer file.Close()
-
-	return reader.NumPage(), nil
+	return 0, fmt.Errorf("failed to count PDF pages for %s", filepath.Base(filePath))
 }
 
 func selectBookFileByFormat(bookID int64, preferredFormat string) (string, string, error) {

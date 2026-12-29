@@ -56,3 +56,265 @@ pub fn encode_image_bytes(img: image.Image, out_ext: str, quality: u32) -> Vec<u
         e => fail .InvalidFormat("jpeg encode failed: $e")
     }
 }
+
+@derive(Copy)
+pub struct CoverProcessOptions {
+    pub preserve_full_cover: bool = true
+    pub vertical_cropping: bool = true
+    pub horizontal_cropping: bool = true
+    pub aspect_ratio_threshold: f64 = 2.5
+    pub smart_cropping: bool = true
+    pub max_w: u32 = 1200
+    pub max_h: u32 = 1800
+    pub quality: u32 = 92
+}
+
+pub fn fit_canvas_to_target_aspect(fit_w: u32, fit_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if fit_w == 0 || fit_h == 0 || max_w == 0 || max_h == 0 {
+        return (max_w, max_h)
+    }
+    let lhs = fit_w.to_u64() * max_h.to_u64()
+    let rhs = fit_h.to_u64() * max_w.to_u64()
+    if lhs >= rhs {
+        let cw = fit_w
+        let ch_raw = (fit_w.to_f64() * max_h.to_f64() / max_w.to_f64() + 0.5).to_u32()
+        let ch = if ch_raw < fit_h { fit_h } else if ch_raw > max_h { max_h } else { ch_raw }
+        return (cw, ch)
+    }
+    let ch = fit_h
+    let cw_raw = (fit_h.to_f64() * max_w.to_f64() / max_h.to_f64() + 0.5).to_u32()
+    let cw = if cw_raw < fit_w { fit_w } else if cw_raw > max_w { max_w } else { cw_raw }
+    (cw, ch)
+}
+
+pub fn process_cover_bytes(data: [u8], out_ext: str, opts: CoverProcessOptions) -> Vec<u8> fails { MediaError } {
+    if data.is_empty() { return [] }
+    let ext = if out_ext.is_empty() {
+        match sniff_image_mime(data) {
+            .Some((e, _)) => e
+            .None => "jpg"
+        }
+    } else {
+        ascii_lower(out_ext)
+    }
+    if ext == "webp" && sniff_image_mime(data) is .Some(("webp", _)) && !opts.preserve_full_cover {
+        return data.to_vec()
+    }
+
+    let caps = image.Caps { max_pixels: MAX_COVER_PIXELS, max_chunks: 4096 }
+    let src = image.decode(data, caps) catch {
+        e => fail .InvalidFormat("cover decode failed: $e")
+    }
+    if src.w == 0 || src.h == 0 {
+        return data.to_vec()
+    }
+
+    let max_w = if opts.max_w == 0 { 1200 } else { opts.max_w }
+    let max_h = if opts.max_h == 0 { 1800 } else { opts.max_h }
+    let quality = if opts.quality == 0 { 92 } else { opts.quality }
+    let threshold = if opts.aspect_ratio_threshold <= 0.0 { 2.5 } else { opts.aspect_ratio_threshold }
+
+    if opts.preserve_full_cover {
+        let (fit_w, fit_h) = fit_thumb_dimensions(src.w, src.h, max_w, max_h)
+        let (canvas_w, canvas_h) = fit_canvas_to_target_aspect(fit_w, fit_h, max_w, max_h)
+        let (bg_r, bg_g, bg_b) = sample_cover_average_rgb(src)
+        let scaled = if fit_w != src.w || fit_h != src.h {
+            image.resample(src, fit_w, fit_h, .Lanczos) catch {
+                e => fail .InvalidFormat("cover resample failed: $e")
+            }
+        } else {
+            src
+        }
+        let canvas = composite_centered(move scaled, canvas_w, canvas_h, bg_r, bg_g, bg_b)
+        return encode_image_bytes(canvas, ext, quality)?
+    }
+
+    let target_w = src.w
+    let target_h = src.h
+    let start_x: u32 = 0
+    let start_y: u32 = 0
+    let cropped = false
+
+    let h_over_w = src.h.to_f64() / src.w.to_f64()
+    let w_over_h = src.w.to_f64() / src.h.to_f64()
+
+    if opts.vertical_cropping && h_over_w > threshold {
+        let th = (src.w.to_f64() * threshold).to_u32()
+        if th > 0 && th < src.h {
+            target_h = th
+            if opts.smart_cropping {
+                start_y = find_cover_crop_y(src, target_h)
+            }
+            if start_y + target_h > src.h {
+                start_y = src.h - target_h
+            }
+            cropped = true
+        }
+    } else if opts.horizontal_cropping && w_over_h > threshold {
+        let tw = (src.h.to_f64() * threshold).to_u32()
+        if tw > 0 && tw < src.w {
+            target_w = tw
+            if opts.smart_cropping {
+                start_x = find_cover_crop_x(src, target_w)
+            }
+            if start_x + target_w > src.w {
+                start_x = src.w - target_w
+            }
+            cropped = true
+        }
+    }
+
+    if !cropped {
+        return data.to_vec()
+    }
+
+    let out_img = crop_rgba_image(src, start_x, start_y, target_w, target_h)
+    encode_image_bytes(out_img, ext, quality)?
+}
+
+priv fn sample_cover_average_rgb(img: image.Image) -> (u8, u8, u8) {
+    if img.w == 0 || img.h == 0 { return (24, 24, 24) }
+    let sum_r: u64 = 0
+    let sum_g: u64 = 0
+    let sum_b: u64 = 0
+    let count: u64 = 0
+    let denom_x: u64 = 7
+    let denom_y: u64 = 7
+    let wm1 = (img.w - 1).to_u64()
+    let hm1 = (img.h - 1).to_u64()
+    for sy in 0..8 {
+        let py = (sy * hm1) / denom_y
+        for sx in 0..8 {
+            let px = (sx * wm1) / denom_x
+            let off = (py * img.w.to_u64() + px) * 4
+            if off + 2 < img.pixels.len() {
+                sum_r += img.pixels[off].to_u64()
+                sum_g += img.pixels[off + 1].to_u64()
+                sum_b += img.pixels[off + 2].to_u64()
+                count += 1
+            }
+        }
+    }
+    if count == 0 { return (24, 24, 24) }
+    let avg_r = (sum_r / count).to_f64()
+    let avg_g = (sum_g / count).to_f64()
+    let avg_b = (sum_b / count).to_f64()
+    // Blend 18% toward dark neutral (18, 18, 18) matching backend/internal/covers
+    let r = (avg_r * 0.82 + 18.0 * 0.18).to_u8()
+    let g = (avg_g * 0.82 + 18.0 * 0.18).to_u8()
+    let b = (avg_b * 0.82 + 18.0 * 0.18).to_u8()
+    (r, g, b)
+}
+
+priv fn composite_centered(move src: image.Image, canvas_w: u32, canvas_h: u32, bg_r: u8, bg_g: u8, bg_b: u8) -> image.Image {
+    if src.w == canvas_w && src.h == canvas_h {
+        return src
+    }
+    let total_px = canvas_w.to_u64() * canvas_h.to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity(total_px * 4)
+    for _ in 0..total_px {
+        pixels.push(bg_r)
+        pixels.push(bg_g)
+        pixels.push(bg_b)
+        pixels.push(255)
+    }
+    let off_x = if canvas_w > src.w { (canvas_w - src.w) / 2 } else { 0 }
+    let off_y = if canvas_h > src.h { (canvas_h - src.h) / 2 } else { 0 }
+    let copy_w = if src.w < canvas_w { src.w } else { canvas_w }
+    let copy_h = if src.h < canvas_h { src.h } else { canvas_h }
+    for y in 0..copy_h {
+        let src_row = y.to_u64() * src.w.to_u64() * 4
+        let dst_row = (y + off_y).to_u64() * canvas_w.to_u64() * 4 + off_x.to_u64() * 4
+        for x in 0..copy_w {
+            let si = src_row + x.to_u64() * 4
+            let di = dst_row + x.to_u64() * 4
+            let sa = src.pixels[si + 3].to_u64()
+            if sa == 255 {
+                pixels[di] = src.pixels[si]
+                pixels[di + 1] = src.pixels[si + 1]
+                pixels[di + 2] = src.pixels[si + 2]
+                pixels[di + 3] = 255
+            } else if sa > 0 {
+                let inv = 255 - sa
+                pixels[di] = ((src.pixels[si].to_u64() * sa + bg_r.to_u64() * inv) / 255).to_u8()
+                pixels[di + 1] = ((src.pixels[si + 1].to_u64() * sa + bg_g.to_u64() * inv) / 255).to_u8()
+                pixels[di + 2] = ((src.pixels[si + 2].to_u64() * sa + bg_b.to_u64() * inv) / 255).to_u8()
+                pixels[di + 3] = 255
+            }
+        }
+    }
+    image.Image { w: canvas_w, h: canvas_h, pixels: move pixels }
+}
+
+priv fn crop_rgba_image(src: image.Image, start_x: u32, start_y: u32, target_w: u32, target_h: u32) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity(target_w.to_u64() * target_h.to_u64() * 4)
+    for y in 0..target_h {
+        let src_row = (start_y + y).to_u64() * src.w.to_u64() * 4 + start_x.to_u64() * 4
+        for x in 0..target_w {
+            let si = src_row + x.to_u64() * 4
+            pixels.push(src.pixels[si])
+            pixels.push(src.pixels[si + 1])
+            pixels.push(src.pixels[si + 2])
+            pixels.push(src.pixels[si + 3])
+        }
+    }
+    image.Image { w: target_w, h: target_h, pixels: move pixels }
+}
+
+priv fn rgb_delta_u32(r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> u32 {
+    let dr = if r1 > r2 { (r1 - r2).to_u32() } else { (r2 - r1).to_u32() }
+    let dg = if g1 > g2 { (g1 - g2).to_u32() } else { (g2 - g1).to_u32() }
+    let db = if b1 > b2 { (b1 - b2).to_u32() } else { (b2 - b1).to_u32() }
+    dr + dg + db
+}
+
+priv fn find_cover_crop_y(img: image.Image, target_h: u32) -> u32 {
+    if img.h <= target_h { return 0 }
+    let limit = img.h - target_h
+    let step = if img.w / 8 > 0 { img.w / 8 } else { 1 }
+    for y in 0..=limit {
+        let row_off = y.to_u64() * img.w.to_u64() * 4
+        let br = img.pixels[row_off]
+        let bg = img.pixels[row_off + 1]
+        let bb = img.pixels[row_off + 2]
+        let x: u32 = 0
+        while x < img.w {
+            let off = row_off + x.to_u64() * 4
+            // 9000 in 16-bit RGBA (~9000/257 ≈ 35 in 8-bit RGB)
+            if rgb_delta_u32(br, bg, bb, img.pixels[off], img.pixels[off + 1], img.pixels[off + 2]) > 35 {
+                return y
+            }
+            x += step
+        }
+        let last_off = row_off + (img.w - 1).to_u64() * 4
+        if rgb_delta_u32(br, bg, bb, img.pixels[last_off], img.pixels[last_off + 1], img.pixels[last_off + 2]) > 35 {
+            return y
+        }
+    }
+    0
+}
+
+priv fn find_cover_crop_x(img: image.Image, target_w: u32) -> u32 {
+    if img.w <= target_w { return 0 }
+    let limit = img.w - target_w
+    let step = if img.h / 8 > 0 { img.h / 8 } else { 1 }
+    for x in 0..=limit {
+        let base_off = x.to_u64() * 4
+        let br = img.pixels[base_off]
+        let bg = img.pixels[base_off + 1]
+        let bb = img.pixels[base_off + 2]
+        let y: u32 = 0
+        while y < img.h {
+            let off = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4
+            if rgb_delta_u32(br, bg, bb, img.pixels[off], img.pixels[off + 1], img.pixels[off + 2]) > 35 {
+                return x
+            }
+            y += step
+        }
+        let last_off = ((img.h - 1).to_u64() * img.w.to_u64() + x.to_u64()) * 4
+        if rgb_delta_u32(br, bg, bb, img.pixels[last_off], img.pixels[last_off + 1], img.pixels[last_off + 2]) > 35 {
+            return x
+        }
+    }
+    0
+}
