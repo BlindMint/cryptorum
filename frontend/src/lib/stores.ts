@@ -36,7 +36,12 @@ function createGridSizeStore() {
 			if (browser) {
 				const stored = localStorage.getItem('gridSize');
 				if (stored !== null) {
-					set(JSON.parse(stored));
+					try {
+						const parsed = Number(JSON.parse(stored));
+						if (Number.isFinite(parsed) && parsed > 0) set(parsed);
+					} catch {
+						// Ignore corrupted localStorage value.
+					}
 				}
 			}
 		}
@@ -74,8 +79,12 @@ function createGridScaleStore() {
 			if (browser) {
 				const stored = localStorage.getItem('gridScale');
 				if (stored !== null) {
-					persist(JSON.parse(stored));
-					return;
+					try {
+						persist(JSON.parse(stored));
+						return;
+					} catch {
+						// Ignore corrupted localStorage value and restore default.
+					}
 				}
 			}
 			set(DEFAULT_GRID_SCALE);
@@ -155,7 +164,11 @@ function createShowFormatOnCoverStore() {
 			if (browser) {
 				const stored = localStorage.getItem('showFormatOnCover');
 				if (stored !== null) {
-					set(JSON.parse(stored));
+					try {
+						set(Boolean(JSON.parse(stored)));
+					} catch {
+						// Ignore corrupted localStorage value.
+					}
 				}
 			}
 		}
@@ -228,7 +241,11 @@ function createNotificationVisualIndicatorStore() {
 			if (browser) {
 				const stored = localStorage.getItem('notificationVisualIndicator');
 				if (stored !== null) {
-					set(JSON.parse(stored));
+					try {
+						set(Boolean(JSON.parse(stored)));
+					} catch {
+						// Ignore corrupted localStorage value.
+					}
 				}
 			}
 		}
@@ -486,6 +503,15 @@ function createAppActivityStore() {
 					fetch('/api/notifications?limit=20&summary=1', { cache: 'no-store' }),
 					fetch('/api/jobs?status=queued,running,cancelling,pausing,paused&limit=100&summary=1', { cache: 'no-store' })
 				]);
+
+				if (notificationsRes.status === 401 || jobsRes.status === 401) {
+					if (timer) {
+						window.clearTimeout(timer);
+						timer = null;
+					}
+					update((state) => ({ ...state, loading: false, error: null }));
+					return;
+				}
 
 				let notifications = latestState.notifications;
 				let activeJobs = latestState.activeJobs.filter(job => job.id > 0);

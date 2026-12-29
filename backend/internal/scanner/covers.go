@@ -71,6 +71,13 @@ func (s *Scanner) RegenerateCoversForLibrary(libraryID int64, missingOnly bool, 
 			continue
 		}
 
+		if s.isCoverProtected(candidate.bookID) {
+			if progress != nil {
+				progress(i+1, updated, failed, total)
+			}
+			continue
+		}
+
 		newCoverPath, err := covers.SaveCoverBytes(s.coversPath, candidate.bookID, processed)
 		if err != nil || newCoverPath == "" {
 			failed++
@@ -89,6 +96,7 @@ func (s *Scanner) RegenerateCoversForLibrary(libraryID int64, missingOnly bool, 
 			continue
 		}
 
+		s.removeCoverThumbs(candidate.bookID)
 		updated++
 		if progress != nil {
 			progress(i+1, updated, failed, total)
@@ -123,7 +131,7 @@ func (s *Scanner) coverCandidates(libraryID int64, missingOnly bool) ([]coverCan
 		       COALESCE(l.comic_spread_fallback, 'inherit')
 		FROM book b
 		JOIN library l ON b.library_id = l.id
-		JOIN book_file bf ON b.id = bf.book_id
+		JOIN book_file bf ON b.id = bf.book_id AND bf.missing_at IS NULL
 		LEFT JOIN book_metadata bm ON b.id = bm.book_id
 	`
 	args := []any{}
@@ -131,6 +139,7 @@ func (s *Scanner) coverCandidates(libraryID int64, missingOnly bool) ([]coverCan
 		query += ` WHERE b.library_id = ?`
 		args = append(args, libraryID)
 	}
+	query += ` ORDER BY b.id ASC, bf.id ASC`
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -139,6 +148,7 @@ func (s *Scanner) coverCandidates(libraryID int64, missingOnly bool) ([]coverCan
 	defer rows.Close()
 
 	candidates := []coverCandidate{}
+	seenBooks := map[int64]bool{}
 
 	for rows.Next() {
 		var candidate coverCandidate
@@ -156,6 +166,10 @@ func (s *Scanner) coverCandidates(libraryID int64, missingOnly bool) ([]coverCan
 		); err != nil {
 			continue
 		}
+		if seenBooks[candidate.bookID] {
+			continue
+		}
+		seenBooks[candidate.bookID] = true
 
 		if (candidate.libraryProtected && candidate.metadataExists) || candidate.coverSource == "custom" ||
 			metaprotection.ParseLocked(candidate.lockedFields)[metaprotection.FieldCover] {
@@ -170,6 +184,31 @@ func (s *Scanner) coverCandidates(libraryID int64, missingOnly bool) ([]coverCan
 	}
 
 	return candidates, rows.Err()
+}
+
+func (s *Scanner) isCoverProtected(bookID int64) bool {
+	current, exists, err := metaprotection.LoadSnapshot(s.db, bookID)
+	if err != nil || !exists {
+		return false
+	}
+	if libraryProtected, err := metaprotection.LibraryProtectionEnabled(s.db, bookID); err == nil && libraryProtected {
+		return true
+	}
+	locked := metaprotection.ParseLocked(current.LockedFields)
+	return locked[metaprotection.FieldCover] || current.CoverSource == "custom"
+}
+
+func (s *Scanner) removeCoverThumbs(bookID int64) {
+	if s.coversPath == "" {
+		return
+	}
+	matches, err := filepath.Glob(filepath.Join(s.coversPath, "thumbs", fmt.Sprintf("%d-*.jpg", bookID)))
+	if err != nil {
+		return
+	}
+	for _, match := range matches {
+		_ = os.Remove(match)
+	}
 }
 
 func coverPathExists(path string) bool {

@@ -2,13 +2,17 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -259,43 +263,51 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	stats.TotalSessionMinutes /= 60
 	stats.AverageSessionMinutes /= 60
 
-	// Books by format (count distinct books, not files)
+	// Books by format (count distinct books once per primary format category)
 	rows, err := appDB.Query(`
-		SELECT format, COUNT(DISTINCT book_id) as cnt
+		SELECT
+			CASE
+				WHEN LOWER(bf.format) = 'epub' THEN 'epub'
+				WHEN LOWER(bf.format) = 'pdf' THEN 'pdf'
+				WHEN LOWER(bf.format) IN ('cbz', 'cbr', 'cb7', 'cbt') THEN 'cbx'
+				WHEN LOWER(bf.format) IN ('mp3', 'm4a', 'm4b', 'flac', 'ogg', 'wav', 'opus', 'aac') THEN 'audio'
+				ELSE 'other'
+			END AS format_group,
+			COUNT(DISTINCT bf.book_id) AS cnt
 		FROM book_file bf
 		JOIN book b ON bf.book_id = b.id
 		JOIN library l ON b.library_id = l.id
 		WHERE `+ownerClause+` AND bf.missing_at IS NULL AND `+bookCatalogAudioVisibilitySQL+`
-		GROUP BY format
+		GROUP BY format_group
 	`, ownerArgs...)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
-			var format string
+			var formatGroup string
 			var cnt int64
-			rows.Scan(&format, &cnt)
-			switch format {
+			rows.Scan(&formatGroup, &cnt)
+			switch formatGroup {
 			case "epub":
-				stats.BooksByFormat.EPUB += cnt
+				stats.BooksByFormat.EPUB = cnt
 			case "pdf":
-				stats.BooksByFormat.PDF += cnt
-			case "cbz", "cbr", "cb7":
-				stats.BooksByFormat.CBX += cnt
-			case "mp3", "m4a", "m4b", "flac", "ogg", "wav":
-				stats.BooksByFormat.Audio += cnt
+				stats.BooksByFormat.PDF = cnt
+			case "cbx":
+				stats.BooksByFormat.CBX = cnt
+			case "audio":
+				stats.BooksByFormat.Audio = cnt
 			default:
-				stats.BooksByFormat.Other += cnt
+				stats.BooksByFormat.Other = cnt
 			}
 		}
 	}
 
-	// Reading activity for last 7 days
+	// Reading activity for last 7 days (DST-safe calendar boundaries)
 	stats.ReadingActivity = make([]ActivityDay, 0, 7)
 	now := time.Now()
 	for i := 6; i >= 0; i-- {
 		day := now.AddDate(0, 0, -i)
 		dayStart := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location()).Unix()
-		dayEnd := dayStart + 86400
+		dayEnd := time.Date(day.Year(), day.Month(), day.Day()+1, 0, 0, 0, 0, day.Location()).Unix()
 
 		var sessionCount int
 		var totalSeconds int64
@@ -316,7 +328,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Tag distribution. GenreDistribution is kept as a legacy alias.
-	genreRows, _ := appDB.Query(`
+	genreRows, err := appDB.Query(`
 		SELECT COALESCE(bm.tags, '[]'), COALESCE(bm.genres, '[]')
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
@@ -324,61 +336,59 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		WHERE `+ownerClause+activeBookExists+`
 		  AND ((bm.tags IS NOT NULL AND bm.tags != '[]') OR (bm.genres IS NOT NULL AND bm.genres != '[]'))
 	`, ownerArgs...)
-	stats.TagDistribution = []GenreCount{}
+	if err != nil {
+		slog.Warn("Stats tag distribution query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
+	tagCounts := make(map[string]int64)
 	for genreRows.Next() {
 		var tagsJSON string
 		var genresJSON string
 		genreRows.Scan(&tagsJSON, &genresJSON)
 
 		for _, genre := range mergeMetadataTagLists(parseMetadataJSONList(tagsJSON), parseMetadataJSONList(genresJSON)) {
-			found := false
-			for i, existing := range stats.TagDistribution {
-				if existing.Name == genre {
-					stats.TagDistribution[i].Count++
-					found = true
-					break
-				}
-			}
-			if !found {
-				stats.TagDistribution = append(stats.TagDistribution, GenreCount{Name: genre, Count: 1})
-			}
+			tagCounts[genre]++
 		}
 	}
 	genreRows.Close()
 
-	// Sort tag distribution
-	genreSlice := stats.TagDistribution
-	for i := 0; i < len(genreSlice)-1; i++ {
-		for j := i + 1; j < len(genreSlice); j++ {
-			if genreSlice[i].Count < genreSlice[j].Count {
-				genreSlice[i], genreSlice[j] = genreSlice[j], genreSlice[i]
-			}
-		}
+	genreSlice := make([]GenreCount, 0, len(tagCounts))
+	for name, cnt := range tagCounts {
+		genreSlice = append(genreSlice, GenreCount{Name: name, Count: cnt})
 	}
+	sort.Slice(genreSlice, func(i, j int) bool {
+		if genreSlice[i].Count == genreSlice[j].Count {
+			return genreSlice[i].Name < genreSlice[j].Name
+		}
+		return genreSlice[i].Count > genreSlice[j].Count
+	})
 	if len(genreSlice) > 10 {
 		genreSlice = genreSlice[:10]
 	}
 	stats.TagDistribution = genreSlice
 	stats.GenreDistribution = stats.TagDistribution
 
-	// Author distribution
-	authorRows, _ := appDB.Query(`
+	// Author distribution (aggregate all authors after unpacking/normalizing before limiting)
+	authorRows, err := appDB.Query(`
 		SELECT bm.authors, COUNT(*) as cnt
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
 		JOIN library l ON b.library_id = l.id
 		WHERE `+ownerClause+activeBookExists+` AND bm.authors IS NOT NULL AND bm.authors != '[]'
 		GROUP BY bm.authors
-		ORDER BY cnt DESC
-		LIMIT 10
 	`, ownerArgs...)
-	stats.AuthorDistribution = []AuthorCount{}
+	if err != nil {
+		slog.Warn("Stats author distribution query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
+	authorByKey := make(map[string]*AuthorCount)
 	for authorRows.Next() {
 		var authorsJson string
 		var cnt int64
 		authorRows.Scan(&authorsJson, &cnt)
 
-		// Parse authors JSON and count individually
 		var authors []string
 		json.Unmarshal([]byte(authorsJson), &authors)
 		seenInRow := make(map[string]bool)
@@ -388,38 +398,32 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			seenInRow[key] = true
-			displayName := canonicalAuthorOptionName(author)
-			found := false
-			for i, existing := range stats.AuthorDistribution {
-				if normalizedAuthorMatchKey(existing.Name) == key {
-					stats.AuthorDistribution[i].Count += cnt
-					found = true
-					break
-				}
-			}
-			if !found {
-				stats.AuthorDistribution = append(stats.AuthorDistribution, AuthorCount{Name: displayName, Count: cnt})
+			if existing, ok := authorByKey[key]; ok {
+				existing.Count += cnt
+			} else {
+				authorByKey[key] = &AuthorCount{Name: canonicalAuthorOptionName(author), Count: cnt}
 			}
 		}
 	}
 	authorRows.Close()
 
-	// Sort and limit
-	authorSlice := stats.AuthorDistribution
-	for i := 0; i < len(authorSlice)-1; i++ {
-		for j := i + 1; j < len(authorSlice); j++ {
-			if authorSlice[i].Count < authorSlice[j].Count {
-				authorSlice[i], authorSlice[j] = authorSlice[j], authorSlice[i]
-			}
-		}
+	authorSlice := make([]AuthorCount, 0, len(authorByKey))
+	for _, entry := range authorByKey {
+		authorSlice = append(authorSlice, *entry)
 	}
+	sort.Slice(authorSlice, func(i, j int) bool {
+		if authorSlice[i].Count == authorSlice[j].Count {
+			return authorSlice[i].Name < authorSlice[j].Name
+		}
+		return authorSlice[i].Count > authorSlice[j].Count
+	})
 	if len(authorSlice) > 10 {
 		authorSlice = authorSlice[:10]
 	}
 	stats.AuthorDistribution = authorSlice
 
 	// Language distribution
-	languageRows, _ := appDB.Query(`
+	languageRows, err := appDB.Query(`
 		SELECT COALESCE(bm.language, '') as language, COUNT(*) as cnt
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
@@ -429,6 +433,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		ORDER BY cnt DESC, bm.language ASC
 		LIMIT 10
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats language distribution query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.LanguageDistribution = []CountItem{}
 	for languageRows.Next() {
 		var language string
@@ -439,12 +448,17 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	languageRows.Close()
 
 	// Page count histogram using dynamic buckets and a separate missing-page-count total.
-	pageRows, _ := appDB.Query(`
+	pageRows, err := appDB.Query(`
 		SELECT COALESCE(bm.page_count, 0)
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
 		JOIN library l ON b.library_id = l.id
 		WHERE `+ownerClause+activeBookExists, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats page count query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	var pageCounts []int64
 	var maxPageCount int64
 	for pageRows.Next() {
@@ -494,7 +508,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Session duration buckets
-	sessionRows, _ := appDB.Query(`
+	sessionRows, err := appDB.Query(`
 		SELECT
 			CASE
 				WHEN rs.active_seconds < 600 THEN '<10m'
@@ -510,6 +524,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		WHERE `+ownerClause+` AND `+bookCatalogAudioVisibilitySQL+` AND rs.activity_tracked = 1
 		GROUP BY bucket
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats session buckets query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.SessionBuckets = []CountItem{}
 	for sessionRows.Next() {
 		var bucket string
@@ -523,15 +542,20 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		return order[stats.SessionBuckets[i].Label] < order[stats.SessionBuckets[j].Label]
 	})
 
-	// Current reading streak from most recent session days
-	streakRows, _ := appDB.Query(`
-		SELECT DISTINCT date(rs.started_at, 'unixepoch') as day
+	// Current reading streak from most recent session days (resets if latest day is before yesterday)
+	streakRows, err := appDB.Query(`
+		SELECT DISTINCT date(rs.started_at, 'unixepoch', 'localtime') as day
 		FROM reading_session rs
 		JOIN book b ON rs.book_id = b.id
 		JOIN library l ON b.library_id = l.id
 		WHERE `+ownerClause+` AND `+bookCatalogAudioVisibilitySQL+`
 		ORDER BY day DESC
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats reading streak query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	var streakDays []string
 	for streakRows.Next() {
 		var day string
@@ -540,8 +564,10 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	streakRows.Close()
 	if len(streakDays) > 0 {
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		yesterday := today.AddDate(0, 0, -1)
 		current, err := time.Parse("2006-01-02", streakDays[0])
-		if err == nil {
+		if err == nil && (current.Equal(today) || current.Equal(yesterday)) {
 			streak := int64(1)
 			for i := 1; i < len(streakDays); i++ {
 				day, err := time.Parse("2006-01-02", streakDays[i])
@@ -560,7 +586,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rating distribution
-	ratingRows, _ := appDB.Query(`
+	ratingRows, err := appDB.Query(`
 		SELECT ROUND(bm.rating, 0) as rating, COUNT(*) as cnt
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
@@ -569,6 +595,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		GROUP BY ROUND(bm.rating, 0)
 		ORDER BY rating
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats rating distribution query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.RatingDistribution = []RatingCount{}
 	for ratingRows.Next() {
 		var rating float64
@@ -579,7 +610,7 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 	ratingRows.Close()
 
 	// Publication year timeline
-	yearRows, _ := appDB.Query(`
+	yearRows, err := appDB.Query(`
 		SELECT bm.pub_date, COUNT(*) as cnt
 		FROM book_metadata bm
 		JOIN book b ON bm.book_id = b.id
@@ -588,6 +619,11 @@ func GetStatsHandler(w http.ResponseWriter, r *http.Request) {
 		GROUP BY bm.pub_date
 		ORDER BY bm.pub_date
 	`, ownerArgs...)
+	if err != nil {
+		slog.Warn("Stats publication year query failed", "error", err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to load statistics")
+		return
+	}
 	stats.PubYearTimeline = []YearCount{}
 	for yearRows.Next() {
 		var pubDate string
@@ -778,21 +814,46 @@ func GetBookTextHandler(w http.ResponseWriter, r *http.Request) {
 
 	var text string
 	var lastErr error
+	matchedRequested := false
+	attemptedSupported := false
 
 	for _, file := range files {
 		format := strings.ToLower(file.Format)
 		if requestedFormat != "" && !strings.EqualFold(format, requestedFormat) {
 			continue
 		}
+		matchedRequested = true
 		filePath := translateHostPathToContainerPath(file.Path)
 		switch format {
 		case "pdf":
+			attemptedSupported = true
 			text, lastErr = extractPdfText(bookID, filePath)
 			if lastErr == nil {
 				goto success
 			}
+		case "txt", "text":
+			attemptedSupported = true
+			f, err := os.Open(filePath)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			const maxPlainTextBytes = 64 << 20
+			data, err := io.ReadAll(io.LimitReader(f, maxPlainTextBytes+1))
+			f.Close()
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if len(data) > maxPlainTextBytes {
+				lastErr = fmt.Errorf("text file exceeds 64 MB limit")
+				continue
+			}
+			text = string(data)
+			goto success
 		default:
 			if isSupportedTextBookFormat(format) {
+				attemptedSupported = true
 				result, err := ensureProcessedTextBook(bookID, filePath, format)
 				if err == nil {
 					text = result.PlainText
@@ -801,16 +862,17 @@ func GetBookTextHandler(w http.ResponseWriter, r *http.Request) {
 				lastErr = err
 				continue
 			}
-
-			data, err := os.ReadFile(filePath)
-			if err == nil && (format == "txt" || format == "text") {
-				text = string(data)
-				goto success
-			}
-			lastErr = err
 		}
 	}
 
+	if requestedFormat != "" && !matchedRequested {
+		errorResponse(w, http.StatusNotFound, "Requested format not found for book")
+		return
+	}
+	if !attemptedSupported {
+		errorResponse(w, http.StatusUnsupportedMediaType, "Book does not have a text-extractable file format")
+		return
+	}
 	if lastErr != nil {
 		errorResponse(w, http.StatusInternalServerError, fmt.Sprintf("Failed to extract text: %v", lastErr))
 		return
@@ -939,12 +1001,15 @@ func extractEpubText(filePath string) (string, error) {
 	// Build manifest map: id -> resolved path
 	manifestMap := make(map[string]string)
 	for _, item := range pkg.Manifest {
-		if strings.Contains(item.MediaType, "html") || strings.Contains(item.MediaType, "xml") {
+		if isHTMLMediaType(item.MediaType) {
 			href := item.Href
+			if unescaped, err := url.PathUnescape(href); err == nil {
+				href = unescaped
+			}
 			if opfDir != "" {
 				href = opfDir + "/" + href
 			}
-			manifestMap[item.ID] = href
+			manifestMap[item.ID] = filepath.ToSlash(filepath.Clean(href))
 		}
 	}
 
@@ -976,83 +1041,110 @@ func extractEpubText(filePath string) (string, error) {
 	return strings.Join(strings.Fields(sb.String()), " "), nil
 }
 
-// stripHTMLTags removes HTML/XML tags and script/style content
+var htmlBlockTags = map[string]bool{
+	"address": true, "article": true, "aside": true, "blockquote": true, "br": true,
+	"caption": true, "dd": true, "div": true, "dl": true, "dt": true,
+	"figcaption": true, "figure": true, "footer": true, "h1": true, "h2": true,
+	"h3": true, "h4": true, "h5": true, "h6": true, "header": true, "hr": true,
+	"li": true, "main": true, "nav": true, "ol": true, "p": true, "pre": true,
+	"section": true, "table": true, "td": true, "th": true, "title": true,
+	"tr": true, "ul": true,
+}
+
+func parseHTMLTagName(raw string) (name string, closing bool) {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "/") {
+		closing = true
+		s = strings.TrimSpace(s[1:])
+	}
+	end := 0
+	for end < len(s) {
+		c := s[end]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == ':' {
+			end++
+			continue
+		}
+		break
+	}
+	return strings.ToLower(s[:end]), closing
+}
+
+// stripHTMLTags removes HTML/XML tags, comments, and script/style blocks while
+// preserving inline word continuity and decoding all HTML entities.
 func stripHTMLTags(s string) string {
 	var result strings.Builder
 	result.Grow(len(s))
-	inTag := false
-	skipContent := false // for script/style blocks
-	i := 0
-	lower := strings.ToLower(s)
+	skipTag := ""
 
-	for i < len(s) {
-		// Check for opening script/style tag
-		if !inTag && i+7 <= len(lower) && (lower[i:i+7] == "<script" || lower[i:i+6] == "<style") {
-			skipContent = true
-			inTag = true
-			result.WriteByte(' ')
-			i++
-			continue
-		}
-		// Check for closing script/style
-		if skipContent {
-			if i+9 <= len(lower) && lower[i:i+9] == "</script>" {
-				skipContent = false
-				inTag = false
-				i += 9
-				continue
-			}
-			if i+8 <= len(lower) && lower[i:i+8] == "</style>" {
-				skipContent = false
-				inTag = false
-				i += 8
-				continue
-			}
-			i++
-			continue
-		}
-
-		c := s[i]
-		if c == '<' {
-			inTag = true
-			result.WriteByte(' ')
-		} else if c == '>' {
-			inTag = false
-		} else if !inTag {
-			// Decode basic HTML entities
-			if c == '&' && i+4 <= len(s) {
-				switch {
-				case strings.HasPrefix(s[i:], "&amp;"):
-					result.WriteByte('&')
-					i += 5
-					continue
-				case strings.HasPrefix(s[i:], "&lt;"):
-					result.WriteByte('<')
-					i += 4
-					continue
-				case strings.HasPrefix(s[i:], "&gt;"):
-					result.WriteByte('>')
-					i += 4
-					continue
-				case strings.HasPrefix(s[i:], "&nbsp;"):
-					result.WriteByte(' ')
-					i += 6
-					continue
-				case strings.HasPrefix(s[i:], "&quot;"):
-					result.WriteByte('"')
-					i += 6
-					continue
-				case strings.HasPrefix(s[i:], "&apos;"):
-					result.WriteByte('\'')
-					i += 6
+	for i := 0; i < len(s); {
+		if s[i] == '<' {
+			// HTML comment
+			if strings.HasPrefix(s[i:], "<!--") {
+				if end := strings.Index(s[i+4:], "-->"); end >= 0 {
+					i += 4 + end + 3
 					continue
 				}
+				break
 			}
-			result.WriteByte(c)
+			// Find closing '>' respecting quoted attribute values
+			gt := -1
+			var quote byte
+			for j := i + 1; j < len(s); j++ {
+				ch := s[j]
+				if quote != 0 {
+					if ch == quote {
+						quote = 0
+					}
+				} else if ch == '"' || ch == '\'' {
+					quote = ch
+				} else if ch == '>' {
+					gt = j
+					break
+				}
+			}
+			if gt == -1 {
+				break
+			}
+
+			rawTag := s[i+1 : gt]
+			name, closing := parseHTMLTagName(rawTag)
+			i = gt + 1
+
+			if skipTag != "" {
+				if closing && name == skipTag {
+					skipTag = ""
+				}
+				continue
+			}
+
+			if !closing && (name == "script" || name == "style") && !strings.HasSuffix(strings.TrimSpace(rawTag), "/") {
+				skipTag = name
+				result.WriteByte(' ')
+				continue
+			}
+
+			if htmlBlockTags[name] {
+				result.WriteByte(' ')
+			}
+			continue
 		}
-		i++
+
+		if skipTag != "" {
+			i++
+			continue
+		}
+
+		nextTag := strings.IndexByte(s[i:], '<')
+		if nextTag == -1 {
+			result.WriteString(s[i:])
+			break
+		}
+		result.WriteString(s[i : i+nextTag])
+		i += nextTag
 	}
-	return result.String()
+
+	decoded := html.UnescapeString(result.String())
+	return strings.ReplaceAll(decoded, "\u00a0", " ")
 }
 
 // extractPdfText extracts text from a PDF file, using a per-book cache when possible.
@@ -1155,7 +1247,10 @@ func extractPdfTextWithPdftotext(filePath string) (string, error) {
 		return "", err
 	}
 
-	cmd := exec.Command(pdftotextPath, "-enc", "UTF-8", "-layout", "-nopgbrk", filePath, "-")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	// Avoid -layout so multi-column PDFs extract in reading order instead of interleaving columns.
+	cmd := exec.CommandContext(ctx, pdftotextPath, "-enc", "UTF-8", "-nopgbrk", filePath, "-")
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -1179,7 +1274,9 @@ func extractPdfTextWithCalibre(filePath string) (string, error) {
 	defer os.RemoveAll(tempDir)
 
 	outputPath := filepath.Join(tempDir, "book.txt")
-	cmd := exec.Command(calibrePath, filePath, outputPath)
+	ctx, cancel := context.WithTimeout(context.Background(), calibreConvertTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, calibrePath, filePath, outputPath)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

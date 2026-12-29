@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/xml"
@@ -10,15 +11,43 @@ import (
 	"html"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/microcosm-cc/bluemonday"
 )
+
+const calibreConvertTimeout = 5 * time.Minute
+
+type keyedMutex struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func newKeyedMutex() *keyedMutex {
+	return &keyedMutex{locks: make(map[string]*sync.Mutex)}
+}
+
+func (k *keyedMutex) lock(key string) func() {
+	k.mu.Lock()
+	m, ok := k.locks[key]
+	if !ok {
+		m = &sync.Mutex{}
+		k.locks[key] = m
+	}
+	k.mu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+var processedBookLocks = newKeyedMutex()
 
 // ConversionResult is the canonical processed representation for text-first ebooks.
 type ConversionResult struct {
@@ -168,12 +197,23 @@ func ensureProcessedTextBook(bookID, filePath, format string) (*ConversionResult
 		}
 	}
 
+	unlock := processedBookLocks.lock(paths.BaseDir)
+	defer unlock()
+
+	// Re-check cache after acquiring per-book lock so concurrent callers
+	// reuse the result computed by the first request.
+	if isProcessedTextBookCacheValid(paths, filePath) {
+		result, err := loadProcessedTextBook(paths)
+		if err == nil && hasUsableProcessedContent(result) {
+			return result, nil
+		}
+	}
+
 	return processTextBookWithCalibre(bookID, filePath, format, paths)
 }
 
 func isProcessedTextBookCacheValid(paths textBookCachePaths, sourcePath string) bool {
 	requiredPaths := []string{
-		paths.NormalizedEPUB,
 		paths.HTMLCachePath,
 		paths.TextCachePath,
 		paths.TocCachePath,
@@ -191,6 +231,9 @@ func isProcessedTextBookCacheValid(paths textBookCachePaths, sourcePath string) 
 		if info.ModTime().Unix() > newestCacheModTime {
 			newestCacheModTime = info.ModTime().Unix()
 		}
+	}
+	if info, err := os.Stat(paths.NormalizedEPUB); err == nil && info.ModTime().Unix() > newestCacheModTime {
+		newestCacheModTime = info.ModTime().Unix()
 	}
 
 	sourceInfo, err := os.Stat(sourcePath)
@@ -226,12 +269,17 @@ func loadProcessedTextBook(paths textBookCachePaths) (*ConversionResult, error) 
 		_ = json.Unmarshal(data, &metadata)
 	}
 
+	epubPath := ""
+	if info, err := os.Stat(paths.NormalizedEPUB); err == nil && !info.IsDir() {
+		epubPath = paths.NormalizedEPUB
+	}
+
 	return &ConversionResult{
 		HTMLContent: string(htmlContent),
 		PlainText:   string(plainText),
 		TOC:         toc,
 		CSSPath:     paths.CSSCachePath,
-		EPUBPath:    paths.NormalizedEPUB,
+		EPUBPath:    epubPath,
 		Metadata:    metadata,
 	}, nil
 }
@@ -271,6 +319,37 @@ func processTextBookWithCalibre(bookID, filePath, format string, paths textBookC
 	return writeProcessedTextBookCache(result, paths)
 }
 
+func writeFileAtomically(targetPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
 func writeProcessedTextBookCache(result *ConversionResult, paths textBookCachePaths) (*ConversionResult, error) {
 	if !hasUsableProcessedContent(result) {
 		return nil, fmt.Errorf("converted book did not contain readable text")
@@ -279,23 +358,23 @@ func writeProcessedTextBookCache(result *ConversionResult, paths textBookCachePa
 		result.CSSPath = paths.CSSCachePath
 	}
 	if _, err := os.Stat(result.CSSPath); err != nil {
-		if writeErr := os.WriteFile(result.CSSPath, []byte("/* No preserved styles available */"), 0644); writeErr != nil {
+		if writeErr := writeFileAtomically(result.CSSPath, []byte("/* No preserved styles available */"), 0o644); writeErr != nil {
 			return nil, fmt.Errorf("failed to write CSS cache: %w", writeErr)
 		}
 	}
-	if err := os.WriteFile(paths.HTMLCachePath, []byte(result.HTMLContent), 0644); err != nil {
+	if err := writeFileAtomically(paths.HTMLCachePath, []byte(result.HTMLContent), 0o644); err != nil {
 		return nil, fmt.Errorf("failed to write HTML cache: %w", err)
 	}
-	if err := os.WriteFile(paths.TextCachePath, []byte(result.PlainText), 0644); err != nil {
+	if err := writeFileAtomically(paths.TextCachePath, []byte(result.PlainText), 0o644); err != nil {
 		return nil, fmt.Errorf("failed to write text cache: %w", err)
 	}
 	if tocData, err := json.Marshal(result.TOC); err == nil {
-		_ = os.WriteFile(paths.TocCachePath, tocData, 0644)
+		_ = writeFileAtomically(paths.TocCachePath, tocData, 0o644)
 	}
 	if metaData, err := json.Marshal(result.Metadata); err == nil {
-		_ = os.WriteFile(paths.MetaCachePath, metaData, 0644)
+		_ = writeFileAtomically(paths.MetaCachePath, metaData, 0o644)
 	}
-	if err := os.WriteFile(paths.VersionPath, []byte(processedTextBookCacheVersion), 0644); err != nil {
+	if err := writeFileAtomically(paths.VersionPath, []byte(processedTextBookCacheVersion), 0o644); err != nil {
 		return nil, fmt.Errorf("failed to write cache version: %w", err)
 	}
 
@@ -341,7 +420,9 @@ func convertBookToPlainText(filePath string) (string, error) {
 	defer os.RemoveAll(tempDir)
 
 	outputPath := filepath.Join(tempDir, "book.txt")
-	cmd := exec.Command(calibrePath, filePath, outputPath)
+	ctx, cancel := context.WithTimeout(context.Background(), calibreConvertTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, calibrePath, filePath, outputPath)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -380,15 +461,30 @@ func plainTextToHTML(text string) string {
 }
 
 func convertWithCalibre(filePath, outputEPUB string) error {
+	return convertWithCalibreContext(context.Background(), filePath, outputEPUB)
+}
+
+func convertWithCalibreContext(parentCtx context.Context, filePath, outputEPUB string) error {
 	calibrePath, err := exec.LookPath("ebook-convert")
 	if err != nil {
 		return fmt.Errorf("ebook-convert not found. Please ensure Calibre is installed")
 	}
 
-	tmpOutput := strings.TrimSuffix(outputEPUB, filepath.Ext(outputEPUB)) + ".tmp" + filepath.Ext(outputEPUB)
+	ext := filepath.Ext(outputEPUB)
+	if ext == "" {
+		ext = ".epub"
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(outputEPUB), ".convert-*"+ext)
+	if err != nil {
+		return fmt.Errorf("failed to create temporary conversion path: %w", err)
+	}
+	tmpOutput := tmpFile.Name()
+	tmpFile.Close()
 	_ = os.Remove(tmpOutput)
 
-	cmd := exec.Command(calibrePath, filePath, tmpOutput)
+	ctx, cancel := context.WithTimeout(parentCtx, calibreConvertTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, calibrePath, filePath, tmpOutput)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 
@@ -399,10 +495,32 @@ func convertWithCalibre(filePath, outputEPUB string) error {
 	}
 
 	if err := os.Rename(tmpOutput, outputEPUB); err != nil {
+		_ = os.Remove(tmpOutput)
 		return fmt.Errorf("failed to finalize normalized epub: %w", err)
 	}
 
 	return nil
+}
+
+const (
+	maxEPUBEntries    = 10_000
+	maxEPUBEntryBytes = 64 << 20
+	maxEPUBTotalBytes = 512 << 20
+)
+
+func resolveContainedPath(rootDir, baseDir, relPath string) (string, error) {
+	if strings.TrimSpace(relPath) == "" {
+		return "", fmt.Errorf("empty relative path")
+	}
+	if unescaped, err := url.PathUnescape(relPath); err == nil {
+		relPath = unescaped
+	}
+	cleanedRoot := filepath.Clean(rootDir)
+	joined := filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(relPath)))
+	if joined != cleanedRoot && !strings.HasPrefix(joined, cleanedRoot+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes exploded EPUB root: %s", relPath)
+	}
+	return joined, nil
 }
 
 func unzipEPUB(epubPath, destDir string) error {
@@ -412,11 +530,16 @@ func unzipEPUB(epubPath, destDir string) error {
 	}
 	defer reader.Close()
 
+	if len(reader.File) > maxEPUBEntries {
+		return fmt.Errorf("epub archive has too many entries (%d > %d)", len(reader.File), maxEPUBEntries)
+	}
+
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return err
 	}
 
 	cleanDest := filepath.Clean(destDir)
+	var totalBytes int64
 	for _, f := range reader.File {
 		targetPath := filepath.Join(destDir, f.Name)
 		cleanTarget := filepath.Clean(targetPath)
@@ -444,13 +567,26 @@ func unzipEPUB(epubPath, destDir string) error {
 			rc.Close()
 			return err
 		}
-		if _, err := io.Copy(dst, rc); err != nil {
-			dst.Close()
-			rc.Close()
-			return err
+		remaining := int64(maxEPUBTotalBytes) - totalBytes
+		if remaining < 0 {
+			remaining = 0
 		}
+		limit := int64(maxEPUBEntryBytes)
+		if remaining < limit {
+			limit = remaining
+		}
+		written, err := io.Copy(dst, io.LimitReader(rc, limit+1))
 		dst.Close()
 		rc.Close()
+		if err != nil {
+			_ = os.Remove(cleanTarget)
+			return err
+		}
+		if written > limit {
+			_ = os.Remove(cleanTarget)
+			return fmt.Errorf("epub archive exceeds extraction size limit")
+		}
+		totalBytes += written
 	}
 
 	return nil
@@ -464,7 +600,7 @@ func buildConversionResultFromExploded(bookID string, paths textBookCachePaths) 
 
 	metadata := extractMetadataFromOPF(pkg)
 
-	htmlContent, plainText, err := aggregateSpineContent(paths.ExplodedDir, opfPath, pkg, bookID)
+	htmlContent, plainText, fileAnchors, err := aggregateSpineContent(paths.ExplodedDir, opfPath, pkg, bookID)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +608,7 @@ func buildConversionResultFromExploded(bookID string, paths textBookCachePaths) 
 		htmlContent, plainText = aggregateAllHTMLContent(paths.ExplodedDir, bookID)
 	}
 
-	toc, err := buildTOC(paths.ExplodedDir, opfPath, pkg, htmlContent)
+	toc, err := buildTOC(paths.ExplodedDir, opfPath, pkg, htmlContent, fileAnchors)
 	if err != nil {
 		log.Printf("Warning: failed to build TOC: %v\n", err)
 		toc = []TocItem{}
@@ -510,7 +646,10 @@ func loadExplodedOPF(explodedDir string) (string, *OPFDocument, error) {
 		return "", nil, fmt.Errorf("no rootfile found in container.xml")
 	}
 
-	opfPath := filepath.Join(explodedDir, filepath.FromSlash(container.Rootfiles[0].FullPath))
+	opfPath, err := resolveContainedPath(explodedDir, explodedDir, container.Rootfiles[0].FullPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid OPF path in container.xml: %w", err)
+	}
 	opfData, err := os.ReadFile(opfPath)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to read OPF file: %w", err)
@@ -538,7 +677,7 @@ func extractMetadataFromOPF(pkg *OPFDocument) BookMetadata {
 	return metadata
 }
 
-func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID string) (string, string, error) {
+func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID string) (string, string, map[string]string, error) {
 	manifest := make(map[string]ManifestItem)
 	for _, item := range pkg.Manifest.Items {
 		manifest[item.ID] = item
@@ -547,8 +686,9 @@ func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID
 	opfDir := filepath.Dir(opfPath)
 	var combinedHTML strings.Builder
 	var plainText strings.Builder
+	fileAnchors := make(map[string]string)
 
-	for _, ref := range pkg.Spine.ItemRefs {
+	for idx, ref := range pkg.Spine.ItemRefs {
 		item, ok := manifest[ref.IDRef]
 		if !ok {
 			continue
@@ -558,7 +698,10 @@ func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID
 			continue
 		}
 
-		sectionPath := filepath.Join(opfDir, filepath.FromSlash(item.Href))
+		sectionPath, err := resolveContainedPath(explodedDir, opfDir, item.Href)
+		if err != nil {
+			continue
+		}
 		data, err := os.ReadFile(sectionPath)
 		if err != nil {
 			continue
@@ -570,14 +713,20 @@ func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID
 			sectionDirRel = ""
 		}
 
+		anchorID := fmt.Sprintf("spine-section-%d", idx+1)
+		if relFile, relErr := filepath.Rel(explodedDir, sectionPath); relErr == nil {
+			fileAnchors[filepath.ToSlash(filepath.Clean(relFile))] = anchorID
+		}
+
 		rewrittenBody := sanitizeContinuousHTML(rewriteHTMLResourcePaths(bodyContent, bookID, filepath.ToSlash(sectionDirRel)))
+		combinedHTML.WriteString(fmt.Sprintf(`<section id="%s">`, anchorID))
 		combinedHTML.WriteString(rewrittenBody)
-		combinedHTML.WriteString("\n")
+		combinedHTML.WriteString("</section>\n")
 		plainText.WriteString(stripHTMLTags(rewrittenBody))
 		plainText.WriteString(" ")
 	}
 
-	return combinedHTML.String(), strings.Join(strings.Fields(plainText.String()), " "), nil
+	return combinedHTML.String(), strings.Join(strings.Fields(plainText.String()), " "), fileAnchors, nil
 }
 
 func aggregateAllHTMLContent(explodedDir, bookID string) (string, string) {
@@ -618,7 +767,7 @@ func aggregateAllHTMLContent(explodedDir, bookID string) (string, string) {
 	return combinedHTML.String(), strings.Join(strings.Fields(plainText.String()), " ")
 }
 
-func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string) ([]TocItem, error) {
+func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string, fileAnchors map[string]string) ([]TocItem, error) {
 	opfDir := filepath.Dir(opfPath)
 	manifest := make(map[string]ManifestItem)
 	for _, item := range pkg.Manifest.Items {
@@ -627,8 +776,11 @@ func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string)
 
 	for _, item := range pkg.Manifest.Items {
 		if strings.Contains(item.MediaType, "ncx") {
-			ncxPath := filepath.Join(opfDir, filepath.FromSlash(item.Href))
-			if toc, err := parseNCXFile(ncxPath); err == nil {
+			ncxPath, err := resolveContainedPath(explodedDir, opfDir, item.Href)
+			if err != nil {
+				continue
+			}
+			if toc, err := parseNCXFile(explodedDir, ncxPath, fileAnchors); err == nil {
 				return toc, nil
 			}
 		}
@@ -636,8 +788,11 @@ func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string)
 
 	for _, item := range pkg.Manifest.Items {
 		if strings.Contains(item.Properties, "nav") || strings.Contains(item.Href, "nav") {
-			navPath := filepath.Join(opfDir, filepath.FromSlash(item.Href))
-			if toc, err := parseNavDocument(navPath); err == nil && len(toc) > 0 {
+			navPath, err := resolveContainedPath(explodedDir, opfDir, item.Href)
+			if err != nil {
+				continue
+			}
+			if toc, err := parseNavDocument(explodedDir, navPath, fileAnchors); err == nil && len(toc) > 0 {
 				return toc, nil
 			}
 		}
@@ -646,7 +801,7 @@ func buildTOC(explodedDir, opfPath string, pkg *OPFDocument, htmlContent string)
 	return extractTocFromHTML(htmlContent), nil
 }
 
-func parseNCXFile(ncxPath string) ([]TocItem, error) {
+func parseNCXFile(explodedDir, ncxPath string, fileAnchors map[string]string) ([]TocItem, error) {
 	data, err := os.ReadFile(ncxPath)
 	if err != nil {
 		return nil, err
@@ -657,23 +812,46 @@ func parseNCXFile(ncxPath string) ([]TocItem, error) {
 		return nil, err
 	}
 
-	return buildTocFromNavPoints(ncx.NavMap.NavPoints, 1), nil
+	return buildTocFromNavPoints(explodedDir, filepath.Dir(ncxPath), ncx.NavMap.NavPoints, 1, fileAnchors), nil
 }
 
-func buildTocFromNavPoints(navPoints []NavPoint, level int) []TocItem {
+func buildTocFromNavPoints(explodedDir, baseDir string, navPoints []NavPoint, level int, fileAnchors map[string]string) []TocItem {
 	var toc []TocItem
 	for _, np := range navPoints {
 		item := TocItem{
-			ID:    sanitizeTOCID(np.Content.Src),
+			ID:    resolveTOCID(explodedDir, baseDir, np.Content.Src, fileAnchors),
 			Label: strings.TrimSpace(np.NavLabel.Text),
 			Level: level,
 		}
 		if len(np.Children) > 0 {
-			item.Children = buildTocFromNavPoints(np.Children, level+1)
+			item.Children = buildTocFromNavPoints(explodedDir, baseDir, np.Children, level+1, fileAnchors)
 		}
 		toc = append(toc, item)
 	}
 	return toc
+}
+
+func resolveTOCID(explodedDir, baseDir, src string, fileAnchors map[string]string) string {
+	if id := sanitizeTOCID(src); id != "" {
+		return id
+	}
+	if len(fileAnchors) == 0 {
+		return ""
+	}
+	filePart := src
+	if idx := strings.Index(filePart, "#"); idx >= 0 {
+		filePart = filePart[:idx]
+	}
+	resolved, err := resolveContainedPath(explodedDir, baseDir, filePart)
+	if err != nil {
+		return ""
+	}
+	if rel, err := filepath.Rel(explodedDir, resolved); err == nil {
+		if anchor, ok := fileAnchors[filepath.ToSlash(filepath.Clean(rel))]; ok {
+			return anchor
+		}
+	}
+	return ""
 }
 
 func sanitizeTOCID(src string) string {
@@ -683,29 +861,39 @@ func sanitizeTOCID(src string) string {
 	return ""
 }
 
-func parseNavDocument(navPath string) ([]TocItem, error) {
+var (
+	epubNavRe              = regexp.MustCompile(`(?is)<nav[^>]*?>.*?<ol>(.*?)</ol>.*?</nav>`)
+	epubNavLiRe            = regexp.MustCompile(`(?is)<li[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?</li>`)
+	htmlAttrRe             = regexp.MustCompile(`(?i)(src|href)=("([^"]+)"|'([^']+)')`)
+	cssURLRe               = regexp.MustCompile(`url\(([^)]+)\)`)
+	cssImportRe            = regexp.MustCompile(`(?is)@import\s+[^;]+;?`)
+	cssDangerousPropertyRe = regexp.MustCompile(`(?is)(behavior|-moz-binding)\s*:\s*[^;]+;?`)
+	cssExpressionRe        = regexp.MustCompile(`(?is)expression\s*\([^)]*\)`)
+	htmlBodyOpenRe         = regexp.MustCompile(`(?i)<body(?:\s[^>]*)?>`)
+	htmlBodyCloseRe        = regexp.MustCompile(`(?i)</body\s*>`)
+)
+
+func parseNavDocument(explodedDir, navPath string, fileAnchors map[string]string) ([]TocItem, error) {
 	data, err := os.ReadFile(navPath)
 	if err != nil {
 		return nil, err
 	}
 
 	content := string(data)
-	navRe := regexp.MustCompile(`(?is)<nav[^>]*?>.*?<ol>(.*?)</ol>.*?</nav>`)
-	liRe := regexp.MustCompile(`(?is)<li[^>]*>.*?<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?</li>`)
-
-	navMatch := navRe.FindStringSubmatch(content)
+	navMatch := epubNavRe.FindStringSubmatch(content)
 	if len(navMatch) < 2 {
 		return nil, fmt.Errorf("no nav ol found")
 	}
 
+	baseDir := filepath.Dir(navPath)
 	var toc []TocItem
-	for _, match := range liRe.FindAllStringSubmatch(navMatch[1], -1) {
+	for _, match := range epubNavLiRe.FindAllStringSubmatch(navMatch[1], -1) {
 		label := strings.TrimSpace(stripHTMLTags(match[2]))
 		if label == "" {
 			continue
 		}
 		toc = append(toc, TocItem{
-			ID:    sanitizeTOCID(match[1]),
+			ID:    resolveTOCID(explodedDir, baseDir, match[1], fileAnchors),
 			Label: label,
 			Level: 1,
 		})
@@ -720,7 +908,9 @@ func buildCombinedStylesheet(explodedDir, opfPath string, pkg *OPFDocument, outp
 
 	for _, item := range pkg.Manifest.Items {
 		if strings.Contains(strings.ToLower(item.MediaType), "css") || strings.HasSuffix(strings.ToLower(item.Href), ".css") {
-			cssFiles = append(cssFiles, filepath.Join(opfDir, filepath.FromSlash(item.Href)))
+			if cssPath, err := resolveContainedPath(explodedDir, opfDir, item.Href); err == nil {
+				cssFiles = append(cssFiles, cssPath)
+			}
 		}
 	}
 
@@ -754,14 +944,16 @@ func buildCombinedStylesheet(explodedDir, opfPath string, pkg *OPFDocument, outp
 }
 
 func isHTMLMediaType(mediaType string) bool {
-	mediaType = strings.ToLower(mediaType)
-	return strings.Contains(mediaType, "html") || strings.Contains(mediaType, "xhtml") || strings.Contains(mediaType, "xml")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	if idx := strings.Index(mediaType, ";"); idx >= 0 {
+		mediaType = strings.TrimSpace(mediaType[:idx])
+	}
+	return mediaType == "text/html" || mediaType == "application/xhtml+xml" || mediaType == "application/x-dtbook+xml"
 }
 
 func rewriteHTMLResourcePaths(content, bookID, sectionDir string) string {
-	attrRe := regexp.MustCompile(`(?i)(src|href)=("([^"]+)"|'([^']+)')`)
-	return attrRe.ReplaceAllStringFunc(content, func(match string) string {
-		sub := attrRe.FindStringSubmatch(match)
+	return htmlAttrRe.ReplaceAllStringFunc(content, func(match string) string {
+		sub := htmlAttrRe.FindStringSubmatch(match)
 		if len(sub) < 5 {
 			return match
 		}
@@ -811,9 +1003,8 @@ func rewriteHTMLResourcePaths(content, bookID, sectionDir string) string {
 }
 
 func rewriteCSSResourcePaths(content, bookID, sectionDir string) string {
-	urlRe := regexp.MustCompile(`url\(([^)]+)\)`)
-	return urlRe.ReplaceAllStringFunc(content, func(match string) string {
-		sub := urlRe.FindStringSubmatch(match)
+	return cssURLRe.ReplaceAllStringFunc(content, func(match string) string {
+		sub := cssURLRe.FindStringSubmatch(match)
 		if len(sub) < 2 {
 			return match
 		}
@@ -865,15 +1056,9 @@ func sanitizeContinuousHTML(content string) string {
 }
 
 func sanitizeContinuousCSS(content string) string {
-	importRe := regexp.MustCompile(`(?is)@import\s+[^;]+;?`)
-	content = importRe.ReplaceAllString(content, "")
-
-	dangerousPropertyRe := regexp.MustCompile(`(?is)(behavior|-moz-binding)\s*:\s*[^;]+;?`)
-	content = dangerousPropertyRe.ReplaceAllString(content, "")
-
-	expressionRe := regexp.MustCompile(`(?is)expression\s*\([^)]*\)`)
-	content = expressionRe.ReplaceAllString(content, "")
-
+	content = cssImportRe.ReplaceAllString(content, "")
+	content = cssDangerousPropertyRe.ReplaceAllString(content, "")
+	content = cssExpressionRe.ReplaceAllString(content, "")
 	return content
 }
 
@@ -888,19 +1073,17 @@ func isHTMLLikePath(path string) bool {
 	return strings.HasSuffix(path, ".html") || strings.HasSuffix(path, ".xhtml") || strings.HasSuffix(path, ".xml")
 }
 
-// extractBodyContent extracts content between <body> and </body> tags.
-func extractBodyContent(html string) string {
-	bodyStart := strings.Index(strings.ToLower(html), "<body")
-	bodyEnd := strings.LastIndex(strings.ToLower(html), "</body>")
-
-	if bodyStart == -1 || bodyEnd == -1 {
-		return html
+// extractBodyContent extracts content between <body> and </body> tags
+// without slicing original UTF-8 strings by indices computed on strings.ToLower.
+func extractBodyContent(content string) string {
+	openLoc := htmlBodyOpenRe.FindStringIndex(content)
+	if openLoc == nil {
+		return content
 	}
-
-	bodyTagEnd := strings.Index(html[bodyStart:], ">")
-	if bodyTagEnd == -1 {
-		return html
+	closeMatches := htmlBodyCloseRe.FindAllStringIndex(content[openLoc[1]:], -1)
+	if len(closeMatches) == 0 {
+		return content[openLoc[1]:]
 	}
-
-	return html[bodyStart+bodyTagEnd+1 : bodyEnd]
+	lastClose := closeMatches[len(closeMatches)-1]
+	return content[openLoc[1] : openLoc[1]+lastClose[0]]
 }

@@ -69,6 +69,7 @@
 	$effect(() => {
 		const bookId = $page.params.bookID;
 		if (bookId) {
+			clearPendingCover();
 			loadSelectionSession();
 			void fetchBook();
 		}
@@ -168,6 +169,11 @@
 				saveError = `Failed to save: ${res.status} ${await res.text()}`;
 				return false;
 			}
+			const data = (await res.json()) as MetadataSaveResponse;
+			if (data.book) {
+				book = data.book;
+				initializeForm();
+			}
 			if (pendingCoverDirty(pendingCover)) {
 				coverUploading = true;
 				const coverResult = await persistPendingCover(Number(book.id), pendingCover);
@@ -179,11 +185,7 @@
 				if (coverResult.update) applyCoverMutation(coverResult.update);
 				clearPendingCover();
 			}
-			const data = (await res.json()) as MetadataSaveResponse;
-			if (data.book) {
-				book = data.book;
-				initializeForm();
-			} else {
+			if (!data.book) {
 				await fetchBook();
 			}
 			addMetadataSuggestionsFromPayload(payload);

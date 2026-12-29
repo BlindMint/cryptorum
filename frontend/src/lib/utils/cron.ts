@@ -90,7 +90,7 @@ export function describeCron(value: string): CronFeedback {
 		validateField(fields[1], 0, 23, 'Hour'),
 		validateField(fields[2], 1, 31, 'Day of month'),
 		validateField(fields[3], 1, 12, 'Month', monthNames),
-		validateField(fields[4], 0, 6, 'Weekday', weekdayNames)
+		validateField(fields[4], 0, 7, 'Weekday', weekdayNames)
 	];
 	const error = checks.find(Boolean) ?? '';
 	if (error) return { description: '', error };
@@ -111,10 +111,10 @@ export function describeCron(value: string): CronFeedback {
 		const time = formatTime(hour, minute);
 		if (weekdayField === '*') return { description: `Every day at ${time}`, error: '' };
 		const weekday = numericField(weekdayField, weekdayNames);
-		if (weekday !== null) return { description: `Every ${weekdays[weekday]} at ${time}`, error: '' };
+		if (weekday !== null) return { description: `Every ${weekdays[weekday % 7]} at ${time}`, error: '' };
 		const weekdayList = weekdayField.split(',').map((item) => numericField(item, weekdayNames));
 		if (weekdayList.every((item) => item !== null)) {
-			const names = weekdayList.map((item) => weekdays[item!]);
+			const names = weekdayList.map((item) => weekdays[item! % 7]);
 			const joined = names.length === 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}`;
 			return { description: `Every ${joined} at ${time}`, error: '' };
 		}

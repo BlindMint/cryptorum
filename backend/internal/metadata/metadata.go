@@ -14,6 +14,7 @@ import (
 	"image/png"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -71,7 +72,7 @@ func ExtractWithOptions(filePath string, options ExtractOptions) (*BookMetadata,
 		return extractEPUBMetadata(filePath)
 	case "pdf":
 		return extractPDFMetadata(filePath)
-	case "cbz", "cbr", "cb7":
+	case "cbz", "cbr", "cb7", "cbt":
 		return extractCBXMetadata(filePath, options)
 	case "mp3", "m4a", "m4b", "flac", "ogg", "wav":
 		return extractAudioMetadata(filePath)
@@ -94,6 +95,12 @@ type opfPackage struct {
 	Manifest opfManifest `xml:"manifest"`
 }
 
+type epubContainerXML struct {
+	Rootfiles []struct {
+		FullPath string `xml:"full-path,attr"`
+	} `xml:"rootfiles>rootfile"`
+}
+
 type opfMetadata struct {
 	Title       []opfIdentifier `xml:"title"`
 	Creator     []opfCreator    `xml:"creator"`
@@ -101,6 +108,7 @@ type opfMetadata struct {
 	Description []opfIdentifier `xml:"description"`
 	Date        []opfIdentifier `xml:"date"`
 	Language    []opfIdentifier `xml:"language"`
+	Subject     []opfIdentifier `xml:"subject"`
 	ISBN        []opfIdentifier `xml:"identifier"`
 	CoverImage  []opfMeta       `xml:"meta"`
 }
@@ -112,13 +120,17 @@ type opfIdentifier struct {
 }
 
 type opfCreator struct {
+	ID    string `xml:"id,attr"`
 	Role  string `xml:"role,attr"`
 	Value string `xml:",chardata"`
 }
 
 type opfMeta struct {
-	Name    string `xml:"name,attr"`
-	Content string `xml:"content,attr"`
+	Name     string `xml:"name,attr"`
+	Content  string `xml:"content,attr"`
+	Property string `xml:"property,attr"`
+	Refines  string `xml:"refines,attr"`
+	Value    string `xml:",chardata"`
 }
 
 type opfManifest struct {
@@ -126,9 +138,83 @@ type opfManifest struct {
 }
 
 type opfItem struct {
-	ID        string `xml:"id,attr"`
-	Href      string `xml:"href,attr"`
-	MediaType string `xml:"media-type,attr"`
+	ID         string `xml:"id,attr"`
+	Href       string `xml:"href,attr"`
+	MediaType  string `xml:"media-type,attr"`
+	Properties string `xml:"properties,attr"`
+}
+
+func resolveEPUBOPFPath(reader *zip.ReadCloser) (string, string) {
+	if containerData := readZipEntry(reader, "META-INF/container.xml"); len(containerData) > 0 {
+		var container epubContainerXML
+		if err := xml.Unmarshal(containerData, &container); err == nil {
+			for _, rf := range container.Rootfiles {
+				candidate := strings.TrimSpace(rf.FullPath)
+				if unescaped, err := url.PathUnescape(candidate); err == nil {
+					candidate = unescaped
+				}
+				candidate = path.Clean(strings.TrimPrefix(candidate, "/"))
+				if candidate != "" && candidate != "." {
+					for _, f := range reader.File {
+						if f.Name == candidate || strings.EqualFold(f.Name, candidate) {
+							dir := path.Dir(f.Name)
+							if dir == "." {
+								dir = ""
+							}
+							return f.Name, dir
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for _, f := range reader.File {
+		if strings.HasSuffix(strings.ToLower(f.Name), ".opf") && !strings.Contains(f.Name, "__") {
+			dir := path.Dir(f.Name)
+			if dir == "." {
+				dir = ""
+			}
+			return f.Name, dir
+		}
+	}
+	return "", ""
+}
+
+func resolveEPUBManifestPath(opfDir, href string) string {
+	href = strings.TrimSpace(href)
+	if unescaped, err := url.PathUnescape(href); err == nil {
+		href = unescaped
+	}
+	if opfDir == "" || opfDir == "." {
+		return path.Clean(strings.TrimPrefix(href, "/"))
+	}
+	return path.Clean(path.Join(opfDir, href))
+}
+
+func extractISBNFromIdentifier(raw, scheme string) string {
+	cleaned := strings.TrimSpace(raw)
+	lower := strings.ToLower(cleaned)
+	for _, prefix := range []string{"urn:isbn:", "isbn:"} {
+		if strings.HasPrefix(lower, prefix) {
+			cleaned = strings.TrimSpace(cleaned[len(prefix):])
+			break
+		}
+	}
+	digits := strings.Builder{}
+	for _, r := range strings.ToUpper(cleaned) {
+		if (r >= '0' && r <= '9') || r == 'X' {
+			digits.WriteRune(r)
+		}
+	}
+	norm := digits.String()
+	if len(norm) == 13 && (strings.HasPrefix(norm, "978") || strings.HasPrefix(norm, "979")) {
+		return norm
+	}
+	if len(norm) == 10 && strings.Contains(scheme, "isbn") {
+		return norm
+	}
+	return ""
 }
 
 func extractEPUBMetadata(filePath string) (*BookMetadata, error) {
@@ -144,17 +230,8 @@ func extractEPUBMetadata(filePath string) (*BookMetadata, error) {
 	}
 	defer reader.Close()
 
-	// Find and parse OPF file
-	var opfPath string
-	var opfDir string
-	for _, f := range reader.File {
-		if strings.HasSuffix(f.Name, ".opf") && !strings.Contains(f.Name, "__") {
-			opfPath = f.Name
-			opfDir = filepath.Dir(f.Name)
-			break
-		}
-	}
-
+	// Find and parse OPF file via META-INF/container.xml with fallback to *.opf
+	opfPath, opfDir := resolveEPUBOPFPath(reader)
 	if opfPath == "" {
 		slog.Debug("No OPF file found in EPUB", "path", filePath)
 		return extractFromFilename(filePath), nil
@@ -168,7 +245,7 @@ func extractEPUBMetadata(filePath string) (*BookMetadata, error) {
 			if err != nil {
 				return nil, fmt.Errorf("failed to open OPF: %w", err)
 			}
-			opfContent, err = io.ReadAll(rc)
+			opfContent, err = io.ReadAll(io.LimitReader(rc, 16<<20))
 			rc.Close()
 			if err != nil {
 				return nil, fmt.Errorf("failed to read OPF: %w", err)
@@ -186,67 +263,153 @@ func extractEPUBMetadata(filePath string) (*BookMetadata, error) {
 
 	// Extract metadata
 	if len(pkg.Metadata.Title) > 0 {
-		metadata.Title = pkg.Metadata.Title[0].Value
+		metadata.Title = strings.TrimSpace(pkg.Metadata.Title[0].Value)
 	}
 
-	for _, creator := range pkg.Metadata.Creator {
-		if creator.Value != "" {
-			metadata.Authors = append(metadata.Authors, creator.Value)
+	// Collect EPUB 3 refines roles (e.g., <meta refines="#c1" property="role">trl</meta>)
+	refinedRoles := map[string]string{}
+	for _, meta := range pkg.Metadata.CoverImage {
+		prop := strings.ToLower(strings.TrimSpace(meta.Property))
+		ref := strings.TrimPrefix(strings.TrimSpace(meta.Refines), "#")
+		if prop == "role" && ref != "" {
+			refinedRoles[ref] = strings.ToLower(strings.TrimSpace(meta.Value))
 		}
 	}
 
+	var primaryAuthors []string
+	var allCreators []string
+	for _, creator := range pkg.Metadata.Creator {
+		val := strings.TrimSpace(creator.Value)
+		if val == "" {
+			continue
+		}
+		allCreators = append(allCreators, val)
+		role := strings.ToLower(strings.TrimSpace(creator.Role))
+		if role == "" && creator.ID != "" {
+			role = refinedRoles[creator.ID]
+		}
+		if role == "" || role == "aut" || role == "author" {
+			primaryAuthors = append(primaryAuthors, val)
+		}
+	}
+	if len(primaryAuthors) > 0 {
+		metadata.Authors = primaryAuthors
+	} else {
+		metadata.Authors = allCreators
+	}
+
 	if len(pkg.Metadata.Publisher) > 0 {
-		metadata.Publisher = pkg.Metadata.Publisher[0].Value
+		metadata.Publisher = strings.TrimSpace(pkg.Metadata.Publisher[0].Value)
 	}
 
 	if len(pkg.Metadata.Description) > 0 {
-		metadata.Description = pkg.Metadata.Description[0].Value
+		metadata.Description = strings.TrimSpace(pkg.Metadata.Description[0].Value)
 	}
 
 	if len(pkg.Metadata.Date) > 0 {
-		metadata.PubDate = pkg.Metadata.Date[0].Value
+		metadata.PubDate = strings.TrimSpace(pkg.Metadata.Date[0].Value)
 	}
 
 	if len(pkg.Metadata.Language) > 0 {
-		metadata.Language = pkg.Metadata.Language[0].Value
+		metadata.Language = strings.TrimSpace(pkg.Metadata.Language[0].Value)
+	}
+
+	// Extract subjects as tags/genres
+	seenGenres := map[string]bool{}
+	for _, subj := range pkg.Metadata.Subject {
+		val := strings.TrimSpace(subj.Value)
+		if val == "" {
+			continue
+		}
+		key := strings.ToLower(val)
+		if !seenGenres[key] {
+			seenGenres[key] = true
+			metadata.Genres = append(metadata.Genres, val)
+		}
+	}
+
+	// Extract Calibre and EPUB 3 series metadata
+	for _, meta := range pkg.Metadata.CoverImage {
+		name := strings.ToLower(strings.TrimSpace(meta.Name))
+		prop := strings.ToLower(strings.TrimSpace(meta.Property))
+		switch {
+		case name == "calibre:series" && metadata.Series == "":
+			metadata.Series = strings.TrimSpace(meta.Content)
+		case name == "calibre:series_index" && metadata.SeriesNumber == 0:
+			if num, disp, err := seriesnum.Parse(meta.Content); err == nil {
+				metadata.SeriesNumber = num
+				metadata.SeriesNumberDisplay = disp
+			}
+		case prop == "belongs-to-collection" && metadata.Series == "":
+			metadata.Series = strings.TrimSpace(meta.Value)
+		case prop == "group-position" && metadata.SeriesNumber == 0:
+			if num, disp, err := seriesnum.Parse(meta.Value); err == nil {
+				metadata.SeriesNumber = num
+				metadata.SeriesNumberDisplay = disp
+			}
+		}
 	}
 
 	// Extract ISBN/ASIN from identifiers
 	for _, id := range pkg.Metadata.ISBN {
 		value := strings.TrimSpace(id.Value)
 		scheme := strings.ToLower(strings.TrimSpace(id.Scheme + " " + id.ID))
-		if metadata.ISBN == "" && (strings.HasPrefix(value, "978") || strings.HasPrefix(value, "979")) {
-			metadata.ISBN = value
+		if metadata.ISBN == "" {
+			if isbn := extractISBNFromIdentifier(value, scheme); isbn != "" {
+				metadata.ISBN = isbn
+			}
 		}
 		if metadata.ASIN == "" && (strings.Contains(scheme, "asin") || looksLikeASIN(value)) {
 			metadata.ASIN = normalizeASIN(value)
 		}
 	}
 
-	// Find cover image
-	for _, meta := range pkg.Metadata.CoverImage {
-		if meta.Name == "cover" {
-			coverHref := meta.Content
-			// Look for cover in manifest
-			for _, item := range pkg.Manifest.Items {
-				if item.ID == coverHref || item.Href == coverHref {
-					coverPath := filepath.Join(opfDir, item.Href)
-					metadata.CoverData = readValidZipEntry(reader, coverPath)
-					break
+	// Find cover image: EPUB 3 properties="cover-image" first, then EPUB 2 <meta name="cover">
+	for _, item := range pkg.Manifest.Items {
+		for _, prop := range strings.Fields(strings.ToLower(item.Properties)) {
+			if prop == "cover-image" {
+				coverPath := resolveEPUBManifestPath(opfDir, item.Href)
+				if data := readValidZipEntry(reader, coverPath); data != nil {
+					metadata.CoverData = data
 				}
+				break
 			}
+		}
+		if metadata.CoverData != nil {
 			break
 		}
 	}
 
-	// If no cover found via meta, look for cover in manifest by convention
+	if metadata.CoverData == nil {
+		for _, meta := range pkg.Metadata.CoverImage {
+			if strings.EqualFold(meta.Name, "cover") && strings.TrimSpace(meta.Content) != "" {
+				coverRef := strings.TrimSpace(meta.Content)
+				for _, item := range pkg.Manifest.Items {
+					if item.ID == coverRef || item.Href == coverRef {
+						coverPath := resolveEPUBManifestPath(opfDir, item.Href)
+						if data := readValidZipEntry(reader, coverPath); data != nil {
+							metadata.CoverData = data
+							break
+						}
+					}
+				}
+				if metadata.CoverData != nil {
+					break
+				}
+			}
+		}
+	}
+
+	// If no cover found via meta/properties, look for cover in manifest by convention
 	if metadata.CoverData == nil {
 		for _, item := range pkg.Manifest.Items {
 			if isImageFile(item.Href) && (strings.Contains(strings.ToLower(item.ID), "cover") ||
 				strings.Contains(strings.ToLower(item.Href), "cover")) {
-				coverPath := filepath.Join(opfDir, item.Href)
-				metadata.CoverData = readValidZipEntry(reader, coverPath)
-				break
+				coverPath := resolveEPUBManifestPath(opfDir, item.Href)
+				if data := readValidZipEntry(reader, coverPath); data != nil {
+					metadata.CoverData = data
+					break
+				}
 			}
 		}
 	}
@@ -333,23 +496,26 @@ func readValidZipEntry(reader *zip.ReadCloser, path string) []byte {
 	return nil
 }
 
+const (
+	maxCoverExtractBytes = 32 << 20
+	maxCoverImagePixels  = 100_000_000
+	maxCoverImageDim     = 20_000
+)
+
 func isRenderableCoverData(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
 
-	if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
-		return true
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		return cfg.Width > 0 && cfg.Height > 0 &&
+			cfg.Width <= maxCoverImageDim && cfg.Height <= maxCoverImageDim &&
+			int64(cfg.Width)*int64(cfg.Height) <= maxCoverImagePixels
 	}
 	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
 		return true
 	}
-
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
-		return false
-	}
-	return strings.Contains(strings.ToLower(string(trimmed)), "<svg")
+	return false
 }
 
 func extractPDFMetadata(filePath string) (*BookMetadata, error) {
@@ -404,7 +570,9 @@ func extractPDFInfoMetadata(filePath string, metadata *BookMetadata) {
 		return
 	}
 
-	cmd := exec.Command("pdfinfo", "-enc", "UTF-8", filePath)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pdfinfo", "-enc", "UTF-8", filePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return
@@ -445,7 +613,9 @@ func extractPDFXMPMetadata(filePath string, metadata *BookMetadata) {
 		return
 	}
 
-	cmd := exec.Command("pdfinfo", "-meta", filePath)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pdfinfo", "-meta", filePath)
 	output, err := cmd.Output()
 	if err != nil || len(bytes.TrimSpace(output)) == 0 {
 		return
@@ -453,6 +623,7 @@ func extractPDFXMPMetadata(filePath string, metadata *BookMetadata) {
 
 	decoder := xml.NewDecoder(bytes.NewReader(output))
 	stack := []xml.Name{}
+	var xmpAuthors []string
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -485,7 +656,7 @@ func extractPDFXMPMetadata(filePath string, metadata *BookMetadata) {
 			case leaf == "li" && parent == "Alt" && grandparent == "title":
 				metadata.Title = text
 			case leaf == "li" && parent == "Seq" && grandparent == "creator":
-				metadata.Authors = splitAuthors(text)
+				xmpAuthors = append(xmpAuthors, splitAuthors(text)...)
 			case leaf == "li" && parent == "Bag" && grandparent == "publisher" && metadata.Publisher == "":
 				metadata.Publisher = text
 			case leaf == "li" && parent == "Alt" && grandparent == "description" && metadata.Description == "":
@@ -499,6 +670,18 @@ func extractPDFXMPMetadata(filePath string, metadata *BookMetadata) {
 			}
 		}
 	}
+	if len(xmpAuthors) > 0 {
+		metadata.Authors = cleanStringList(xmpAuthors)
+	}
+}
+
+func isAuthorSuffixToken(s string) bool {
+	switch strings.ToLower(strings.Trim(strings.TrimSpace(s), ".")) {
+	case "jr", "sr", "ii", "iii", "iv", "v", "phd", "md", "esq", "dds", "jd", "edd":
+		return true
+	default:
+		return false
+	}
 }
 
 func splitAuthors(value string) []string {
@@ -511,6 +694,16 @@ func splitAuthors(value string) []string {
 	for _, separator := range separators {
 		if strings.Contains(value, separator) {
 			return cleanStringList(strings.Split(value, separator))
+		}
+	}
+
+	// Preserve single "Last, First" or "Name, Jr." forms rather than splitting one person in two.
+	if strings.Count(value, ",") == 1 {
+		left, right, _ := strings.Cut(value, ",")
+		leftFields := strings.Fields(strings.TrimSpace(left))
+		rightTrimmed := strings.TrimSpace(right)
+		if len(leftFields) == 1 || isAuthorSuffixToken(rightTrimmed) {
+			return []string{value}
 		}
 	}
 	return cleanStringList(strings.Split(value, ","))
@@ -733,7 +926,7 @@ func applyComicInfoMetadata(metadata *BookMetadata, comicInfo comicInfoXML) {
 			metadata.PubDate = strconv.Itoa(comicInfo.Year)
 		}
 	}
-	if comicInfo.Number != "" && metadata.SeriesNumber == 0 {
+	if comicInfo.Number != "" {
 		if number, display, err := seriesnum.Parse(comicInfo.Number); err == nil {
 			metadata.SeriesNumber = number
 			metadata.SeriesNumberDisplay = display
@@ -757,9 +950,12 @@ func extractBestZipComicCover(files []*zip.File, comicInfo comicInfoXML, options
 		if err != nil {
 			continue
 		}
-		data, err := io.ReadAll(rc)
+		data, err := io.ReadAll(io.LimitReader(rc, maxCoverExtractBytes+1))
 		rc.Close()
-		if err == nil && isRenderableCoverData(data) {
+		if err != nil || len(data) > maxCoverExtractBytes {
+			continue
+		}
+		if isRenderableCoverData(data) {
 			if candidate.firstPageFallback {
 				return cropComicSpreadFallbackCover(data, options.ComicSpreadFallbackSide)
 			}
@@ -890,7 +1086,7 @@ func externalComicArchiveCommands(ext string) []comicArchiveCommand {
 				return []string{"-tf", filePath}
 			},
 			extractArgs: func(filePath string, entryName string) []string {
-				return []string{"-xOf", filePath, entryName}
+				return []string{"-xOf", filePath, "--", entryName}
 			},
 		},
 	)
@@ -971,8 +1167,20 @@ func extractExternalComicInfo(filePath, ext string, preferredCommand comicArchiv
 
 func extractBestExternalComicCover(filePath, ext string, preferredCommand comicArchiveCommand, imageEntries []comicArchiveEntry, comicInfo comicInfoXML, options ExtractOptions) []byte {
 	commands := orderedExternalComicArchiveCommands(ext, preferredCommand)
-	for _, candidate := range selectExternalComicCoverCandidates(imageEntries, comicInfo) {
+	candidates := selectExternalComicCoverCandidates(imageEntries, comicInfo)
+	const maxCandidatesToProbe = 5
+	if len(candidates) > maxCandidatesToProbe {
+		candidates = candidates[:maxCandidatesToProbe]
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for _, candidate := range candidates {
+		if time.Now().After(deadline) {
+			break
+		}
 		for _, command := range commands {
+			if time.Now().After(deadline) {
+				break
+			}
 			if _, err := exec.LookPath(command.name); err != nil {
 				continue
 			}
@@ -1089,7 +1297,9 @@ func cropComicSpreadFallbackCover(data []byte, side string) []byte {
 	}
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > maxCoverImageDim || cfg.Height > maxCoverImageDim ||
+		int64(cfg.Width)*int64(cfg.Height) > maxCoverImagePixels {
 		return data
 	}
 	if float64(cfg.Width)/float64(cfg.Height) < comicSpreadFallbackAspectThreshold {
@@ -1309,29 +1519,31 @@ func renderPDFCover(filePath string) []byte {
 	defer os.RemoveAll(tempDir)
 
 	prefix := filepath.Join(tempDir, "cover")
-	cmd := exec.Command("pdftoppm", "-f", "1", "-singlefile", "-jpeg", "-r", "150", "-cropbox", filePath, prefix)
-	if err := cmd.Run(); err == nil {
+	runPDFToPPM := func(args ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "pdftoppm", args...).Run()
+	}
+
+	if err := runPDFToPPM("-f", "1", "-singlefile", "-jpeg", "-r", "150", "-cropbox", filePath, prefix); err == nil {
 		if data, readErr := os.ReadFile(prefix + ".jpg"); readErr == nil && len(data) > 0 {
 			return data
 		}
 	}
 
-	cmd = exec.Command("pdftoppm", "-f", "1", "-singlefile", "-png", "-r", "150", "-cropbox", filePath, prefix)
-	if err := cmd.Run(); err == nil {
+	if err := runPDFToPPM("-f", "1", "-singlefile", "-png", "-r", "150", "-cropbox", filePath, prefix); err == nil {
 		if data, readErr := os.ReadFile(prefix + ".png"); readErr == nil && len(data) > 0 {
 			return data
 		}
 	}
 
-	cmd = exec.Command("pdftoppm", "-f", "1", "-singlefile", "-jpeg", "-r", "150", filePath, prefix)
-	if err := cmd.Run(); err == nil {
+	if err := runPDFToPPM("-f", "1", "-singlefile", "-jpeg", "-r", "150", filePath, prefix); err == nil {
 		if data, readErr := os.ReadFile(prefix + ".jpg"); readErr == nil && len(data) > 0 {
 			return data
 		}
 	}
 
-	cmd = exec.Command("pdftoppm", "-f", "1", "-singlefile", "-png", "-r", "150", filePath, prefix)
-	if err := cmd.Run(); err != nil {
+	if err := runPDFToPPM("-f", "1", "-singlefile", "-png", "-r", "150", filePath, prefix); err != nil {
 		return nil
 	}
 	data, err := os.ReadFile(prefix + ".png")
@@ -1341,11 +1553,14 @@ func renderPDFCover(filePath string) []byte {
 	return data
 }
 
-// Audio metadata extraction (simplified)
+// Audio metadata extraction
 func extractAudioMetadata(filePath string) (*BookMetadata, error) {
 	metadata := extractFFProbeMetadata(filePath)
 	if metadata == nil {
 		metadata = extractFromFilename(filePath)
+	}
+	if !isRenderableCoverData(metadata.CoverData) {
+		metadata.CoverData = extractEmbeddedAudioCover(filePath)
 	}
 	if !isRenderableCoverData(metadata.CoverData) {
 		metadata.CoverData = findFolderCoverImage(filePath)
@@ -1353,12 +1568,39 @@ func extractAudioMetadata(filePath string) (*BookMetadata, error) {
 	return metadata, nil
 }
 
+func extractEmbeddedAudioCover(filePath string) []byte {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil
+	}
+	tempDir, err := os.MkdirTemp("", "cryptorum-audio-cover-*")
+	if err != nil {
+		return nil
+	}
+	defer os.RemoveAll(tempDir)
+
+	coverPath := filepath.Join(tempDir, "cover.jpg")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpegPath, "-y", "-v", "error", "-i", filePath, "-an", "-vcodec", "mjpeg", "-frames:v", "1", coverPath)
+	if err := cmd.Run(); err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(coverPath)
+	if err != nil || !isRenderableCoverData(data) {
+		return nil
+	}
+	return data
+}
+
 func extractFFProbeMetadata(filePath string) *BookMetadata {
 	if _, err := exec.LookPath("ffprobe"); err != nil {
 		return nil
 	}
 
-	cmd := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", filePath)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", filePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -1368,17 +1610,31 @@ func extractFFProbeMetadata(filePath string) *BookMetadata {
 		Format struct {
 			Tags map[string]string `json:"tags"`
 		} `json:"format"`
+		Streams []struct {
+			Tags map[string]string `json:"tags"`
+		} `json:"streams"`
 	}
 	if err := json.Unmarshal(output, &parsed); err != nil {
 		return nil
 	}
-	if len(parsed.Format.Tags) == 0 {
-		return nil
-	}
 
 	tags := map[string]string{}
+	// Ogg Vorbis / Opus place tags under streams[0].tags; merge stream tags first then format tags.
+	for _, stream := range parsed.Streams {
+		for key, value := range stream.Tags {
+			k := strings.ToLower(strings.TrimSpace(key))
+			if v := strings.TrimSpace(value); v != "" && tags[k] == "" {
+				tags[k] = v
+			}
+		}
+	}
 	for key, value := range parsed.Format.Tags {
-		tags[strings.ToLower(key)] = strings.TrimSpace(value)
+		if v := strings.TrimSpace(value); v != "" {
+			tags[strings.ToLower(strings.TrimSpace(key))] = v
+		}
+	}
+	if len(tags) == 0 {
+		return nil
 	}
 
 	metadata := &BookMetadata{
@@ -1433,12 +1689,35 @@ func extractMOBIMetadata(filePath string) (*BookMetadata, error) {
 	return metadata, nil
 }
 
+func stripCalibreSortBrackets(value string) string {
+	var out strings.Builder
+	depth := 0
+	for _, r := range value {
+		if r == '[' {
+			depth++
+			continue
+		}
+		if r == ']' {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth == 0 {
+			out.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(out.String())
+}
+
 func extractEbookMetaMetadata(filePath string) *BookMetadata {
 	if _, err := exec.LookPath("ebook-meta"); err != nil {
 		return nil
 	}
 
-	cmd := exec.Command("ebook-meta", filePath)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ebook-meta", filePath)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -1465,7 +1744,7 @@ func extractEbookMetaMetadata(filePath string) *BookMetadata {
 		case "title":
 			metadata.Title = value
 		case "author(s)", "authors", "author":
-			metadata.Authors = splitAuthors(value)
+			metadata.Authors = splitAuthors(stripCalibreSortBrackets(value))
 		case "publisher":
 			metadata.Publisher = value
 		case "published":
@@ -1514,7 +1793,9 @@ func extractEbookMetaCover(filePath string) []byte {
 	defer os.RemoveAll(tempDir)
 
 	coverPath := filepath.Join(tempDir, "cover.jpg")
-	cmd := exec.Command("ebook-meta", filePath, "--get-cover", coverPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ebook-meta", filePath, "--get-cover", coverPath)
 	if err := cmd.Run(); err != nil {
 		return nil
 	}
@@ -1771,6 +2052,8 @@ func SaveCover(coverData []byte, coversPath string, bookID int64) (string, error
 		format = "jpg"
 	} else if len(coverData) >= 8 && string(coverData[:8]) == "\x89PNG\r\n\x1a\n" {
 		format = "png"
+	} else if len(coverData) >= 6 && (string(coverData[:6]) == "GIF87a" || string(coverData[:6]) == "GIF89a") {
+		format = "gif"
 	}
 
 	filename := fmt.Sprintf("%d.%s", bookID, format)

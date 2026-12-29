@@ -45,6 +45,7 @@ interface ReadingProgressOptions {
 	onStateChange?: (state: ProgressSyncState) => void;
 	isActivityActive?: () => boolean;
 	idleTimeoutMs?: number | null;
+	allowBackgroundPlayback?: boolean;
 }
 
 interface OutboxRecord {
@@ -147,6 +148,11 @@ function dispatchConflict(detail: ConflictDetail) {
 	window.dispatchEvent(new CustomEvent<ConflictDetail>('cryptorum-progress-conflict', { detail }));
 }
 
+function dispatchConflictClear() {
+	if (!browser) return;
+	window.dispatchEvent(new CustomEvent('cryptorum-progress-conflict-clear'));
+}
+
 export class ReadingProgressController {
 	readonly bookId: number;
 	readonly file: ReaderFile;
@@ -179,6 +185,7 @@ export class ReadingProgressController {
 	private onStateChange?: (state: ProgressSyncState) => void;
 	private isActivityActive: () => boolean;
 	private idleTimeoutMs: number | null;
+	private allowBackgroundPlayback: boolean;
 	private onlineHandler = () => {
 		if (this.paused || this.visibilityPaused || this.permanentlyEnded) return;
 		if (this.sessionId === null) {
@@ -201,10 +208,11 @@ export class ReadingProgressController {
 	private visibilityHandler = () => {
 		if (document.visibilityState === 'hidden') {
 			this.accrueActivity();
-			this.visibilityPaused = true;
-			this.lifecycleTransition = this.lifecycleTransition
-				.then(() => this.closeCurrentSession(true))
-				.catch(() => undefined);
+			if (!this.allowBackgroundPlayback) {
+				this.visibilityPaused = true;
+			}
+			void this.flush(true);
+			void this.sendActivityHeartbeat(true);
 			return;
 		}
 		this.visibilityPaused = false;
@@ -213,8 +221,12 @@ export class ReadingProgressController {
 		this.lastInteractionAt = Date.now();
 		this.lifecycleTransition = this.lifecycleTransition
 			.then(async () => {
-				if (this.destroyed || this.permanentlyEnded || this.paused || this.sessionId !== null) return;
-				await this.start();
+				if (this.destroyed || this.permanentlyEnded || this.paused) return;
+				if (this.sessionId === null) {
+					await this.start();
+				} else {
+					await this.verifyAuthority();
+				}
 			})
 			.catch(() => undefined);
 	};
@@ -229,6 +241,7 @@ export class ReadingProgressController {
 		this.idleTimeoutMs = options.idleTimeoutMs === undefined
 			? DEFAULT_READING_IDLE_TIMEOUT_MS
 			: options.idleTimeoutMs;
+		this.allowBackgroundPlayback = options.allowBackgroundPlayback === true;
 		this.position = {
 			book_id: options.bookId,
 			file_id: options.file.id,
@@ -283,13 +296,13 @@ export class ReadingProgressController {
 		}
 		const elapsed = Math.max(0, Math.min(MAX_ACTIVITY_SAMPLE_MS, now - this.lastActivitySampleAt));
 		this.lastActivitySampleAt = now;
+		const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
 		if (
 			this.sessionId === null ||
 			this.ended ||
 			this.visibilityPaused ||
 			this.permanentlyEnded ||
-			!this.windowFocused ||
-			(typeof document !== 'undefined' && document.visibilityState === 'hidden') ||
+			(!this.allowBackgroundPlayback && (!this.windowFocused || hidden)) ||
 			!this.isActivityActive()
 		) return;
 		if (this.idleTimeoutMs !== null && now - this.lastInteractionAt > this.idleTimeoutMs) return;
@@ -303,18 +316,19 @@ export class ReadingProgressController {
 		this.lastInteractionAt = Date.now();
 	}
 
-	private async sendActivityHeartbeat(): Promise<void> {
-		if (this.activityInFlight || this.sessionId === null || this.ended) return;
+	private async sendActivityHeartbeat(keepalive = false): Promise<void> {
+		if ((!keepalive && this.activityInFlight) || this.sessionId === null || this.ended) return;
 		const sessionId = this.sessionId;
 		const activeSeconds = Math.floor(this.activityMilliseconds / 1000);
 		if (activeSeconds <= this.lastActivitySentSeconds) return;
-		this.activityInFlight = (async () => {
+		const request = (async () => {
 			try {
 				const response = await fetch(`/api/books/${this.bookId}/reading-sessions/${sessionId}/activity`, {
 					method: 'PUT',
 					credentials: 'same-origin',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ active_seconds: activeSeconds })
+					body: JSON.stringify({ active_seconds: activeSeconds }),
+					keepalive
 				});
 				if (response.ok && this.sessionId === sessionId) {
 					this.lastActivitySentSeconds = Math.max(this.lastActivitySentSeconds, activeSeconds);
@@ -322,7 +336,9 @@ export class ReadingProgressController {
 			} catch {
 				// The next cumulative heartbeat safely retries all active time.
 			}
-		})().finally(() => {
+		})();
+		if (keepalive) return request;
+		this.activityInFlight = request.finally(() => {
 			this.activityInFlight = null;
 		});
 		return this.activityInFlight;
@@ -399,16 +415,21 @@ export class ReadingProgressController {
 		if (!this.paused) await this.flush();
 	}
 
-	async flush(): Promise<void> {
-		if (this.inFlight) return this.inFlight;
+	async flush(keepalive = false): Promise<void> {
 		if ((!this.pending && !this.activeAttempt) || this.paused || this.sessionId === null) return;
-		this.inFlight = this.flushLoop().finally(() => {
+		if (this.inFlight) {
+			if (keepalive) {
+				this.dispatchKeepalivePosition(this.sessionId);
+			}
+			return this.inFlight;
+		}
+		this.inFlight = this.flushLoop(keepalive).finally(() => {
 			this.inFlight = null;
 		});
 		return this.inFlight;
 	}
 
-	private async flushLoop(): Promise<void> {
+	private async flushLoop(keepalive = false): Promise<void> {
 		while ((this.pending || this.activeAttempt) && !this.paused && this.sessionId !== null) {
 			if (!this.activeAttempt) {
 				const checkpoint = this.pending;
@@ -437,7 +458,8 @@ export class ReadingProgressController {
 							locator: attempt.checkpoint.locator,
 							source_hash: this.file.hash ?? '',
 							reached_end: attempt.checkpoint.reachedEnd === true
-						})
+						}),
+						keepalive
 					}
 				);
 				if (response.status === 409) {
@@ -512,12 +534,21 @@ export class ReadingProgressController {
 	}
 
 	async verifyAuthority(): Promise<void> {
-		if (this.sessionId === null || this.paused || this.ended) return;
+		if (
+			this.sessionId === null ||
+			this.paused ||
+			this.ended ||
+			this.pending ||
+			this.activeAttempt ||
+			this.inFlight
+		) return;
+		const sessionId = this.sessionId;
 		try {
-			const response = await fetch(`/api/books/${this.bookId}/reading-sessions/${this.sessionId}/position`, {
+			const response = await fetch(`/api/books/${this.bookId}/reading-sessions/${sessionId}/position`, {
 				credentials: 'same-origin',
 				cache: 'no-store'
 			});
+			if (this.destroyed || this.ended || this.paused || this.sessionId !== sessionId) return;
 			if (response.status === 409) {
 				const data = await response.json();
 				this.pauseForConflict(data.reason ?? 'session_superseded', data.position);
@@ -526,7 +557,12 @@ export class ReadingProgressController {
 			if (!response.ok) return;
 			const data = await response.json();
 			const remote = data.position as ReadingPosition;
-			if (remote.revision > this.position.revision && !this.pending) {
+			if (
+				remote.revision > this.position.revision &&
+				!this.pending &&
+				!this.activeAttempt &&
+				!this.inFlight
+			) {
 				this.pauseForConflict('remote_updated', remote);
 			}
 		} catch {
@@ -549,13 +585,49 @@ export class ReadingProgressController {
 		}
 	}
 
+	private dispatchKeepalivePosition(sessionId: number) {
+		if (this.paused) return;
+		let attempt: CheckpointAttempt | null = null;
+		if (this.pending) {
+			const checkpoint = this.pending;
+			this.pending = null;
+			attempt = {
+				checkpoint,
+				clientSequence: ++this.clientSequence,
+				baseRevision: this.position.revision
+			};
+		} else if (this.activeAttempt) {
+			attempt = this.activeAttempt;
+		}
+		if (!attempt) return;
+		void fetch(`/api/books/${this.bookId}/reading-sessions/${sessionId}/position`, {
+			method: 'PUT',
+			credentials: 'same-origin',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				client_sequence: attempt.clientSequence,
+				base_revision: attempt.baseRevision,
+				reader_mode: attempt.checkpoint.readerMode,
+				percent: attempt.checkpoint.percent,
+				locator: attempt.checkpoint.locator,
+				source_hash: this.file.hash ?? '',
+				reached_end: attempt.checkpoint.reachedEnd === true
+			}),
+			keepalive: true
+		}).catch(() => undefined);
+	}
+
 	private async closeCurrentSession(keepalive = false): Promise<void> {
 		if (this.ended || this.sessionId === null) return;
 		this.accrueActivity();
 		const sessionId = this.sessionId;
 		const activeSeconds = Math.floor(this.activityMilliseconds / 1000);
 		this.ended = true;
-		await this.flush();
+		if (keepalive) {
+			this.dispatchKeepalivePosition(sessionId);
+		} else {
+			await this.flush();
+		}
 		this.sessionId = null;
 		try {
 			await fetch(`/api/books/${this.bookId}/reading-sessions/${sessionId}`, {
@@ -576,11 +648,14 @@ export class ReadingProgressController {
 		this.permanentlyEnded = true;
 		this.visibilityPaused = true;
 		this.stopPeriodicCheckpoint();
-		await this.lifecycleTransition.catch(() => undefined);
+		if (!keepalive) {
+			await this.lifecycleTransition.catch(() => undefined);
+		}
 		await this.closeCurrentSession(keepalive);
 	}
 
 	destroy() {
+		const hadConflict = this.paused;
 		this.destroyed = true;
 		this.stopPeriodicCheckpoint();
 		if (this.activityTimer) {
@@ -590,6 +665,9 @@ export class ReadingProgressController {
 		if (this.retryTimer) {
 			clearTimeout(this.retryTimer);
 			this.retryTimer = null;
+		}
+		if (hadConflict) {
+			dispatchConflictClear();
 		}
 		if (browser) {
 			window.removeEventListener('online', this.onlineHandler);
@@ -640,13 +718,21 @@ export function readingPositionAsLegacy(position: ReadingPosition | null | undef
 	};
 }
 
-export function selectReaderFile(files: ReaderFile[], requestedFormat: string, fallbackFormats: string[] = []): ReaderFile | null {
-	if (browser) {
-		const requestedFileId = Number(new URLSearchParams(window.location.search).get('file_id'));
-		if (requestedFileId > 0) {
-			const exactFile = files.find((file) => file.id === requestedFileId);
-			if (exactFile) return exactFile;
-		}
+export function selectReaderFile(
+	files: ReaderFile[],
+	requestedFormat: string,
+	fallbackFormats: string[] = [],
+	explicitFileId?: string | number | null
+): ReaderFile | null {
+	const rawFileId = explicitFileId !== undefined && explicitFileId !== null && String(explicitFileId).trim() !== ''
+		? explicitFileId
+		: browser
+			? new URLSearchParams(window.location.search).get('file_id')
+			: null;
+	const requestedFileId = Number(rawFileId);
+	if (requestedFileId > 0) {
+		const exactFile = files.find((file) => file.id === requestedFileId);
+		if (exactFile) return exactFile;
 	}
 	const normalized = requestedFormat.trim().toLowerCase();
 	if (normalized) {

@@ -39,9 +39,26 @@ RUN mkdir -p /opt/calibre && \
     tar -xJf /tmp/calibre.txz -C /opt/calibre && \
     ln -sf "$(find /opt/calibre -type f -name ebook-convert | head -n 1)" /usr/local/bin/ebook-convert && \
     ln -sf "$(find /opt/calibre -type f -name ebook-meta | head -n 1)" /usr/local/bin/ebook-meta && \
-    rm -f /tmp/calibre.txz
+    rm -rf /tmp/calibre.txz /tmp/calibre-cache
 WORKDIR /app
 COPY --from=ui-build /app/build ./static
 COPY --from=api-build /app/cryptorum .
+RUN printf '%s\n' \
+    '#!/bin/sh' \
+    'set -eu' \
+    'if [ "$(id -u)" = "0" ] && [ -n "${PUID:-}" ] && [ -n "${PGID:-}" ]; then' \
+    '  mkdir -p /data /bookdrop /tmp/cryptorum-home' \
+    '  chown "$PUID:$PGID" /app /data /bookdrop /tmp/cryptorum-home 2>/dev/null || true' \
+    '  find /data /bookdrop \( ! -uid "$PUID" -o ! -gid "$PGID" \) -exec chown -h "$PUID:$PGID" {} + 2>/dev/null || true' \
+    '  export HOME=/tmp/cryptorum-home' \
+    '  export XDG_CONFIG_HOME=/tmp/cryptorum-home/.config' \
+    '  export XDG_CACHE_HOME=/tmp/cryptorum-home/.cache' \
+    '  exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"' \
+    'fi' \
+    'exec "$@"' \
+    > /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/bin/docker-entrypoint.sh
 EXPOSE 6060
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:6060/health >/dev/null || exit 1
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["./cryptorum"]

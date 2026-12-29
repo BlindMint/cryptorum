@@ -48,11 +48,15 @@
 	let localGridScale = $state(DEFAULT_GRID_SCALE);
 	let sortBy = $state(getSortByForUrl($page.url));
 	let sortDir = $state<'asc' | 'desc'>(getSortDirForUrl($page.url));
-	let estimatedGridWidth = $derived(typeof window === 'undefined' ? 1920 : window.innerWidth);
+	let viewportWidth = $state(typeof window === 'undefined' ? 1920 : window.innerWidth);
+	let estimatedGridWidth = $derived(viewportWidth);
 	let responsiveGridLayout = $derived(getResponsiveGridLayout(estimatedGridWidth, localGridScale));
 	let responsiveGridColumns = $derived(responsiveGridLayout.columns);
 	let gridStyle = $derived(viewMode === 'grid' ? getResponsiveGridStyle(responsiveGridLayout) : '');
 		let libraryCoverThumbSize = $derived(getLibraryCoverThumbSize(responsiveGridColumns));
+		let booksFetchController: AbortController | null = null;
+		let booksFetchSeq = 0;
+		let filterOptionsSeq = 0;
 		let showSettingsMenu = $state(false);
 		let formatOnCover = $state(true);
 		let progressChipOnCover = $state(true);
@@ -60,6 +64,15 @@
 		let toolbarWidth = $state(0);
 		let toolbarScrolled = $state(false);
 		let compactToolbar = $derived(toolbarWidth > 0 && toolbarWidth < COMPACT_TOOLBAR_WIDTH);
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const onResize = () => {
+			viewportWidth = window.innerWidth;
+		};
+		window.addEventListener('resize', onResize);
+		return () => window.removeEventListener('resize', onResize);
+	});
 
 	$effect(() => {
 		const unsub = gridScale.subscribe((v: number) => localGridScale = v);
@@ -178,18 +191,7 @@
 	const MAX_REFRESH_LIMIT = 200;
 	const BULK_SELECTION_STORAGE_KEY = 'cryptorumLibraryBulkSelection';
 	const LIBRARY_NAME_CACHE_KEY = 'cryptorumLibraryNames';
-	const FILTER_PANEL_PARAM_KEYS = ['author', 'series', 'genre', 'genre_mode', 'tags', 'tag_mode', 'format', 'publisher', 'language', 'status', 'filter_mode', 'value_filter_mode'];
-	const LATIN_CONFUSABLE_SORT_MAP: Record<string, string> = {
-		'Α': 'A', 'А': 'A', 'Β': 'B', 'В': 'B', 'Ε': 'E', 'Е': 'E', 'Ζ': 'Z',
-		'Η': 'H', 'Н': 'H', 'Ι': 'I', 'І': 'I', 'Κ': 'K', 'К': 'K', 'Μ': 'M',
-		'М': 'M', 'Ν': 'N', 'Ο': 'O', 'О': 'O', 'Ρ': 'P', 'Р': 'P', 'Τ': 'T',
-		'Т': 'T', 'Υ': 'Y', 'У': 'Y', 'Χ': 'X', 'Х': 'X', 'Ϲ': 'C', 'С': 'C',
-		'α': 'a', 'а': 'a', 'β': 'b', 'в': 'b', 'ε': 'e', 'е': 'e', 'η': 'h',
-		'н': 'h', 'ι': 'i', 'і': 'i', 'κ': 'k', 'к': 'k', 'μ': 'm', 'м': 'm',
-		'ο': 'o', 'о': 'o', 'ρ': 'p', 'р': 'p', 'τ': 't', 'т': 't', 'υ': 'y',
-		'у': 'y', 'χ': 'x', 'х': 'x', 'ϲ': 'c', 'с': 'c'
-	};
-	const LATIN_CONFUSABLE_SORT_PATTERN = /[ΑАΒВΕЕΖΗНΙІΚКΜМΝΟОΡРΤТΥУΧХϹСαаβвεеηнιіκкμмοоρрτтυуχхϲс]/g;
+	const FILTER_PANEL_PARAM_KEYS = ['author', 'series', 'genre', 'genre_mode', 'tags', 'tag_mode', 'format', 'publisher', 'language', 'pub_date', 'status', 'filter_mode', 'value_filter_mode'];
 	let backgroundRefreshing = false;
 	let backgroundRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 	let appliedLibrarySearch = $state($page.url.searchParams.get('q') || '');
@@ -325,6 +327,8 @@
 		for (const format of formats) queryParams.append('format', format);
 		for (const publisher of publishers) queryParams.append('publisher', publisher);
 		for (const language of languages) queryParams.append('language', language);
+		const pubDate = params.get('pub_date')?.trim();
+		if (pubDate) queryParams.set('pub_date', pubDate);
 		for (const status of statuses) queryParams.append('status', status);
 		if (filterMode !== 'AND') queryParams.set('filter_mode', filterMode);
 		if (valueFilterMode !== 'OR') queryParams.set('value_filter_mode', valueFilterMode);
@@ -356,18 +360,24 @@
 	}
 
 	async function fetchBooks(reset: boolean = true) {
+		const seq = ++booksFetchSeq;
 		if (reset) {
+			booksFetchController?.abort();
+			booksFetchController = new AbortController();
 			loading = true;
 			currentOffset = 0;
 		} else {
 			loadingMore = true;
 		}
+		const signal = reset ? booksFetchController?.signal : undefined;
 
 		try {
 			const url = buildBooksUrl(reset ? 0 : currentOffset, BATCH_SIZE, reset);
-			const res = await fetch(url);
+			const res = await fetch(url, { signal });
+			if (seq !== booksFetchSeq) return;
 			if (res.ok) {
 				const data = await res.json();
+				if (seq !== booksFetchSeq) return;
 				if (data.books) {
 					if (typeof data.total === 'number') {
 						totalBooks = data.total;
@@ -378,31 +388,36 @@
 					if (reset) {
 						books = data.books;
 					} else {
-						books = [...books, ...data.books];
+						const seenIds = new Set(books.map((book: any) => book.id));
+						const appended = data.books.filter((book: any) => !seenIds.has(book.id));
+						books = [...books, ...appended];
 					}
 					currentOffset = books.length;
-					sortBooks();
 				}
 			}
 		} catch (e) {
+			if (e instanceof DOMException && e.name === 'AbortError') return;
 			console.error('Failed to fetch books:', e);
 		} finally {
-			loading = false;
-			loadingMore = false;
-			// Re-setup observer after content changes
-			setTimeout(() => {
-				if (loadMoreTrigger && hasMore) {
-					setupObserver();
-				}
-				if (reset) {
-					restoreRouteScrollPosition();
-				}
-			}, 200);
+			if (seq === booksFetchSeq) {
+				loading = false;
+				loadingMore = false;
+				// Re-setup observer after content changes
+				setTimeout(() => {
+					if (loadMoreTrigger && hasMore) {
+						setupObserver();
+					}
+					if (reset) {
+						restoreRouteScrollPosition();
+					}
+				}, 200);
+			}
 		}
 	}
 
 	async function refreshBooksInBackground() {
 		if (loading || loadingMore || backgroundRefreshing) return;
+		const seq = booksFetchSeq;
 		backgroundRefreshing = true;
 
 		try {
@@ -413,11 +428,13 @@
 				Math.max(BATCH_SIZE, previousBooks.length + (loadedAllKnownBooks ? BATCH_SIZE : 0))
 			);
 			const res = await fetch(buildBooksUrl(0, refreshLimit, false), { cache: 'no-store' });
+			if (seq !== booksFetchSeq) return;
 			if (res.ok) {
 				const data = await res.json();
+				if (seq !== booksFetchSeq) return;
 				if (data.books) {
 					const refreshedBooks = data.books;
-					if (previousBooks.length > refreshedBooks.length) {
+					if (data.has_more === true && previousBooks.length > refreshedBooks.length) {
 						const refreshedIDs = new Set(refreshedBooks.map((book: any) => book.id));
 						const existingTail = previousBooks.filter((book) => !refreshedIDs.has(book.id));
 						books = [...refreshedBooks, ...existingTail].slice(0, Math.max(refreshedBooks.length, previousBooks.length));
@@ -431,7 +448,6 @@
 						serverHasMore = data.has_more;
 					}
 					currentOffset = books.length;
-					sortBooks();
 				}
 			}
 		} catch (e) {
@@ -472,10 +488,12 @@
 	}
 
 	async function fetchFilterOptions() {
+		const seq = ++filterOptionsSeq;
 		try {
 			const res = await fetch(buildFilterOptionsUrl());
-			if (!res.ok) return;
+			if (seq !== filterOptionsSeq || !res.ok) return;
 			const data = await res.json();
+			if (seq !== filterOptionsSeq) return;
 			availableAuthors = data.authors ?? [];
 			availableSeries = data.series ?? [];
 			availableTags = data.tags ?? [];
@@ -500,6 +518,9 @@
 		const nextSelectionScope = currentSelectionScopeKey();
 		if (bulkSelectionRestored && activeBulkSelectionScope && activeBulkSelectionScope !== nextSelectionScope) {
 			clearBulkSelectionState();
+		} else if (selectAllMode === 'filtered') {
+			// Changing filters must exit 'filtered' mode so actions never apply to a different filter set.
+			selectAllMode = selectedBooks.size > 0 ? 'page' : 'none';
 		}
 		activeBulkSelectionScope = nextSelectionScope;
 		const nextAppliedSearch = $page.url.searchParams.get('q') || '';
@@ -516,14 +537,6 @@
 		sortDir = getSortDirForUrl($page.url);
 		fetchBooks(true);
 		fetchFilterOptions();
-	});
-
-	$effect(() => {
-		sortBy;
-		sortDir;
-		if (books.length > 0) {
-			sortBooks();
-		}
 	});
 
 	$effect(() => {
@@ -801,56 +814,6 @@
 		}
 	}
 
-	function sortKey(value: string | undefined | null): string {
-		return String(value || '')
-			.trim()
-			.replace(/^[\s\p{P}\p{S}]+/u, '')
-			.replace(LATIN_CONFUSABLE_SORT_PATTERN, (char) => LATIN_CONFUSABLE_SORT_MAP[char] ?? char)
-			.toLocaleLowerCase();
-	}
-
-	function sortBooks() {
-		books.sort((a, b) => {
-			let comparison = 0;
-			switch (sortBy) {
-				case 'title':
-					comparison = sortKey(a.title).localeCompare(sortKey(b.title));
-					break;
-				case 'authors':
-					comparison = sortKey(parseAuthors(a.authors)).localeCompare(sortKey(parseAuthors(b.authors)));
-					break;
-				case 'added_at':
-					comparison = (a.added_at || 0) - (b.added_at || 0);
-					break;
-				case 'last_read':
-					comparison = (a.last_read_at || a.added_at || 0) - (b.last_read_at || b.added_at || 0);
-					break;
-				case 'series':
-					return compareSeriesBooks(a, b);
-				default:
-					comparison = 0;
-			}
-			return sortDir === 'desc' ? -comparison : comparison;
-		});
-	}
-
-	function compareSeriesBooks(a: any, b: any) {
-		const aSeries = sortKey(a.series);
-		const bSeries = sortKey(b.series);
-		if (!aSeries && bSeries) return 1;
-		if (aSeries && !bSeries) return -1;
-
-		const seriesComparison = aSeries.localeCompare(bSeries);
-		if (seriesComparison !== 0) return sortDir === 'desc' ? -seriesComparison : seriesComparison;
-
-		const aNumber = Number(a.series_number || 0);
-		const bNumber = Number(b.series_number || 0);
-		if (aNumber && !bNumber) return -1;
-		if (!aNumber && bNumber) return 1;
-		if (aNumber !== bNumber) return sortDir === 'desc' ? bNumber - aNumber : aNumber - bNumber;
-		return sortKey(a.title).localeCompare(sortKey(b.title));
-	}
-
 	const sortOptions = [
 		{ value: 'title', label: 'Title' },
 		{ value: 'authors', label: 'Author' },
@@ -1019,6 +982,19 @@
 
     function handleBookKeydown(event: KeyboardEvent) {
 		if (event.key !== 'Enter' && event.key !== ' ') return;
+		if (!bulkSelectMode) {
+			if (event.key === 'Enter') {
+				if (event.target instanceof HTMLElement && event.target.closest('a, button')) return;
+				const bookId = Number((event.currentTarget as HTMLElement).dataset.bookId);
+				if (bookId > 0) {
+					event.preventDefault();
+					saveRouteScrollPosition();
+					persistBulkSelectionState();
+					void goto(`/book/${bookId}`);
+				}
+			}
+			return;
+		}
 		event.preventDefault();
 		handleBookClick(event as unknown as MouseEvent);
     }
@@ -1075,12 +1051,10 @@
 	function updateSelectAllMode() {
 		if (selectedBooks.size === 0) {
 			selectAllMode = 'none';
-		} else if (selectedBooks.size === books.length && books.length < totalBooks) {
-			selectAllMode = 'page'; // Selected all on page but not all in filtered set
-		} else if (selectedBooks.size === totalBooks) {
-			selectAllMode = 'filtered'; // Selected all in filtered set
 		} else {
-			selectAllMode = 'page'; // Partial selection on page
+			// Explicit per-book selections must stay ID-based ('page') and never
+			// silently upgrade to 'filtered' (filter-based bulk operations).
+			selectAllMode = 'page';
 		}
 	}
 
@@ -1274,6 +1248,10 @@
 		for (const language of getQueryValues(params, 'language')) {
 			filters.push({ key: 'language', value: language, label: `Language: ${language}` });
 		}
+		const pubDate = params.get('pub_date')?.trim();
+		if (pubDate) {
+			filters.push({ key: 'pub_date', value: pubDate, label: `Published: ${pubDate}` });
+		}
 		for (const status of getQueryValues(params, 'status')) {
 			const label = status === 'reading' ? 'Reading' : status === 'finished' ? 'Finished' : 'Unread';
 			filters.push({ key: 'status', value: status, label: `Status: ${label}` });
@@ -1380,8 +1358,15 @@
 		return getQueryValues($page.url.searchParams, 'format').includes(format);
 	}
 
+	function normalizeAuthorKey(value: string): string {
+		return value.toLowerCase().replace(/[.,]+/g, ' ').replace(/\s+/g, ' ').trim();
+	}
+
 	function isAuthorSelected(authorName: string): boolean {
-		return getQueryValues($page.url.searchParams, 'author').includes(authorName);
+		const target = normalizeAuthorKey(authorName);
+		return getQueryValues($page.url.searchParams, 'author').some(
+			(selected) => selected === authorName || normalizeAuthorKey(selected) === target
+		);
 	}
 
 	function isSeriesSelected(seriesName: string): boolean {
@@ -1769,7 +1754,7 @@
 		</div>
 	{:else}
 		<div class={viewMode === 'grid' ? 'grid' : 'space-y-4'} style={gridStyle}>
-			{#each books as book}
+			{#each books as book (book.id)}
 				{#if viewMode === 'grid'}
 					<div
 						class="relative group {selectedBooks.has(book.id) ? 'ring-2 ring-[var(--color-primary-500)] ring-offset-2 ring-offset-[var(--color-surface-base)] rounded-lg' : ''}"
@@ -1781,6 +1766,7 @@
 						ontouchstart={handleTouchStart}
 						ontouchmove={handleTouchMove}
 						ontouchend={handleTouchEnd}
+						ontouchcancel={handleTouchEnd}
 						onkeydown={handleBookKeydown}
 						role="button"
 						tabindex="0"

@@ -66,10 +66,13 @@ func TestCombineBooksMergesFilesAndRelatedRows(t *testing.T) {
 		INSERT INTO reading_position (book_id, file_id, owner_user_id, channel, percent, active_reader_mode, locators_json, source_hash, revision, updated_at_ms)
 		VALUES (11, 11, 1, 'standard', 80, 'pdf', '{}', '', 1, 200)
 	`)
-	mustExec(t, `
-		INSERT INTO book_fts(rowid, title, authors, description, series)
-		SELECT id, title, '', '', '' FROM book_metadata WHERE book_id = 11
-	`)
+	var existingFTS int
+	if err := appDB.QueryRow(`SELECT COUNT(*) FROM book_fts_docsize WHERE id IN (SELECT id FROM book_metadata WHERE book_id = 11)`).Scan(&existingFTS); err != nil {
+		t.Fatalf("count existing fts: %v", err)
+	}
+	if existingFTS != 1 {
+		t.Fatalf("existing fts rows = %d, want 1", existingFTS)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/books/combine", strings.NewReader(`{"primary_book_id":10,"book_ids":[10,11]}`))
 	req = req.WithContext(authContextWithUser(req.Context(), &AppUser{ID: 1, IsAdmin: true}))

@@ -141,7 +141,13 @@
 	function moveGesture(event: PointerEvent) {
 		if (!dragStart || !carousel || event.pointerId !== dragStart.id) return;
 		if (!dragging) {
-			if (Math.abs(event.clientX - dragStart.x) <= 10 || Math.abs(event.clientX - dragStart.x) < Math.abs(event.clientY - dragStart.y)) return;
+			const dx = Math.abs(event.clientX - dragStart.x);
+			const dy = Math.abs(event.clientY - dragStart.y);
+			if (dragStart.pan) {
+				if (dx <= 6) return;
+			} else if (dx <= 10 || dx < dy) {
+				return;
+			}
 			dragging = true;
 			carousel.style.scrollSnapType = 'none';
 			carousel.setPointerCapture(event.pointerId);

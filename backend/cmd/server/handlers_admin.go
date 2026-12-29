@@ -785,11 +785,15 @@ func metadataLookupCandidatesForJob(candidates []MetadataCandidate, topMatchOnly
 
 func processMetadataLookupJob(jobID int64, req MetadataLookupJobRequest, title string, results []MetadataLookupJobResultItem, failed int, firstErr string) {
 	startedAt := time.Now().Unix()
-	res, _ := appDB.Exec(`
+	res, err := appDB.Exec(`
 		UPDATE metadata_job
 		SET status = ?, started_at = ?
 		WHERE id = ? AND status = 'queued'
 	`, "running", startedAt, jobID)
+	if err != nil {
+		slog.Error("Failed to start metadata lookup job", "jobID", jobID, "error", err)
+		return
+	}
 	if rows, err := res.RowsAffected(); err == nil && rows == 0 {
 		return
 	}
@@ -951,11 +955,18 @@ func finalizeMetadataLookupJobCancelled(jobID int64, title string, bookIDs []int
 
 func processMetadataApplyJob(jobID int64, req MetadataApplyJobRequest, title string) {
 	startedAt := time.Now().Unix()
-	_, _ = appDB.Exec(`
+	res, err := appDB.Exec(`
 		UPDATE metadata_job
 		SET status = ?, started_at = ?
-		WHERE id = ?
+		WHERE id = ? AND status = 'queued'
 	`, "running", startedAt, jobID)
+	if err != nil {
+		slog.Error("Failed to start metadata apply job", "jobID", jobID, "error", err)
+		return
+	}
+	if rows, err := res.RowsAffected(); err == nil && rows == 0 {
+		return
+	}
 
 	results := make([]MetadataApplyJobResultItem, 0, len(req.Items))
 	completed := 0

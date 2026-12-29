@@ -332,6 +332,9 @@
 		if (sidebarClickTimer) clearTimeout(sidebarClickTimer);
 		stopResize();
 		document.removeEventListener('click', closeLibraryMenu);
+		if ((window as any).refreshSidebar === loadData) {
+			delete (window as any).refreshSidebar;
+		}
 		if (refreshTimer !== null) {
 			window.clearInterval(refreshTimer);
 		}
@@ -764,7 +767,6 @@
 					{@const library = entry.item}
 				{@const parsedLibraryIcon = parseLibraryIcon(library.icon || 'book')}
 				<div
-					role="listitem"
 					class="group/library-row relative flex items-center rounded-md transition-all duration-200 {isActive('/library?library=' + library.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
 				>
 
@@ -800,7 +802,7 @@
 					</a>
 					<button
 						type="button"
-						class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded px-1.5 text-xs font-medium text-[var(--color-surface-500)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] bg-[var(--color-surface-700)]"
+						class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/50 hover:bg-[var(--color-surface-600)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]"
 						aria-haspopup="menu"
 						aria-expanded={activeLibraryMenu?.id === library.id}
 						aria-label="Open actions for {library.name}"
@@ -857,7 +859,7 @@
 						{/if}
 						<span class="min-w-0 flex-1 truncate">{library.name}</span>
 					</a>
-					<button type="button" class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-none items-center justify-center rounded bg-[var(--color-surface-700)] px-1.5 text-xs font-medium text-[var(--color-surface-500)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]" aria-haspopup="menu" aria-expanded={activeLibraryMenu?.id === library.id} aria-label="Open actions for {library.name}" title="Audio library actions" onclick={(event) => openLibraryMenu(event, library)}>
+					<button type="button" class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-none items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/50 hover:bg-[var(--color-surface-600)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]" aria-haspopup="menu" aria-expanded={activeLibraryMenu?.id === library.id} aria-label="Open actions for {library.name}" title="Audio library actions" onclick={(event) => openLibraryMenu(event, library)}>
 						<span class="transition-opacity group-hover/count:opacity-0 {activeLibraryMenu?.id === library.id ? 'opacity-0' : ''}">{library.book_count}</span>
 						<svg class="absolute h-4 w-4 opacity-0 transition-opacity group-hover/count:opacity-100 {activeLibraryMenu?.id === library.id ? 'opacity-100' : ''}" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
 					</button>
@@ -901,7 +903,6 @@
 					{@const shelf = entry.item}
 				{@const parsedShelfIcon = parseLibraryIcon(shelf.icon || (shelf.is_magic === 1 ? 'sparkles' : 'bookmark'))}
 				<div
-					role="listitem"
 					class="group/shelf-row relative flex items-center rounded-md transition-all duration-200 {isActive('/shelves/' + shelf.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
 				>
 
@@ -940,7 +941,7 @@
 							</span>
 						{/if}
 					</a>
-					<span class="mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded bg-[var(--color-surface-700)] px-1.5 text-xs font-medium text-[var(--color-surface-500)]">
+					<span class="mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)]">
 						{shelf.book_count}
 					</span>
 				</div>
@@ -1038,7 +1039,7 @@
 			href="/settings?tab=general"
 			class="block px-2.5 py-1.5 text-sm text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
 			role="menuitem"
-			onclick={closeLibraryMenu}
+			onclick={() => { closeLibraryMenu(); $mobileMenuOpen = false; }}
 		>
 			Manage Libraries
 		</a>

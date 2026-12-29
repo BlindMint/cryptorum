@@ -1,6 +1,7 @@
 package audiometa
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -45,7 +46,9 @@ func Probe(path string) (Metadata, error) {
 	if _, err := exec.LookPath("ffprobe"); err != nil {
 		return Metadata{}, err
 	}
-	output, err := exec.Command("ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_chapters", path).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", path).Output()
 	if err != nil {
 		return Metadata{}, err
 	}
@@ -54,6 +57,9 @@ func Probe(path string) (Metadata, error) {
 			Duration string            `json:"duration"`
 			Tags     map[string]string `json:"tags"`
 		} `json:"format"`
+		Streams []struct {
+			Tags map[string]string `json:"tags"`
+		} `json:"streams"`
 		Chapters []struct {
 			Start string            `json:"start_time"`
 			End   string            `json:"end_time"`
@@ -63,7 +69,19 @@ func Probe(path string) (Metadata, error) {
 	if err := json.Unmarshal(output, &parsed); err != nil {
 		return Metadata{}, err
 	}
-	tags := lowerTags(parsed.Format.Tags)
+	tags := map[string]string{}
+	for _, stream := range parsed.Streams {
+		for key, value := range lowerTags(stream.Tags) {
+			if value != "" && tags[key] == "" {
+				tags[key] = value
+			}
+		}
+	}
+	for key, value := range lowerTags(parsed.Format.Tags) {
+		if value != "" {
+			tags[key] = value
+		}
+	}
 	metadata := Metadata{
 		Title:       tags["title"],
 		Artists:     splitList(first(tags["artist"], tags["author"], tags["composer"])),
@@ -199,13 +217,23 @@ func SyncFile(db *sql.DB, ownerID, bookID, fileID int64, path, format, sourceHas
 		}
 	}
 	if probeErr == nil {
-		if _, err := db.Exec(`DELETE FROM audio_chapter WHERE audio_item_id = ?`, itemID); err != nil {
+		tx, txErr := db.Begin()
+		if txErr != nil {
+			return txErr
+		}
+		if _, err := tx.Exec(`DELETE FROM audio_chapter WHERE audio_item_id = ?`, itemID); err != nil {
+			_ = tx.Rollback()
 			return err
 		}
 		for position, chapter := range metadata.Chapters {
-			if _, err := db.Exec(`INSERT INTO audio_chapter (audio_item_id, position, title, start_seconds, end_seconds) VALUES (?, ?, ?, ?, ?)`, itemID, position, chapter.Title, chapter.Start, chapter.End); err != nil {
+			if _, err := tx.Exec(`INSERT INTO audio_chapter (audio_item_id, position, title, start_seconds, end_seconds) VALUES (?, ?, ?, ?, ?)`, itemID, position, chapter.Title, chapter.Start, chapter.End); err != nil {
+				_ = tx.Rollback()
 				return err
 			}
+		}
+		if err := tx.Commit(); err != nil {
+			_ = tx.Rollback()
+			return err
 		}
 	}
 	groupKey := "book:" + strconv.FormatInt(bookID, 10)

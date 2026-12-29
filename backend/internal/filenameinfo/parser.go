@@ -68,8 +68,7 @@ func Analyze(path string) Analysis {
 		}
 	}
 
-	lower := strings.ToLower(name)
-	if index := strings.LastIndex(lower, " by "); index > 0 {
+	if index := lastIndexASCIIFold(name, " by "); index > 0 {
 		title := normalize(name[:index])
 		author := normalizeAuthorSource(name[index+4:])
 		if title != "" && likelyAuthor(author) && !looksLikeTitlePhrase(title, author) {
@@ -80,6 +79,34 @@ func Analyze(path string) Analysis {
 		}
 	}
 	return finalize(result)
+}
+
+func lastIndexASCIIFold(s, needle string) int {
+	n := len(needle)
+	if n == 0 || n > len(s) {
+		return -1
+	}
+	for i := len(s) - n; i >= 0; i-- {
+		match := true
+		for j := 0; j < n; j++ {
+			a := s[i+j]
+			b := needle[j]
+			if a >= 'A' && a <= 'Z' {
+				a += 'a' - 'A'
+			}
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if a != b {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }
 
 func looksLikeTitlePhrase(title, author string) bool {

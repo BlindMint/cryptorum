@@ -10,9 +10,10 @@
 	import { readerSettings, speedReaderThemes, fontFamilies, fontWeightOptions, resolveFontFamily, type SpeedReaderSetting } from '$lib/stores/readerSettings';
 	import { currentTheme as appThemeStore, resolveThemeColors, addCustomTheme, removeCustomTheme, generateId, type FullTheme } from '$lib/stores/theme';
 	import ThemePreviewSwatch from '$lib/components/ThemePreviewSwatch.svelte';
-	import { trackReaderBottomBar } from '$lib/stores/readerBottomBar';
+	import { trackReaderBottomBar, readerBottomBarHeight } from '$lib/stores/readerBottomBar';
 	import { normalizeBookFormat } from '$lib/utils/book-formats';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
+	import { toggleReaderFullscreen } from '$lib/utils/fullscreen';
 	import {
 		ReadingProgressController,
 		readingPositionAsLegacy,
@@ -45,9 +46,10 @@
 	let settingsPanelRef: HTMLDivElement | null = $state(null);
 	let wpmMenuRef: HTMLDivElement | null = $state(null);
 	let wordContainerEl = $state<HTMLDivElement | null>(null);
-	let accentCharEl = $state<HTMLSpanElement | null>(null);
-	let accentWidth = $state(0);
-	let currentSessionId = $state<number | null>(null);
+	let fontsLoadedVersion = $state(0);
+	let loadedBookKey = '';
+	let bookLoadToken = 0;
+	let textRestored = false;
 	let lastWheelNavigationAt = 0;
 	let sessionEnded = false;
 	let handlePageExit: (() => void) | null = null;
@@ -56,6 +58,37 @@
 	let activeFile = $state<ReaderFile | null>(null);
 	let progressController: ReadingProgressController | null = null;
 	const readerTitle = $derived(getReaderDisplayTitle(book, readerFiles, loading, requestedFormat));
+	const graphemeSegmenter =
+		typeof Intl !== 'undefined' && 'Segmenter' in Intl
+			? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+			: null;
+	let measureCtx: CanvasRenderingContext2D | null = null;
+	const accentWidthCache = new Map<string, number>();
+
+	function measureAccentWidth(
+		char: string,
+		fontWeight: number,
+		wordSize: number,
+		fontFamily: string,
+		letterSpacing: number,
+		fontVersion: number
+	): number {
+		if (!browser || !char) return 0;
+		const key = `${fontVersion}|${fontWeight}|${wordSize}|${fontFamily}|${letterSpacing}|${char}`;
+		const cached = accentWidthCache.get(key);
+		if (cached !== undefined) return cached;
+		if (!measureCtx) {
+			measureCtx = document.createElement('canvas').getContext('2d');
+		}
+		if (!measureCtx) return wordSize * 0.55;
+		measureCtx.font = `${fontWeight} ${wordSize}px ${fontFamily}`;
+		const measured = measureCtx.measureText(char).width + letterSpacing;
+		if (accentWidthCache.size > 512) {
+			accentWidthCache.clear();
+		}
+		accentWidthCache.set(key, measured);
+		return measured;
+	}
 
 	// Word picker state
 	let wordPickerPending = $state(0);   // word the user is about to jump to
@@ -71,6 +104,7 @@
 	let wordPickerJumpTimer: ReturnType<typeof setTimeout> | null = null;
 	const WORD_PICKER_INITIAL_RADIUS = 320;
 	const WORD_PICKER_CHUNK_SIZE = 1000;
+	const WORD_PICKER_MAX_WINDOW = 3000;
 	const WORD_PICKER_PRELOAD_MARGIN = '900px 0px';
 
 	function preprocessText(text: string): string {
@@ -112,9 +146,9 @@
 	}
 
 	function isSentenceEnding(word: string): boolean {
-		const trimmed = word.trim();
-		return trimmed.endsWith('.') || trimmed.endsWith('!') || trimmed.endsWith('?') ||
-		       trimmed.endsWith(';') || trimmed.endsWith(':');
+		const stripped = word.trim().replace(/["'”’»›)\]]+$/g, '');
+		return stripped.endsWith('.') || stripped.endsWith('!') || stripped.endsWith('?') ||
+		       stripped.endsWith(';') || stripped.endsWith(':') || stripped.endsWith('…');
 	}
 
 	function buildParagraphs(ws: ProcessedWord[]): { start: number; end: number }[] {
@@ -204,6 +238,21 @@
 	let readerTheme = $state(speedReaderThemes[0]);
 	let appTheme = $state<FullTheme | null>(null);
 	let currentFontFamily = $derived(resolveFontFamily(settings.fontFamily));
+	const currentWordParts = $derived(
+		words.length > 0 && currentIndex >= 0 && currentIndex < words.length
+			? getWordParts(words[currentIndex])
+			: { before: '', accent: '', after: '' }
+	);
+	const accentWidth = $derived(
+		measureAccentWidth(
+			currentWordParts.accent,
+			settings.fontWeight,
+			settings.wordSize,
+			currentFontFamily,
+			settings.letterSpacing,
+			fontsLoadedVersion
+		)
+	);
 
 	function updateReaderTheme() {
 		const theme = resolveThemeColors(
@@ -230,62 +279,133 @@
 		updateReaderTheme();
 	});
 
+	function resetSpeedBookState() {
+		stop();
+		if (progressController && !closeTasksStarted) {
+			void saveProgress(true);
+			void endSession(true);
+		}
+		progressController?.destroy();
+		progressController = null;
+		book = null;
+		readerFiles = [];
+		activeFile = null;
+		loading = true;
+		loadError = '';
+		words = [];
+		wordPickerParagraphs = [];
+		currentIndex = 0;
+		savedProgress = null;
+		textRestored = false;
+		showWordPicker = false;
+		showWpmMenu = false;
+		sessionEnded = false;
+		closeTasksStarted = false;
+	}
+
+	async function loadSpeedBook(bookId: string, routeFormat: string | null = null, routeFileId: string | null = null) {
+		const token = ++bookLoadToken;
+		const nextKey = `${bookId}:${normalizeBookFormat(routeFormat)}:${routeFileId ?? ''}`;
+		if (loadedBookKey && loadedBookKey !== nextKey) {
+			resetSpeedBookState();
+		}
+		loadedBookKey = nextKey;
+		requestedFormat = normalizeBookFormat(routeFormat);
+		textRestored = false;
+		try {
+			const [res, filesRes] = await Promise.all([
+				fetch(`/api/books/${bookId}`, { cache: 'no-store' }),
+				fetch(`/api/books/${bookId}/files`, { cache: 'no-store' })
+			]);
+			if (token !== bookLoadToken) return;
+			if (!res.ok) throw new Error(await fileResponseError(res));
+			book = await res.json();
+			if (!filesRes.ok) throw new Error(await fileResponseError(filesRes));
+			readerFiles = await filesRes.json();
+			if (token !== bookLoadToken) return;
+			activeFile = selectReaderFile(readerFiles, requestedFormat, [
+				'epub', 'pdf', 'txt', 'text', 'html', 'htm', 'mobi', 'azw', 'azw3', 'azw4',
+				'fb2', 'docx', 'rtf', 'odt', 'pdb', 'lrf'
+			], routeFileId);
+			requireReadableFile(activeFile);
+			await startSession();
+			if (token !== bookLoadToken) return;
+			await loadText();
+		} catch (e) {
+			if (token !== bookLoadToken) return;
+			console.error('Failed to load book:', e);
+			loadError = e instanceof Error ? e.message : 'Failed to load book. Check your connection and try again.';
+		} finally {
+			if (token === bookLoadToken) {
+				loading = false;
+			}
+		}
+	}
+
+	$effect(() => {
+		const bookId = $page.params.bookID;
+		const routeFormat = $page.url.searchParams.get('format');
+		const routeFileId = $page.url.searchParams.get('file_id');
+		const nextKey = `${bookId || ''}:${normalizeBookFormat(routeFormat)}:${routeFileId ?? ''}`;
+		if (!browser || !bookId || nextKey === loadedBookKey) return;
+		void loadSpeedBook(bookId, routeFormat, routeFileId);
+	});
+
 	onMount(() => {
+		let disposed = false;
 		const globalTapListener = (event: MouseEvent) => {
 			const target = event.target as Node | null;
 			if (!target || !containerEl || !containerEl.contains(target)) return;
 			handleTap(event);
 		};
 
-		void (async () => {
-				await document.fonts?.ready;
-				const bookId = $page.params.bookID;
-				requestedFormat = normalizeBookFormat($page.url.searchParams.get('format'));
-				try {
-					const [res, filesRes] = await Promise.all([
-						fetch(`/api/books/${bookId}`),
-						fetch(`/api/books/${bookId}/files`)
-					]);
-					if (!res.ok) throw new Error(await fileResponseError(res));
-					if (res.ok) {
-						book = await res.json();
-						if (!filesRes.ok) throw new Error(await fileResponseError(filesRes));
-						if (filesRes.ok) {
-							readerFiles = await filesRes.json();
-						}
-						activeFile = selectReaderFile(readerFiles, requestedFormat, ['epub', 'pdf', 'txt', 'html', 'mobi', 'azw3', 'fb2']);
-						requireReadableFile(activeFile);
-						await startSession();
-						await loadText();
-				}
-			} catch (e) {
-				console.error('Failed to load book:', e);
-				loadError = e instanceof Error ? e.message : 'Failed to load book. Check your connection and try again.';
-			} finally {
-				loading = false;
-			}
+		handlePageExit = () => {
+			if (closeTasksStarted) return;
+			stop();
+			void endSession(true);
+		};
 
-			handlePageExit = () => {
-				if (closeTasksStarted) return;
-				stop();
-				void endSession(true);
-			};
+		window.addEventListener('pagehide', handlePageExit);
+		window.addEventListener('beforeunload', handlePageExit);
+		window.addEventListener('keydown', handleKeyDown);
+		window.addEventListener('wheel', handleWheelNavigation, { passive: false });
+		window.addEventListener('click', globalTapListener);
+		document.addEventListener('visibilitychange', handleReaderVisibilityChange);
 
-			window.addEventListener('pagehide', handlePageExit);
-			window.addEventListener('beforeunload', handlePageExit);
-			window.addEventListener('keydown', handleKeyDown);
-			window.addEventListener('wheel', handleWheelNavigation, { passive: false });
-			window.addEventListener('click', globalTapListener);
-			document.addEventListener('visibilitychange', handleReaderVisibilityChange);
-		})();
+		void document.fonts?.ready.then(() => {
+			if (disposed) return;
+			accentWidthCache.clear();
+			fontsLoadedVersion += 1;
+		});
 
 		return () => {
+			disposed = true;
+			if (handlePageExit) {
+				window.removeEventListener('pagehide', handlePageExit);
+				window.removeEventListener('beforeunload', handlePageExit);
+			}
+			window.removeEventListener('keydown', handleKeyDown);
+			window.removeEventListener('wheel', handleWheelNavigation);
 			window.removeEventListener('click', globalTapListener);
+			document.removeEventListener('visibilitychange', handleReaderVisibilityChange);
 		};
 	});
 
 	function handleKeyDown(e: KeyboardEvent) {
-		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			if (showWordPicker) {
+				cancelWordPicker(e);
+			} else if (showWpmMenu) {
+				closeWpmMenu(e);
+			} else if (showSettings) {
+				showSettings = false;
+			} else {
+				void closeReader();
+			}
+			return;
+		}
+		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
 		if (showWordPicker || showSettings || showWpmMenu) return;
 
 		if (e.code === 'Space') {
@@ -297,9 +417,6 @@
 		} else if (e.code === 'ArrowLeft') {
 			e.preventDefault();
 			stepWord(-1);
-		} else if (e.key === 'Escape') {
-			e.preventDefault();
-			void closeReader();
 		}
 	}
 
@@ -344,6 +461,10 @@
 		document.removeEventListener('visibilitychange', handleReaderVisibilityChange);
 		wordPickerObserver?.disconnect();
 		if (wordPickerJumpTimer) clearTimeout(wordPickerJumpTimer);
+		if (controlsTimeout) {
+			clearTimeout(controlsTimeout);
+			controlsTimeout = null;
+		}
 		unsubSettings();
 		unsubTheme();
 		stop();
@@ -408,6 +529,9 @@
 				} else {
 					loadError = '';
 				}
+				if (words.length > 0 && !loadError) {
+					textRestored = true;
+				}
 			} else {
 				loadError = await responseErrorMessage(res, 'Failed to load text for speed reading.');
 			}
@@ -428,7 +552,7 @@
 	}
 
 	function getSpeedCheckpoint(reachedEnd = false) {
-		if (words.length === 0) return null;
+		if (words.length === 0 || !textRestored || loadError) return null;
 		const denominator = Math.max(1, words.length - 1);
 		return {
 			readerMode: 'speed' as const,
@@ -469,7 +593,7 @@
 			return baseDelay + settings.sentencePause;
 		}
 
-		if (/[,;]$/.test(word.text)) {
+		if (/[,;]["'”’»›)\]]*$/.test(word.text)) {
 			return baseDelay * 1.5;
 		}
 
@@ -478,26 +602,36 @@
 
 	function play() {
 		if (words.length === 0) return;
+		if (intervalId !== null) {
+			clearTimeout(intervalId);
+			intervalId = null;
+		}
 		isPlaying = true;
 		hideControls();
 
+		let nextTickAt = performance.now() + getWordDelay(words[currentIndex]);
 		const advanceWord = () => {
+			if (!isPlaying) return;
 			if (currentIndex < words.length - 1) {
 				currentIndex++;
 				const delay = getWordDelay(words[currentIndex]);
-				intervalId = window.setTimeout(advanceWord, delay);
+				const now = performance.now();
+				nextTickAt += delay;
+				if (now - nextTickAt > delay * 2) {
+					nextTickAt = now + delay;
+				}
+				intervalId = window.setTimeout(advanceWord, Math.max(4, nextTickAt - now));
 			} else {
 				stop(true);
 			}
 		};
 
-		const delay = getWordDelay(words[currentIndex]);
-		intervalId = window.setTimeout(advanceWord, delay);
+		intervalId = window.setTimeout(advanceWord, Math.max(4, nextTickAt - performance.now()));
 	}
 
 	function stop(reachedEnd = false) {
 		isPlaying = false;
-		if (intervalId) {
+		if (intervalId !== null) {
 			clearTimeout(intervalId);
 			intervalId = null;
 		}
@@ -517,15 +651,20 @@
 	function reset() {
 		stop();
 		currentIndex = 0;
-		saveProgress();
+		void saveProgress();
 	}
 
 	function stepWord(direction: 1 | -1) {
-		if (isPlaying) stop();
+		const wasPlaying = isPlaying;
+		if (wasPlaying) stop();
+		const previous = currentIndex;
 		if (direction > 0 && currentIndex < words.length - 1) {
 			currentIndex++;
 		} else if (direction < 0 && currentIndex > 0) {
 			currentIndex--;
+		}
+		if (currentIndex !== previous) {
+			void saveProgress(false, currentIndex === words.length - 1);
 		}
 	}
 
@@ -586,13 +725,24 @@
 		const previousTop = wordPickerScrollEl.scrollTop;
 		if (direction === 'up') {
 			wordPickerVisibleStart = Math.max(0, wordPickerVisibleStart - WORD_PICKER_CHUNK_SIZE);
+			if (wordPickerVisibleEnd - wordPickerVisibleStart > WORD_PICKER_MAX_WINDOW) {
+				wordPickerVisibleEnd = wordPickerVisibleStart + WORD_PICKER_MAX_WINDOW;
+			}
 		} else {
 			wordPickerVisibleEnd = Math.min(words.length, wordPickerVisibleEnd + WORD_PICKER_CHUNK_SIZE);
+			if (wordPickerVisibleEnd - wordPickerVisibleStart > WORD_PICKER_MAX_WINDOW) {
+				wordPickerVisibleStart = wordPickerVisibleEnd - WORD_PICKER_MAX_WINDOW;
+			}
 		}
 
 		await tick();
-		if (direction === 'up' && wordPickerScrollEl) {
-			wordPickerScrollEl.scrollTop = previousTop + (wordPickerScrollEl.scrollHeight - previousHeight);
+		if (wordPickerScrollEl) {
+			const heightDelta = wordPickerScrollEl.scrollHeight - previousHeight;
+			if (direction === 'up') {
+				wordPickerScrollEl.scrollTop = Math.max(0, previousTop + heightDelta);
+			} else if (heightDelta < 0) {
+				wordPickerScrollEl.scrollTop = Math.max(0, previousTop + heightDelta);
+			}
 		}
 		wordPickerExtending = false;
 	}
@@ -693,9 +843,8 @@
 	}
 
 	function splitGraphemes(text: string): string[] {
-		if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
-			const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-			return Array.from(segmenter.segment(text), segment => segment.segment);
+		if (graphemeSegmenter) {
+			return Array.from(graphemeSegmenter.segment(text), segment => segment.segment);
 		}
 		return Array.from(text);
 	}
@@ -772,9 +921,14 @@
 		}
 	}
 
+	function progressPercent(): number {
+		if (words.length <= 0) return 0;
+		if (words.length === 1) return 100;
+		return (currentIndex / Math.max(1, words.length - 1)) * 100;
+	}
+
 	function formatProgress(): string {
-		const percent = words.length > 0 ? Math.round((currentIndex / words.length) * 100) : 0;
-		return `${percent}%`;
+		return `${Math.round(progressPercent())}%`;
 	}
 
 	function formatWordProgress(): string {
@@ -794,11 +948,7 @@
 	}
 
 	function toggleFullscreen() {
-		if (!document.fullscreenElement) {
-			document.documentElement.requestFullscreen().catch(console.error);
-		} else {
-			document.exitFullscreen().catch(console.error);
-		}
+		toggleReaderFullscreen(false).catch(console.error);
 	}
 
 	function startCloseBackgroundTasks() {
@@ -851,19 +1001,6 @@
 		wordPickerVisibleEnd;
 		const timer = setTimeout(setupWordPickerObserver, 0);
 		return () => clearTimeout(timer);
-	});
-
-	$effect(() => {
-		currentIndex;
-		settings.wordSize;
-		settings.fontFamily;
-		settings.fontWeight;
-		settings.letterSpacing;
-		settings.accentEnabled;
-
-		tick().then(() => {
-			accentWidth = accentCharEl?.getBoundingClientRect().width ?? 0;
-		});
 	});
 </script>
 
@@ -993,7 +1130,6 @@
 			{/if}
 
 			<!-- Word -->
-			{@const wordParts = getWordParts(words[currentIndex])}
 			<div
 				bind:this={wordContainerEl}
 				class="absolute speed-word-stage"
@@ -1004,24 +1140,22 @@
 						class="speed-word speed-word-centered"
 						style="font-family: {currentFontFamily}; font-size: {settings.wordSize}px; font-weight: {settings.fontWeight}; letter-spacing: {settings.letterSpacing}px;"
 					>
-						<span>{wordParts.before}</span><span
-							bind:this={accentCharEl}
+						<span>{currentWordParts.before}</span><span
 							class="accent-char"
 							style={settings.accentEnabled ? `color: ${settings.accentColor}; opacity: ${settings.accentOpacity};` : ''}
-						>{wordParts.accent}</span><span>{wordParts.after}</span>
+						>{currentWordParts.accent}</span><span>{currentWordParts.after}</span>
 					</p>
 				{:else}
 					<p
 						class="speed-word speed-word-orp"
 						style="font-family: {currentFontFamily}; font-size: {settings.wordSize}px; font-weight: {settings.fontWeight}; letter-spacing: {settings.letterSpacing}px;"
 					>
-						<span class="speed-word-before">{wordParts.before}</span>
+						<span class="speed-word-before">{currentWordParts.before}</span>
 						<span
-							bind:this={accentCharEl}
 							class="accent-char speed-word-accent"
 							style={settings.accentEnabled ? `color: ${settings.accentColor}; opacity: ${settings.accentOpacity};` : ''}
-						>{wordParts.accent}</span>
-						<span class="speed-word-after">{wordParts.after}</span>
+						>{currentWordParts.accent}</span>
+						<span class="speed-word-after">{currentWordParts.after}</span>
 					</p>
 				{/if}
 			</div>
@@ -1083,8 +1217,8 @@
 
 			<div class="speed-status-strip">
 				<div class="speed-status-row">
-					<div class="speed-progress-line" aria-label="Speed reader progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={words.length > 0 ? Math.round((currentIndex / words.length) * 100) : 0}>
-						<div class="speed-progress-fill" style="width: {words.length > 0 ? (currentIndex / words.length) * 100 : 0}%;"></div>
+					<div class="speed-progress-line" aria-label="Speed reader progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(progressPercent())}>
+						<div class="speed-progress-fill" style="width: {progressPercent()}%;"></div>
 					</div>
 					{#if settings.showWordCount}
 						<span class="speed-word-count">{formatWordProgress()}</span>
@@ -1131,14 +1265,14 @@
 					tabindex="-1"
 					onclick={(e) => e.stopPropagation()}
 					onkeydown={(e) => { if (e.key === 'Escape') closeWpmMenu(e); }}
-					style="background-color: {readerTheme.bg}; border-color: {readerTheme.text}22;"
+					style="background-color: {readerTheme.bg}; border-color: color-mix(in srgb, {readerTheme.text} 14%, transparent);"
 				>
 					<div class="speed-wpm-value-row">
 					<button
 						type="button"
 						onclick={() => updateWpm(Math.max(50, settings.wpm - 100))}
 							class="speed-wpm-step-button speed-wpm-step-edge"
-							style="background-color: {readerTheme.text}18; color: {readerTheme.text};"
+							style="background-color: color-mix(in srgb, {readerTheme.text} 10%, transparent); color: {readerTheme.text};"
 					>
 						-100
 					</button>
@@ -1146,7 +1280,7 @@
 						type="button"
 						onclick={() => updateWpm(Math.max(50, settings.wpm - 50))}
 							class="speed-wpm-step-button speed-wpm-step-inner speed-wpm-step-minus"
-						style="background-color: {readerTheme.text}18; color: {readerTheme.text};"
+						style="background-color: color-mix(in srgb, {readerTheme.text} 10%, transparent); color: {readerTheme.text};"
 					>
 						-50
 					</button>
@@ -1155,7 +1289,7 @@
 						type="button"
 						onclick={() => updateWpm(Math.min(1200, settings.wpm + 50))}
 							class="speed-wpm-step-button speed-wpm-step-inner speed-wpm-step-plus"
-						style="background-color: {readerTheme.text}18; color: {readerTheme.text};"
+						style="background-color: color-mix(in srgb, {readerTheme.text} 10%, transparent); color: {readerTheme.text};"
 					>
 						+50
 					</button>
@@ -1163,7 +1297,7 @@
 						type="button"
 						onclick={() => updateWpm(Math.min(1200, settings.wpm + 100))}
 							class="speed-wpm-step-button speed-wpm-step-edge"
-						style="background-color: {readerTheme.text}18; color: {readerTheme.text};"
+						style="background-color: color-mix(in srgb, {readerTheme.text} 10%, transparent); color: {readerTheme.text};"
 					>
 						+100
 					</button>
@@ -1174,7 +1308,7 @@
 						type="button"
 						onclick={() => updateWpm(Math.max(50, settings.wpm - 10))}
 							class="speed-wpm-nudge-button"
-						style="background-color: {readerTheme.text}14; color: {readerTheme.text};"
+						style="background-color: color-mix(in srgb, {readerTheme.text} 8%, transparent); color: {readerTheme.text};"
 						aria-label="Decrease speed"
 					>
 						-
@@ -1187,13 +1321,13 @@
 						value={settings.wpm}
 						oninput={(e) => updateWpm(parseInt(e.currentTarget.value))}
 						class="speed-wpm-slider"
-						style="background-color: {readerTheme.text}20;"
+						style="background-color: color-mix(in srgb, {readerTheme.text} 13%, transparent);"
 					/>
 					<button
 						type="button"
 						onclick={() => updateWpm(Math.min(1200, settings.wpm + 10))}
 							class="speed-wpm-nudge-button"
-						style="background-color: {readerTheme.text}14; color: {readerTheme.text};"
+						style="background-color: color-mix(in srgb, {readerTheme.text} 8%, transparent); color: {readerTheme.text};"
 						aria-label="Increase speed"
 					>
 						+
@@ -1216,14 +1350,14 @@
 				onclick={(e) => { if (e.target === e.currentTarget) cancelWordPicker(e); }}
 			>
 			<!-- Header -->
-			<div class="flex-shrink-0 flex items-center justify-between px-5 py-4 border-b" style="border-color: {readerTheme.text}20;">
+			<div class="flex-shrink-0 flex items-center justify-between px-5 py-4 border-b" style="border-color: color-mix(in srgb, {readerTheme.text} 13%, transparent);">
 				<div>
 					<h3 class="font-semibold text-base" style="color: {readerTheme.text};">Jump to Position</h3>
-					<p class="text-xs mt-0.5" style="color: {readerTheme.text}60;">
+					<p class="text-xs mt-0.5" style="color: color-mix(in srgb, {readerTheme.text} 60%, transparent);">
 						Tap a word to select it, then confirm
 					</p>
 				</div>
-					<button type="button" onclick={(e) => cancelWordPicker(e)} class="speed-word-picker-close" style="color: {readerTheme.text}80;" aria-label="Close word picker" title="Close word picker">
+					<button type="button" onclick={(e) => cancelWordPicker(e)} class="speed-word-picker-close" style="color: color-mix(in srgb, {readerTheme.text} 80%, transparent);" aria-label="Close word picker" title="Close word picker">
 					<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
 					</svg>
@@ -1231,7 +1365,7 @@
 			</div>
 
 			<!-- Legend -->
-			<div class="flex-shrink-0 flex items-center gap-4 px-5 py-2 text-xs border-b" style="border-color: {readerTheme.text}10; color: {readerTheme.text}60;">
+			<div class="flex-shrink-0 flex items-center gap-4 px-5 py-2 text-xs border-b" style="border-color: color-mix(in srgb, {readerTheme.text} 7%, transparent); color: color-mix(in srgb, {readerTheme.text} 60%, transparent);">
 				<span class="flex items-center gap-1.5">
 					<span class="inline-block w-3 h-3 rounded-sm" style="background-color: var(--speed-reader-accent-strong);"></span>
 					Current position
@@ -1245,13 +1379,13 @@
 			<!-- Text content -->
 			<div bind:this={wordPickerScrollEl} class="flex-1 overflow-y-auto px-6 py-5">
 				{#if words.length === 0}
-					<div class="speed-word-picker-loading" style="color: {readerTheme.text}80;">
-						<div class="speed-word-picker-spinner" style="border-color: {readerTheme.text}24; border-bottom-color: {readerTheme.text};"></div>
+					<div class="speed-word-picker-loading" style="color: color-mix(in srgb, {readerTheme.text} 80%, transparent);">
+						<div class="speed-word-picker-spinner" style="border-color: color-mix(in srgb, {readerTheme.text} 15%, transparent); border-bottom-color: {readerTheme.text};"></div>
 						<span>Preparing word list...</span>
 					</div>
 				{:else}
 					<div bind:this={wordPickerTopSentinel} class="h-px" aria-hidden="true"></div>
-					<div class="speed-word-picker-window-note" style="color: {readerTheme.text}60;">
+					<div class="speed-word-picker-window-note" style="color: color-mix(in srgb, {readerTheme.text} 60%, transparent);">
 						Loaded words {(wordPickerVisibleStart + 1).toLocaleString()}-{wordPickerVisibleEnd.toLocaleString()} of {words.length.toLocaleString()}
 					</div>
 					{#each wordPickerVisibleParagraphs as para}
@@ -1293,7 +1427,7 @@
 			</div>
 
 			<!-- Seek bar -->
-			<div class="flex-shrink-0 px-5 py-3 border-t" style="border-color: {readerTheme.text}20;">
+			<div class="flex-shrink-0 px-5 py-3 border-t" style="border-color: color-mix(in srgb, {readerTheme.text} 13%, transparent);">
 				<input
 					type="range"
 					min="0"
@@ -1301,11 +1435,11 @@
 					value={wordPickerPending}
 					oninput={handleWordPickerSliderInput}
 					class="w-full h-2 rounded-lg appearance-none cursor-pointer"
-					style="background-color: {readerTheme.text}20;"
+					style="background-color: color-mix(in srgb, {readerTheme.text} 13%, transparent);"
 				/>
-				<div class="flex justify-between text-xs mt-1.5" style="color: {readerTheme.text}50;">
+				<div class="flex justify-between text-xs mt-1.5" style="color: color-mix(in srgb, {readerTheme.text} 50%, transparent);">
 					<span>Start</span>
-					<span class="font-mono" style="color: {readerTheme.text}80;">
+					<span class="font-mono" style="color: color-mix(in srgb, {readerTheme.text} 80%, transparent);">
 						Word {wordPickerPending + 1} / {words.length}
 						({Math.round((wordPickerPending / Math.max(1, words.length - 1)) * 100)}%)
 					</span>
@@ -1314,12 +1448,12 @@
 			</div>
 
 			<!-- Actions -->
-			<div class="flex-shrink-0 flex gap-3 px-5 py-4 border-t" style="border-color: {readerTheme.text}20;">
+			<div class="flex-shrink-0 flex gap-3 px-5 py-4 border-t" style="border-color: color-mix(in srgb, {readerTheme.text} 13%, transparent);">
 					<button
 						type="button"
 						onclick={(e) => cancelWordPicker(e)}
 						class="speed-word-picker-action speed-word-picker-action-secondary"
-					style="background-color: {readerTheme.text}15; color: {readerTheme.text};"
+					style="background-color: color-mix(in srgb, {readerTheme.text} 9%, transparent); color: {readerTheme.text};"
 				>
 					Cancel
 				</button>
@@ -1339,28 +1473,30 @@
 	{#if showSettings}
 		<div
 			bind:this={settingsPanelRef}
-			class="fixed right-0 w-[480px] shadow-xl z-[60] flex flex-col transform transition-transform duration-300"
+			class="fixed right-0 w-[480px] max-w-full min-h-0 overflow-hidden shadow-xl z-[60] flex flex-col transform transition-transform duration-300"
+			aria-label="Speed reader settings"
 			style="
 				top: var(--speed-reader-top-bar-height);
-				height: calc(100vh - var(--speed-reader-top-bar-height));
-				background-color: {readerTheme.bg}f2;
-				border-left: 1px solid {readerTheme.text}26;
+				bottom: {$readerBottomBarHeight}px;
+				background-color: color-mix(in srgb, {readerTheme.bg} 95%, transparent);
+				border-left: 1px solid color-mix(in srgb, {readerTheme.text} 15%, transparent);
 				color: {readerTheme.text};
 				backdrop-filter: blur(18px);
 				--color-surface-text: {readerTheme.text};
-				--color-surface-text-muted: {readerTheme.text}99;
-				--color-surface-border: {readerTheme.text}26;
-				--color-surface-base: {readerTheme.text}0f;
-				--color-surface-overlay: {readerTheme.bg}f2;
-				--color-surface-700: {readerTheme.text}18;
-				--color-surface-600: {readerTheme.text}24;
+				--color-surface-text-muted: color-mix(in srgb, {readerTheme.text} 60%, transparent);
+				--color-surface-border: color-mix(in srgb, {readerTheme.text} 15%, transparent);
+				--color-surface-base: color-mix(in srgb, {readerTheme.text} 6%, transparent);
+				--color-surface-overlay: color-mix(in srgb, {readerTheme.bg} 95%, transparent);
+				--color-surface-700: color-mix(in srgb, {readerTheme.text} 10%, transparent);
+				--color-surface-600: color-mix(in srgb, {readerTheme.text} 15%, transparent);
 				--color-primary-500: var(--speed-reader-accent);
 				--color-primary-600: var(--speed-reader-accent);
 				--color-primary-400: var(--speed-reader-chrome);
 				--color-primary-300: var(--speed-reader-chrome);
 			"
 		>
-			<div class="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
+			<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-6 custom-scrollbar"
+				style:padding-bottom="calc(24px + env(safe-area-inset-bottom))">
 				<ReaderTabs tabs={readerSettingsTabs} value={activeSettingsTab} idPrefix="speed" label="Speed reader settings tabs" onchange={(value) => activeSettingsTab = value} />
 
 				<div id={`speed-panel-${activeSettingsTab}`} role="tabpanel" aria-labelledby={`speed-tab-${activeSettingsTab}`} tabindex="0" class="space-y-6">

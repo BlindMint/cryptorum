@@ -368,3 +368,80 @@ func assertCoverDimensions(t *testing.T, data []byte, width, height int) {
 		t.Fatalf("expected cover dimensions %dx%d, got %dx%d", width, height, cfg.Width, cfg.Height)
 	}
 }
+
+func TestExtractEPUB3MetadataAndSplitAuthors(t *testing.T) {
+	coverBytes := pngBytes(t, color.NRGBA{G: 180, A: 255})
+	containerXML := `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`
+	opfXML := `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>Dune</dc:title>
+    <dc:creator opf:role="aut">Frank Herbert</dc:creator>
+    <dc:creator opf:role="trl">Some Translator</dc:creator>
+    <dc:subject>Science Fiction</dc:subject>
+    <dc:subject>Classic</dc:subject>
+    <dc:identifier opf:scheme="ISBN">urn:isbn:0441172717</dc:identifier>
+    <meta property="belongs-to-collection">Dune Chronicles</meta>
+    <meta property="group-position">1</meta>
+  </metadata>
+  <manifest>
+    <item id="cov" href="Images/my%20cover.png" media-type="image/png" properties="cover-image"/>
+  </manifest>
+</package>`
+
+	epubPath := filepath.Join(t.TempDir(), "dune.epub")
+	f, err := os.Create(epubPath)
+	if err != nil {
+		t.Fatalf("create epub: %v", err)
+	}
+	zw := zip.NewWriter(f)
+	for name, content := range map[string][]byte{
+		"META-INF/container.xml":    []byte(containerXML),
+		"OEBPS/content.opf":         []byte(opfXML),
+		"OEBPS/Images/my cover.png": coverBytes,
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write(content); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	f.Close()
+
+	meta, err := Extract(epubPath)
+	if err != nil {
+		t.Fatalf("Extract epub: %v", err)
+	}
+	if meta.Title != "Dune" {
+		t.Fatalf("Title = %q, want Dune", meta.Title)
+	}
+	if len(meta.Authors) != 1 || meta.Authors[0] != "Frank Herbert" {
+		t.Fatalf("Authors = %#v, want [Frank Herbert] (translator excluded)", meta.Authors)
+	}
+	if meta.ISBN != "0441172717" {
+		t.Fatalf("ISBN = %q, want 0441172717", meta.ISBN)
+	}
+	if meta.Series != "Dune Chronicles" || meta.SeriesNumber != 1 {
+		t.Fatalf("Series = %q #%v, want Dune Chronicles #1", meta.Series, meta.SeriesNumber)
+	}
+	if len(meta.Genres) != 2 {
+		t.Fatalf("Genres = %#v, want 2 subjects", meta.Genres)
+	}
+	assertCoverColor(t, meta.CoverData, color.NRGBA{G: 180, A: 255})
+
+	// splitAuthors + stripCalibreSortBrackets checks
+	if got := splitAuthors("Tolkien, J.R.R."); len(got) != 1 || got[0] != "Tolkien, J.R.R." {
+		t.Fatalf("splitAuthors(Last, First) = %#v", got)
+	}
+	if got := splitAuthors(stripCalibreSortBrackets("Jane Doe [Doe, Jane] & John Smith [Smith, John]")); len(got) != 2 || got[0] != "Jane Doe" || got[1] != "John Smith" {
+		t.Fatalf("calibre ebook-meta authors = %#v", got)
+	}
+}

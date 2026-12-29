@@ -344,8 +344,8 @@ function updateThemeColors(theme: FullTheme) {
 			}
 		};
 
-		const primary = primaryColorMap[theme.primary as keyof typeof primaryColorMap];
-		const surface = surfaceColorMap[theme.surface as keyof typeof surfaceColorMap];
+		const primary = primaryColorMap[theme.primary as keyof typeof primaryColorMap] ?? primaryColorMap.orange;
+		const surface = surfaceColorMap[theme.surface as keyof typeof surfaceColorMap] ?? surfaceColorMap.slate;
 		const surfaceIsLight = (luminanceFromHex(surface.base) ?? 0) > 0.6;
 		const primaryText = surfaceIsLight
 			? primary[600]
@@ -363,6 +363,20 @@ function updateThemeColors(theme: FullTheme) {
 			root.style.setProperty('--color-surface-border', surface.border);
 			root.style.setProperty('--color-surface-text', surface.text);
 			root.style.setProperty('--color-surface-text-muted', surface.textMuted);
+
+			const rampTarget = surfaceIsLight ? '#0f172a' : '#ffffff';
+			const surface400 = mixHexColors(surface.base, rampTarget, surfaceIsLight ? 0.45 : 0.45) ?? surface.textMuted;
+			const surface500 = mixHexColors(surface.base, rampTarget, surfaceIsLight ? 0.32 : 0.30) ?? surface.textMuted;
+			const surface600 = mixHexColors(surface.base, rampTarget, surfaceIsLight ? 0.22 : 0.20) ?? surface.border;
+			const surface700 = mixHexColors(surface.base, rampTarget, surfaceIsLight ? 0.14 : 0.13) ?? surface.border;
+			const surface800 = mixHexColors(surface.base, rampTarget, surfaceIsLight ? 0.08 : 0.07) ?? surface.base;
+			const surface900 = surface.base;
+			root.style.setProperty('--color-surface-400', surface400);
+			root.style.setProperty('--color-surface-500', surface500);
+			root.style.setProperty('--color-surface-600', surface600);
+			root.style.setProperty('--color-surface-700', surface700);
+			root.style.setProperty('--color-surface-800', surface800);
+			root.style.setProperty('--color-surface-900', surface900);
 
 			const placeholderBase = mixHexColors(
 				surface.base,

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -126,17 +127,18 @@ func addTagOrGenreFilterCondition(addFilterCondition func(string, ...interface{}
 
 func hierarchicalJSONFilterCondition(column string) string {
 	return fmt.Sprintf(
-		`EXISTS (SELECT 1 FROM json_each(COALESCE(%s, '[]')) WHERE value = ? OR value LIKE ? OR value LIKE ? OR value LIKE ?)`,
+		`EXISTS (SELECT 1 FROM json_each(COALESCE(%s, '[]')) WHERE value = ? OR value LIKE ? ESCAPE '\' OR value LIKE ? ESCAPE '\' OR value LIKE ? ESCAPE '\')`,
 		column,
 	)
 }
 
 func hierarchicalJSONFilterArgs(value string) []interface{} {
+	escaped := escapeLikePattern(value)
 	return []interface{}{
 		value,
-		value + ".%",
-		"%." + value,
-		"%." + value + ".%",
+		escaped + ".%",
+		"%." + escaped,
+		"%." + escaped + ".%",
 	}
 }
 
@@ -239,6 +241,7 @@ func buildBulkFilterQuery(user *AppUser, req bulkFilterRequest) (string, []inter
 	}
 	conditions = append(conditions, "EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)")
 	conditions = append(conditions, bookCatalogAudioVisibilitySQL)
+	conditions = append(conditions, bookCatalogAudioVisibilitySQL)
 	addFilterGroup(func(add func(string, ...interface{})) {
 		for _, value := range req.Author {
 			addAuthorFilterCondition(add, "bm.authors", value)
@@ -297,9 +300,9 @@ func buildBulkFilterQuery(user *AppUser, req bulkFilterRequest) (string, []inter
 			COALESCE(bm.asin, '') || ' ' ||
 			` + activeFileSearchTextSQL + `
 		)`
-		for _, token := range searchTokens(req.Query) {
-			conditions = append(conditions, searchText+" LIKE ?")
-			args = append(args, "%"+token+"%")
+		for _, token := range filterQueryTokens(req.Query) {
+			conditions = append(conditions, searchText+` LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeLikePattern(token)+"%")
 		}
 	}
 
@@ -664,7 +667,11 @@ func serveSPAHandler(w http.ResponseWriter, r *http.Request) {
 
 	staticPath := filepath.Join("./static", strings.TrimPrefix(cleanPath, "/"))
 	if info, err := os.Stat(staticPath); err == nil && !info.IsDir() && filepath.Base(staticPath) != "index.html" {
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		if filepath.Base(staticPath) == "service-worker.js" {
+			w.Header().Set("Cache-Control", "no-cache, max-age=0")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+		}
 		http.ServeFile(w, r, staticPath)
 		return
 	}
@@ -779,6 +786,7 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	conditions = append(conditions, "EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)")
 	conditions = append(conditions, bookCatalogAudioVisibilitySQL)
+	conditions = append(conditions, bookCatalogAudioVisibilitySQL)
 	if discoveryOnly {
 		conditions = append(conditions, "COALESCE(l.exclude_from_suggestions, 0) = 0")
 	}
@@ -806,9 +814,9 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 			COALESCE(bm.asin, '') || ' ' ||
 			` + activeFileSearchTextSQL + `
 		)`
-		for _, token := range searchTokens(searchQuery) {
-			conditions = append(conditions, searchText+" LIKE ?")
-			args = append(args, "%"+token+"%")
+		for _, token := range filterQueryTokens(searchQuery) {
+			conditions = append(conditions, searchText+` LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeLikePattern(token)+"%")
 		}
 	}
 
@@ -1078,6 +1086,7 @@ func buildBookListQuery(r *http.Request, current *AppUser) bookListQuery {
 		args = append(args, current.ID)
 	}
 	conditions = append(conditions, "EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)")
+	conditions = append(conditions, bookCatalogAudioVisibilitySQL)
 	if discoveryOnly {
 		conditions = append(conditions, "COALESCE(l.exclude_from_suggestions, 0) = 0")
 	}
@@ -1105,9 +1114,9 @@ func buildBookListQuery(r *http.Request, current *AppUser) bookListQuery {
 			COALESCE(bm.asin, '') || ' ' ||
 			` + activeFileSearchTextSQL + `
 		)`
-		for _, token := range searchTokens(searchQuery) {
-			conditions = append(conditions, searchText+" LIKE ?")
-			args = append(args, "%"+token+"%")
+		for _, token := range filterQueryTokens(searchQuery) {
+			conditions = append(conditions, searchText+` LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeLikePattern(token)+"%")
 		}
 	}
 
@@ -1385,6 +1394,7 @@ func fetchBookDetail(bookID int64, user *AppUser) (BookDetail, error) {
 		return book, err
 	}
 
+	book.Opened = opened == 1
 	book.LibraryProtection = libraryProtection == 1
 	book.LockedFields = metaprotection.NormalizeFields(parseMetadataJSONList(lockedFieldsJSON))
 	book.Tags = mergeMetadataTagJSON(book.Genres, book.Tags)
@@ -1436,6 +1446,10 @@ func getBookHandler(w http.ResponseWriter, r *http.Request) {
 func updateBookHandler(w http.ResponseWriter, r *http.Request) {
 	bookID := chi.URLParam(r, "bookID")
 	current := getUserFromContext(r.Context())
+	if !requirePermission(current, PermissionManageMetadata) {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
 	bookIDInt, err := strconv.ParseInt(bookID, 10, 64)
 	if err != nil {
 		errorResponse(w, http.StatusBadRequest, "Invalid book ID")
@@ -1483,6 +1497,19 @@ func updateBookHandler(w http.ResponseWriter, r *http.Request) {
 	req.ISBN = normalizeMetadataScalar(req.ISBN)
 	req.ASIN = normalizeMetadataScalar(req.ASIN)
 	req.Language = normalizeMetadataScalar(req.Language)
+
+	if math.IsNaN(req.Rating) || math.IsInf(req.Rating, 0) || req.Rating < 0 || req.Rating > 10 {
+		errorResponse(w, http.StatusBadRequest, "Rating must be between 0 and 10")
+		return
+	}
+	if req.PageCount < 0 {
+		errorResponse(w, http.StatusBadRequest, "Page count cannot be negative")
+		return
+	}
+	if req.Status != "" && req.Status != "unread" && req.Status != "reading" && req.Status != "finished" {
+		errorResponse(w, http.StatusBadRequest, "Invalid reading status")
+		return
+	}
 
 	seriesNumber, seriesNumberDisplay, err := seriesnum.ParseJSON(req.SeriesNumber)
 	if err != nil {
@@ -1536,7 +1563,7 @@ func updateBookHandler(w http.ResponseWriter, r *http.Request) {
 	addChanged(metaprotection.FieldDescription, currentMetadata.Description != req.Description)
 	addChanged(metaprotection.FieldRating, currentMetadata.Rating != req.Rating)
 	addChanged(metaprotection.FieldTags, !slices.Equal(
-		normalizeMetadataStringList(parseMetadataJSONList(currentMetadata.Tags)),
+		mergeMetadataTagLists(parseMetadataJSONList(currentMetadata.Genres), parseMetadataJSONList(currentMetadata.Tags)),
 		req.Tags,
 	))
 	addChanged(metaprotection.FieldISBN, currentMetadata.ISBN != req.ISBN)
@@ -1649,12 +1676,17 @@ func updateBookStatusHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	updatedAt := int64(0)
+	if req.Status == "finished" || req.Status == "reading" {
+		updatedAt = time.Now().Unix()
+	}
 	_, err = appDB.Exec(`
 			INSERT INTO reading_progress (book_id, status, percent, updated_at, owner_user_id)
-			VALUES (?, ?, 0, 0, ?)
+			VALUES (?, ?, 0, ?, ?)
 			ON CONFLICT(book_id, owner_user_id) DO UPDATE SET
-				status = excluded.status
-	`, bookIDInt, req.Status, current.ID)
+				status = excluded.status,
+				updated_at = CASE WHEN excluded.updated_at > 0 THEN excluded.updated_at ELSE reading_progress.updated_at END
+	`, bookIDInt, req.Status, updatedAt, current.ID)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to update reading status")
 		return
@@ -1663,6 +1695,37 @@ func updateBookStatusHandler(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
 		"status": req.Status,
 	})
+}
+
+func deleteBookInTx(tx *sql.Tx, bookID int64) (string, error) {
+	var coverPath string
+	_ = tx.QueryRow("SELECT COALESCE(cover_path, '') FROM book_metadata WHERE book_id = ?", bookID).Scan(&coverPath)
+
+	for _, stmt := range []string{
+		"DELETE FROM book_shelf WHERE book_id = ?",
+		"DELETE FROM annotation WHERE book_id = ?",
+		"DELETE FROM bookmark WHERE book_id = ?",
+		"DELETE FROM reading_session WHERE book_id = ?",
+		"DELETE FROM reading_progress WHERE book_id = ?",
+		"DELETE FROM notebook_entry WHERE book_id = ?",
+		"DELETE FROM bookdrop_file WHERE id IN (SELECT id FROM bookdrop_file WHERE path IN (SELECT path FROM book_file WHERE book_id = ?))",
+		"DELETE FROM book_metadata WHERE book_id = ?",
+		"DELETE FROM book_file WHERE book_id = ?",
+		"DELETE FROM book WHERE id = ?",
+	} {
+		if _, err := tx.Exec(stmt, bookID); err != nil {
+			return "", err
+		}
+	}
+
+	if coverPath != "" {
+		var remaining int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM book_metadata WHERE cover_path = ?", coverPath).Scan(&remaining); err == nil && remaining > 0 {
+			coverPath = ""
+		}
+	}
+
+	return coverPath, nil
 }
 
 // deleteBookHandler deletes a book and all associated data
@@ -1684,33 +1747,29 @@ func deleteBookHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get cover path before deleting
-	var coverPath string
-	appDB.QueryRow("SELECT COALESCE(cover_path, '') FROM book_metadata WHERE book_id = ?", bookID).Scan(&coverPath)
+	tx, err := appDB.Begin()
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to start delete transaction")
+		return
+	}
+	defer tx.Rollback()
 
-	// Cascade delete in dependency order
-	for _, stmt := range []string{
-		"DELETE FROM book_shelf WHERE book_id = ?",
-		"DELETE FROM annotation WHERE book_id = ?",
-		"DELETE FROM bookmark WHERE book_id = ?",
-		"DELETE FROM reading_session WHERE book_id = ?",
-		"DELETE FROM reading_progress WHERE book_id = ?",
-		"DELETE FROM notebook_entry WHERE book_id = ?",
-		"DELETE FROM bookdrop_file WHERE id IN (SELECT id FROM bookdrop_file WHERE path IN (SELECT path FROM book_file WHERE book_id = ?))",
-		"DELETE FROM book_metadata WHERE book_id = ?",
-		"DELETE FROM book_file WHERE book_id = ?",
-		"DELETE FROM book WHERE id = ?",
-	} {
-		if _, err := appDB.Exec(stmt, bookID); err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete book")
-			return
-		}
+	coverPath, err := deleteBookInTx(tx, bookIDInt)
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to delete book")
+		return
 	}
 
-	// Remove cover file if present (best effort)
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to commit book deletion")
+		return
+	}
+
+	// Remove cover file if present and no longer referenced (best effort)
 	if coverPath != "" {
-		os.Remove(coverPath)
+		_ = os.Remove(coverPath)
 	}
+	invalidateCoverThumbs(bookIDInt)
 
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1726,7 +1785,13 @@ func bulkDeleteBooksHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	authorizedIDs := make([]int64, 0, len(req.BookIDs))
+	seen := make(map[int64]bool, len(req.BookIDs))
 	for _, bookID := range req.BookIDs {
+		if seen[bookID] {
+			continue
+		}
+		seen[bookID] = true
 		allowed, err := canAccessBook(current, bookID)
 		if err != nil {
 			errorResponse(w, http.StatusInternalServerError, "Failed to verify book access")
@@ -1735,34 +1800,40 @@ func bulkDeleteBooksHandler(w http.ResponseWriter, r *http.Request) {
 		if !allowed {
 			continue
 		}
-
-		// Get cover path before deleting
-		var coverPath string
-		appDB.QueryRow("SELECT COALESCE(cover_path, '') FROM book_metadata WHERE book_id = ?", bookID).Scan(&coverPath)
-
-		// Cascade delete in dependency order
-		for _, stmt := range []string{
-			"DELETE FROM book_shelf WHERE book_id = ?",
-			"DELETE FROM annotation WHERE book_id = ?",
-			"DELETE FROM bookmark WHERE book_id = ?",
-			"DELETE FROM reading_session WHERE book_id = ?",
-			"DELETE FROM reading_progress WHERE book_id = ?",
-			"DELETE FROM notebook_entry WHERE book_id = ?",
-			"DELETE FROM bookdrop_file WHERE id IN (SELECT id FROM bookdrop_file WHERE path IN (SELECT path FROM book_file WHERE book_id = ?))",
-			"DELETE FROM book_metadata WHERE book_id = ?",
-			"DELETE FROM book_file WHERE book_id = ?",
-			"DELETE FROM book WHERE id = ?",
-		} {
-			appDB.Exec(stmt, bookID)
-		}
-
-		// Remove cover file if present (best effort)
-		if coverPath != "" {
-			os.Remove(coverPath)
-		}
+		authorizedIDs = append(authorizedIDs, bookID)
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]int{"deleted": len(req.BookIDs)})
+	tx, err := appDB.Begin()
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to start delete transaction")
+		return
+	}
+	defer tx.Rollback()
+
+	coverPaths := make([]string, 0, len(authorizedIDs))
+	deleted := 0
+	for _, bookID := range authorizedIDs {
+		coverPath, err := deleteBookInTx(tx, bookID)
+		if err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to delete books")
+			return
+		}
+		if coverPath != "" {
+			coverPaths = append(coverPaths, coverPath)
+		}
+		deleted++
+	}
+
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to commit book deletions")
+		return
+	}
+
+	for _, coverPath := range coverPaths {
+		_ = os.Remove(coverPath)
+	}
+
+	jsonResponse(w, http.StatusOK, map[string]int{"deleted": deleted})
 }
 
 // bulkDeleteByFilterHandler deletes books matching filter criteria
@@ -1782,39 +1853,52 @@ func bulkDeleteByFilterHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to find books")
 		return
 	}
-	defer rows.Close()
 
 	var bookIDs []int64
 	for rows.Next() {
 		var bookID int64
-		if err := rows.Scan(&bookID); err == nil {
-			bookIDs = append(bookIDs, bookID)
+		if err := rows.Scan(&bookID); err != nil {
+			rows.Close()
+			errorResponse(w, http.StatusInternalServerError, "Failed to scan matching books")
+			return
 		}
+		bookIDs = append(bookIDs, bookID)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		errorResponse(w, http.StatusInternalServerError, "Failed to read matching books")
+		return
+	}
+	rows.Close()
 
+	tx, err := appDB.Begin()
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to start delete transaction")
+		return
+	}
+	defer tx.Rollback()
+
+	coverPaths := make([]string, 0, len(bookIDs))
 	deleted := 0
 	for _, bookID := range bookIDs {
-		var coverPath string
-		appDB.QueryRow("SELECT COALESCE(cover_path, '') FROM book_metadata WHERE book_id = ?", bookID).Scan(&coverPath)
-
-		for _, stmt := range []string{
-			"DELETE FROM book_shelf WHERE book_id = ?",
-			"DELETE FROM annotation WHERE book_id = ?",
-			"DELETE FROM bookmark WHERE book_id = ?",
-			"DELETE FROM reading_session WHERE book_id = ?",
-			"DELETE FROM reading_progress WHERE book_id = ?",
-			"DELETE FROM notebook_entry WHERE book_id = ?",
-			"DELETE FROM book_metadata WHERE book_id = ?",
-			"DELETE FROM book_file WHERE book_id = ?",
-			"DELETE FROM book WHERE id = ?",
-		} {
-			appDB.Exec(stmt, bookID)
+		coverPath, err := deleteBookInTx(tx, bookID)
+		if err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to delete books")
+			return
 		}
-
 		if coverPath != "" {
-			os.Remove(coverPath)
+			coverPaths = append(coverPaths, coverPath)
 		}
 		deleted++
+	}
+
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to commit book deletions")
+		return
+	}
+
+	for _, coverPath := range coverPaths {
+		_ = os.Remove(coverPath)
 	}
 
 	jsonResponse(w, http.StatusOK, map[string]interface{}{"deleted": deleted, "filter_applied": true})
@@ -1983,6 +2067,20 @@ func getBookFilesHandler(w http.ResponseWriter, r *http.Request) {
 func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 	bookID := chi.URLParam(r, "bookID")
 	current := getUserFromContext(r.Context())
+	bookIDInt, parseErr := strconv.ParseInt(bookID, 10, 64)
+	if parseErr != nil || bookIDInt <= 0 {
+		errorResponse(w, http.StatusBadRequest, "Invalid book ID")
+		return
+	}
+	allowed, accessErr := canAccessBook(current, bookIDInt)
+	if accessErr != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to verify book access")
+		return
+	}
+	if !allowed {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
 	limitStr := r.URL.Query().Get("limit")
 	limit := 6
 	if limitStr != "" {
@@ -2000,7 +2098,7 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 		FROM book b
 		JOIN book_metadata bm ON b.id = bm.book_id
 		WHERE b.id = ?
-	`, bookID).Scan(&targetTitle, &targetGenres, &targetTags, &targetAuthors, &targetPublisher, &targetSeries, &targetLibraryID)
+	`, bookIDInt).Scan(&targetTitle, &targetGenres, &targetTags, &targetAuthors, &targetPublisher, &targetSeries, &targetLibraryID)
 	if err != nil {
 		errorResponse(w, http.StatusNotFound, "Book not found")
 		return
@@ -2010,6 +2108,7 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 	json.Unmarshal([]byte(targetGenres), &targetGenreList)
 	json.Unmarshal([]byte(targetTags), &targetTagList)
 	json.Unmarshal([]byte(targetAuthors), &targetAuthorList)
+	targetMergedTags := mergeMetadataTagLists(targetTagList, targetGenreList)
 
 	type scoredBook struct {
 		ID             int64
@@ -2022,36 +2121,40 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 		MatchType      string
 	}
 
-	genreParts := make(map[string]bool)
-	for _, g := range targetGenreList {
-		parts := strings.Split(g, ".")
+	tagParts := make(map[string]bool)
+	for _, g := range targetMergedTags {
+		parts := strings.Split(strings.ToLower(strings.TrimSpace(g)), ".")
 		for i := range parts {
-			genreParts[strings.Join(parts[:i+1], ".")] = true
+			if prefix := strings.Join(parts[:i+1], "."); prefix != "" {
+				tagParts[prefix] = true
+			}
 		}
 	}
 
+	ownerClause, ownerArgs := userOwnershipClause(current, "l")
+	queryArgs := append([]interface{}{bookIDInt}, ownerArgs...)
 	rows, err := appDB.Query(`
-		SELECT b.id, COALESCE(bm.title, ''), COALESCE(bm.authors, '[]'), COALESCE(bm.cover_path, ''),
+		SELECT b.id, b.library_id, COALESCE(bm.title, ''), COALESCE(bm.authors, '[]'), COALESCE(bm.cover_path, ''),
 		       COALESCE(bm.cover_updated_on, 0),
 		       COALESCE(bm.genres, '[]'), COALESCE(bm.tags, '[]'), COALESCE(bm.publisher, ''),
-		       (SELECT bf.format FROM book_file bf WHERE bf.book_id = b.id ORDER BY bf.format ASC LIMIT 1) as format
+		       COALESCE((SELECT bf.format FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL ORDER BY bf.format ASC LIMIT 1), '') as format
 		FROM book b
 		JOIN library l ON b.library_id = l.id
 		JOIN book_metadata bm ON b.id = bm.book_id
 		WHERE b.id != ?
 		  AND COALESCE(l.exclude_from_suggestions, 0) = 0
+		  AND EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)
 		  AND `+bookCatalogAudioVisibilitySQL+`
-		  AND `+func() string { clause, _ := userOwnershipClause(current, "l"); return clause }()+`
-	`, append([]interface{}{bookID}, func() []interface{} { _, args := userOwnershipClause(current, "l"); return args }()...)...)
+		  AND `+ownerClause+`
+	`, queryArgs...)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to fetch books")
 		return
 	}
 	defer rows.Close()
 
-	tagMatches := []scoredBook{}
-	genreMatches := []scoredBook{}
 	authorMatches := []scoredBook{}
+	tagMatches := []scoredBook{}
 	publisherMatches := []scoredBook{}
 	similarNameMatches := []scoredBook{}
 	libraryMatches := []scoredBook{}
@@ -2061,9 +2164,10 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 
 	for rows.Next() {
 		var id int64
+		var libID sql.NullInt64
 		var title, authors, coverPath, genres, tags, publisher, format string
 		var coverUpdatedOn int64
-		if err := rows.Scan(&id, &title, &authors, &coverPath, &coverUpdatedOn, &genres, &tags, &publisher, &format); err != nil {
+		if err := rows.Scan(&id, &libID, &title, &authors, &coverPath, &coverUpdatedOn, &genres, &tags, &publisher, &format); err != nil {
 			continue
 		}
 
@@ -2071,55 +2175,48 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal([]byte(genres), &bookGenreList)
 		json.Unmarshal([]byte(tags), &bookTagList)
 		json.Unmarshal([]byte(authors), &bookAuthorList)
+		bookMergedTags := mergeMetadataTagLists(bookTagList, bookGenreList)
 
 		score := 0
 		matchType := ""
-
-		for _, tag := range bookTagList {
-			for _, targetTag := range targetTagList {
-				if strings.EqualFold(strings.TrimSpace(tag), strings.TrimSpace(targetTag)) {
-					score += 30
-					matchType = "tag"
-					break
-				}
-			}
-		}
-
-		bookGenrePartSet := make(map[string]bool)
-		for _, g := range bookGenreList {
-			parts := strings.Split(g, ".")
-			for i := range parts {
-				bookGenrePartSet[strings.Join(parts[:i+1], ".")] = true
-			}
-		}
-		bestGenreMatch := 0
-		for gp := range bookGenrePartSet {
-			if genreParts[gp] {
-				matchScore := 20
-				if bestGenreMatch < matchScore {
-					bestGenreMatch = matchScore
-					if matchType == "" {
-						matchType = "genre"
-					}
-				}
-				score += matchScore
-			}
-		}
+		hasAuthorMatch := false
+		hasTagMatch := false
+		hasPublisherMatch := false
+		hasTitleMatch := false
 
 		for _, author := range bookAuthorList {
 			for _, targetAuthor := range targetAuthorList {
 				if authorNamesMatch(author, targetAuthor) {
 					score += 50
-					if matchType == "" {
-						matchType = "author"
-					}
+					hasAuthorMatch = true
+					matchType = "author"
 					break
+				}
+			}
+		}
+
+		bookTagPartSet := make(map[string]bool)
+		for _, g := range bookMergedTags {
+			parts := strings.Split(strings.ToLower(strings.TrimSpace(g)), ".")
+			for i := range parts {
+				if prefix := strings.Join(parts[:i+1], "."); prefix != "" {
+					bookTagPartSet[prefix] = true
+				}
+			}
+		}
+		for tp := range bookTagPartSet {
+			if tagParts[tp] {
+				score += 25
+				hasTagMatch = true
+				if matchType == "" {
+					matchType = "tag"
 				}
 			}
 		}
 
 		if targetPublisher != "" && strings.EqualFold(strings.TrimSpace(publisher), strings.TrimSpace(targetPublisher)) {
 			score += 10
+			hasPublisherMatch = true
 			if matchType == "" {
 				matchType = "publisher"
 			}
@@ -2134,12 +2231,13 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if titleWordCount >= 2 {
 			score += 15
+			hasTitleMatch = true
 			if matchType == "" {
 				matchType = "title"
 			}
 		}
 
-		allBooks = append(allBooks, scoredBook{
+		candidate := scoredBook{
 			ID:             id,
 			Title:          title,
 			Authors:        authors,
@@ -2148,71 +2246,40 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 			Format:         format,
 			Score:          score,
 			MatchType:      matchType,
-		})
+		}
+		allBooks = append(allBooks, candidate)
 
-		if score >= 30 {
-			tagMatches = append(tagMatches, scoredBook{
-				ID: id, Title: title, Authors: authors, CoverPath: coverPath, CoverUpdatedOn: coverUpdatedOn, Format: format, Score: score, MatchType: matchType,
-			})
+		if hasAuthorMatch {
+			authorMatches = append(authorMatches, candidate)
 		}
-		if score >= 20 {
-			genreMatches = append(genreMatches, scoredBook{
-				ID: id, Title: title, Authors: authors, CoverPath: coverPath, CoverUpdatedOn: coverUpdatedOn, Format: format, Score: score, MatchType: matchType,
-			})
+		if hasTagMatch {
+			tagMatches = append(tagMatches, candidate)
 		}
-		if score >= 50 {
-			authorMatches = append(authorMatches, scoredBook{
-				ID: id, Title: title, Authors: authors, CoverPath: coverPath, CoverUpdatedOn: coverUpdatedOn, Format: format, Score: score, MatchType: matchType,
-			})
+		if hasPublisherMatch {
+			publisherMatches = append(publisherMatches, candidate)
 		}
-		if score >= 10 {
-			publisherMatches = append(publisherMatches, scoredBook{
-				ID: id, Title: title, Authors: authors, CoverPath: coverPath, CoverUpdatedOn: coverUpdatedOn, Format: format, Score: score, MatchType: matchType,
-			})
+		if hasTitleMatch {
+			similarNameMatches = append(similarNameMatches, candidate)
 		}
-		if score >= 15 {
-			similarNameMatches = append(similarNameMatches, scoredBook{
-				ID: id, Title: title, Authors: authors, CoverPath: coverPath, CoverUpdatedOn: coverUpdatedOn, Format: format, Score: score, MatchType: matchType,
-			})
+		if targetLibraryID != nil && libID.Valid && libID.Int64 == *targetLibraryID {
+			libraryMatches = append(libraryMatches, candidate)
 		}
 	}
 
-	sort.Slice(tagMatches, func(i, j int) bool {
-		if tagMatches[i].Score == tagMatches[j].Score {
-			return tagMatches[i].ID < tagMatches[j].ID
-		}
-		return tagMatches[i].Score > tagMatches[j].Score
-	})
-	sort.Slice(genreMatches, func(i, j int) bool {
-		if genreMatches[i].Score == genreMatches[j].Score {
-			return genreMatches[i].ID < genreMatches[j].ID
-		}
-		return genreMatches[i].Score > genreMatches[j].Score
-	})
-	sort.Slice(authorMatches, func(i, j int) bool {
-		if authorMatches[i].Score == authorMatches[j].Score {
-			return authorMatches[i].ID < authorMatches[j].ID
-		}
-		return authorMatches[i].Score > authorMatches[j].Score
-	})
-	sort.Slice(publisherMatches, func(i, j int) bool {
-		if publisherMatches[i].Score == publisherMatches[j].Score {
-			return publisherMatches[i].ID < publisherMatches[j].ID
-		}
-		return publisherMatches[i].Score > publisherMatches[j].Score
-	})
-	sort.Slice(similarNameMatches, func(i, j int) bool {
-		if similarNameMatches[i].Score == similarNameMatches[j].Score {
-			return similarNameMatches[i].ID < similarNameMatches[j].ID
-		}
-		return similarNameMatches[i].Score > similarNameMatches[j].Score
-	})
-	sort.Slice(allBooks, func(i, j int) bool {
-		if allBooks[i].Score == allBooks[j].Score {
-			return allBooks[i].ID < allBooks[j].ID
-		}
-		return allBooks[i].Score > allBooks[j].Score
-	})
+	sortBucket := func(bucket []scoredBook) {
+		sort.Slice(bucket, func(i, j int) bool {
+			if bucket[i].Score == bucket[j].Score {
+				return bucket[i].ID < bucket[j].ID
+			}
+			return bucket[i].Score > bucket[j].Score
+		})
+	}
+	sortBucket(authorMatches)
+	sortBucket(tagMatches)
+	sortBucket(publisherMatches)
+	sortBucket(similarNameMatches)
+	sortBucket(libraryMatches)
+	sortBucket(allBooks)
 
 	seen := make(map[int64]bool)
 	result := []scoredBook{}
@@ -2230,9 +2297,8 @@ func getSimilarBooksHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	remaining := limit
-	remaining -= addToResult(tagMatches, remaining)
-	remaining -= addToResult(genreMatches, remaining)
 	remaining -= addToResult(authorMatches, remaining)
+	remaining -= addToResult(tagMatches, remaining)
 	remaining -= addToResult(publisherMatches, remaining)
 	remaining -= addToResult(similarNameMatches, remaining)
 	remaining -= addToResult(libraryMatches, remaining)
@@ -2333,7 +2399,7 @@ func getLibrariesHandler(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(l.audio_default_category, 'audiobook') as audio_default_category,
 		       COALESCE(l.media_scope, 'mixed') as media_scope,
 		       COALESCE(l.sort_order, 0) as sort_order,
-		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL THEN b.id END) as book_count
+		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL AND `+bookCatalogAudioVisibilitySQL+` THEN b.id END) as book_count
 		FROM library l
 		LEFT JOIN book b ON l.id = b.library_id
 		LEFT JOIN book_file bf ON bf.book_id = b.id AND bf.missing_at IS NULL
@@ -2416,7 +2482,7 @@ func getLibraryHandler(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(l.metadata_protection_enabled, 0) as metadata_protection_enabled,
 		       COALESCE(l.audio_default_category, 'audiobook') as audio_default_category,
 		       COALESCE(l.media_scope, 'mixed') as media_scope,
-		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL THEN b.id END) as book_count
+		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL AND ` + bookCatalogAudioVisibilitySQL + ` THEN b.id END) as book_count
 		FROM library l
 		LEFT JOIN book b ON l.id = b.library_id
 		LEFT JOIN book_file bf ON bf.book_id = b.id AND bf.missing_at IS NULL
@@ -3377,44 +3443,17 @@ func deleteLibraryHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 
-	// Delete related data for each book (order matters due to foreign keys)
+	// Delete all books and associated foreign-key dependents for this library
+	coverPaths := make([]string, 0, len(bookIDs))
 	for _, bookID := range bookIDs {
-		_, err = tx.Exec(`DELETE FROM reading_progress WHERE book_id = ?`, bookID)
+		coverPath, err := deleteBookInTx(tx, bookID)
 		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete reading progress")
+			errorResponse(w, http.StatusInternalServerError, "Failed to delete library books")
 			return
 		}
-
-		_, err = tx.Exec(`DELETE FROM reading_session WHERE book_id = ?`, bookID)
-		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete reading sessions")
-			return
+		if coverPath != "" {
+			coverPaths = append(coverPaths, coverPath)
 		}
-
-		_, err = tx.Exec(`DELETE FROM book_shelf WHERE book_id = ?`, bookID)
-		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete book shelves")
-			return
-		}
-
-		_, err = tx.Exec(`DELETE FROM book_metadata WHERE book_id = ?`, bookID)
-		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete book metadata")
-			return
-		}
-
-		_, err = tx.Exec(`DELETE FROM book_file WHERE book_id = ?`, bookID)
-		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to delete book files")
-			return
-		}
-	}
-
-	// Delete all books for this library
-	_, err = tx.Exec(`DELETE FROM book WHERE library_id = ?`, libraryID)
-	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to delete books")
-		return
 	}
 
 	// Delete library paths
@@ -3434,6 +3473,10 @@ func deleteLibraryHandler(w http.ResponseWriter, r *http.Request) {
 	if err = tx.Commit(); err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to commit transaction")
 		return
+	}
+
+	for _, coverPath := range coverPaths {
+		_ = os.Remove(coverPath)
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -3846,7 +3889,7 @@ func getFormatMetadataOptions(current *AppUser) ([]metadataOption, error) {
 		FROM book_file bf
 		JOIN book b ON bf.book_id = b.id
 		JOIN library l ON b.library_id = l.id
-		WHERE `+ownerClause+` AND bf.missing_at IS NULL AND bf.format IS NOT NULL AND bf.format != ''
+		WHERE `+ownerClause+` AND bf.missing_at IS NULL AND bf.format IS NOT NULL AND bf.format != '' AND `+bookCatalogAudioVisibilitySQL+`
 		GROUP BY LOWER(bf.format)
 	`, ownerArgs...)
 	if err != nil {
@@ -4257,7 +4300,7 @@ func getSettingsHandler(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(l.exclude_from_suggestions, 0) as exclude_from_suggestions,
 		       COALESCE(l.comic_spread_fallback, 'inherit') as comic_spread_fallback,
 		       COALESCE(l.metadata_protection_enabled, 0) as metadata_protection_enabled,
-		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL THEN b.id END) as book_count
+		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL AND `+bookCatalogAudioVisibilitySQL+` THEN b.id END) as book_count
 		FROM library l
 		LEFT JOIN book b ON l.id = b.library_id
 		LEFT JOIN book_file bf ON bf.book_id = b.id AND bf.missing_at IS NULL
@@ -4365,6 +4408,23 @@ func updateReaderSettingsHandler(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func isForbiddenSystemDir(path string) bool {
+	cleaned := filepath.Clean(strings.TrimSpace(path))
+	if cleaned == "" || cleaned == "." || cleaned == "/" {
+		return true
+	}
+	forbidden := []string{"/etc", "/proc", "/sys", "/dev", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/root", "/boot", "/run", "/var", "/app"}
+	if appConfig != nil && strings.TrimSpace(appConfig.Server.DataPath) != "" {
+		forbidden = append(forbidden, filepath.Clean(appConfig.Server.DataPath))
+	}
+	for _, dir := range forbidden {
+		if cleaned == dir || strings.HasPrefix(cleaned, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 func updateBookdropHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
 	if !requirePermission(current, PermissionManageLibraries) {
@@ -4380,9 +4440,9 @@ func updateBookdropHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := strings.TrimSpace(req.Path)
-	if path == "" {
-		errorResponse(w, http.StatusBadRequest, "Bookdrop path is required")
+	path := filepath.Clean(strings.TrimSpace(req.Path))
+	if path == "" || path == "." || isForbiddenSystemDir(path) {
+		errorResponse(w, http.StatusBadRequest, "Invalid bookdrop directory path")
 		return
 	}
 
@@ -4391,15 +4451,22 @@ func updateBookdropHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	taskSettingsMu.Lock()
+	previousPath := appConfig.Bookdrop.Path
 	appConfig.Bookdrop.Path = path
-	if err := config.UpdateBookdropPath(path); err != nil {
+	err := config.UpdateBookdropPath(path)
+	if err != nil {
+		appConfig.Bookdrop.Path = previousPath
+		taskSettingsMu.Unlock()
 		slog.Error("Failed to persist bookdrop path", "path", path, "error", err)
 		errorResponse(w, http.StatusInternalServerError, "Failed to save bookdrop path")
 		return
 	}
+	bookdropCfg := appConfig.Bookdrop
+	taskSettingsMu.Unlock()
 
 	jsonResponse(w, http.StatusOK, map[string]any{
-		"bookdrop": appConfig.Bookdrop,
+		"bookdrop": bookdropCfg,
 	})
 }
 
@@ -4838,10 +4905,29 @@ func loginRetryAfter(key string) (time.Duration, bool) {
 	return time.Until(entry.blockedUntil), true
 }
 
+const maxLoginThrottleEntries = 10_000
+
 func recordLoginFailure(key string) {
 	now := time.Now()
 	loginThrottle.Lock()
 	defer loginThrottle.Unlock()
+
+	if len(loginThrottle.entries) >= maxLoginThrottleEntries {
+		for entryKey, e := range loginThrottle.entries {
+			if (!e.blockedUntil.IsZero() && now.After(e.blockedUntil)) ||
+				(e.blockedUntil.IsZero() && now.Sub(e.firstFailure) >= loginAttemptWindow) {
+				delete(loginThrottle.entries, entryKey)
+			}
+		}
+		if len(loginThrottle.entries) >= maxLoginThrottleEntries {
+			for entryKey := range loginThrottle.entries {
+				delete(loginThrottle.entries, entryKey)
+				if len(loginThrottle.entries) < maxLoginThrottleEntries {
+					break
+				}
+			}
+		}
+	}
 
 	entry := loginThrottle.entries[key]
 	if entry.firstFailure.IsZero() || now.Sub(entry.firstFailure) > loginAttemptWindow {

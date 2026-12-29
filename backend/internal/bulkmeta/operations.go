@@ -109,13 +109,14 @@ func Validate(ops map[string]Operation, sequence *Sequence, ids []int64, require
 			return fmt.Errorf("enter tags to add and remove")
 		}
 
-		if (op.Mode == "keep" || op.Mode == "clear" || op.Mode == "sequence") && (len(op.Value) > 0 || len(op.Values) > 0) {
+		hasValue := len(op.Value) > 0 && strings.TrimSpace(string(op.Value)) != "null"
+		if (op.Mode == "keep" || op.Mode == "clear" || op.Mode == "sequence") && (hasValue || len(op.Values) > 0) {
 			return fmt.Errorf("%s does not accept a value for %s", op.Mode, field)
 		}
 		if field != "authors" && field != "tags" && len(op.Values) > 0 {
 			return fmt.Errorf("%s accepts a single value", field)
 		}
-		if (field == "authors" || field == "tags") && len(op.Value) > 0 {
+		if (field == "authors" || field == "tags") && hasValue {
 			return fmt.Errorf("%s accepts a list of values", field)
 		}
 		if op.Mode == "keep" {

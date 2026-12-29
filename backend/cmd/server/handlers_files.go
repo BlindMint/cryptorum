@@ -2,12 +2,14 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +25,23 @@ import (
 	"github.com/ledongthuc/pdf"
 )
 
+const (
+	maxComicManifestCacheEntries = 512
+	maxCbrPageBytes              = 64 << 20
+	coverThumbTimeout            = 30 * time.Second
+)
+
+var coverThumbLocks = newKeyedMutex()
+
+func formatContentDisposition(disposition, filename string) string {
+	clean := filepath.Base(filename)
+	if formatted := mime.FormatMediaType(disposition, map[string]string{"filename": clean}); formatted != "" {
+		return formatted
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\r", "", "\n", "").Replace(clean)
+	return fmt.Sprintf(`%s; filename="%s"`, disposition, escaped)
+}
+
 func serveFileWithRange(w http.ResponseWriter, r *http.Request, filePath string) {
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -37,11 +56,13 @@ func serveFileWithRange(w http.ResponseWriter, r *http.Request, filePath string)
 		return
 	}
 
-	contentType := detectContentType(filePath)
-
-	w.Header().Set("Content-Type", contentType)
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", detectContentType(filePath))
+	}
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	}
 
 	http.ServeContent(w, r, stat.Name(), stat.ModTime(), file)
 }
@@ -57,14 +78,38 @@ func detectContentType(filePath string) string {
 		return "application/vnd.comicbook+zip"
 	case ".cbr":
 		return "application/vnd.comicbook-rar"
-	case ".mobi":
+	case ".cb7":
+		return "application/x-7z-compressed"
+	case ".cbt":
+		return "application/x-tar"
+	case ".mobi", ".azw", ".azw3":
 		return "application/x-mobipocket-ebook"
 	case ".fb2":
 		return "application/fb2+zip"
-	case ".txt":
-		return "text/plain"
+	case ".txt", ".text":
+		return "text/plain; charset=utf-8"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
 	case ".rtf":
 		return "application/rtf"
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".odt":
+		return "application/vnd.oasis.opendocument.text"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".m4a", ".m4b":
+		return "audio/mp4"
+	case ".flac":
+		return "audio/flac"
+	case ".ogg":
+		return "audio/ogg"
+	case ".opus":
+		return "audio/opus"
+	case ".aac":
+		return "audio/aac"
+	case ".wav":
+		return "audio/wav"
 	default:
 		return "application/octet-stream"
 	}
@@ -166,9 +211,25 @@ func serveCoverFile(w http.ResponseWriter, r *http.Request, bookID string, cover
 
 	w.Header().Set("ETag", fmt.Sprintf("\"cover-%s-%d\"", bookID, coverUpdatedOn))
 	w.Header().Set("Last-Modified", time.Unix(coverUpdatedOn, 0).UTC().Format(http.TimeFormat))
-	w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
+	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	http.ServeFile(w, r, coverPath)
+}
+
+func invalidateCoverThumbs(bookID int64) {
+	if appConfig == nil {
+		return
+	}
+	thumbDir := filepath.Join(appConfig.GetCoversPath(), "thumbs")
+	matches, err := filepath.Glob(filepath.Join(thumbDir, fmt.Sprintf("%d-*.jpg", bookID)))
+	if err != nil {
+		return
+	}
+	for _, match := range matches {
+		_ = os.Remove(match)
+	}
 }
 
 func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
@@ -177,20 +238,32 @@ func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
 		target = coverThumbSizes["medium"]
 	}
 
+	unlock := coverThumbLocks.lock(thumbPath)
+	defer unlock()
+
 	if err := os.MkdirAll(filepath.Dir(thumbPath), 0o755); err != nil {
 		return err
 	}
-
-	tmpPath := thumbPath + ".tmp.jpg"
-	_ = os.Remove(tmpPath)
 
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return err
 	}
 
+	tmpFile, err := os.CreateTemp(filepath.Dir(thumbPath), ".thumb-*.jpg")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	tmpFile.Close()
+	_ = os.Remove(tmpPath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), coverThumbTimeout)
+	defer cancel()
+
 	filter := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease", target, target)
-	cmd := exec.Command(
+	cmd := exec.CommandContext(
+		ctx,
 		ffmpegPath,
 		"-y",
 		"-v", "error",
@@ -216,7 +289,7 @@ func generateCoverThumb(sourcePath, thumbPath string, sizeName string) error {
 }
 
 // translateHostPathToContainerPath translates host filesystem paths to container paths
-// This is needed because Docker volumes may be mounted at different paths inside the container
+// using safe mount-prefix substitution only (never falling back to bare-filename walks).
 func translateHostPathToContainerPath(filePath string) string {
 	// If file exists at original path, return it unchanged
 	if _, err := os.Stat(filePath); err == nil {
@@ -227,57 +300,20 @@ func translateHostPathToContainerPath(filePath string) string {
 	mountMappings := getContainerMountMappings()
 
 	for hostPath, containerPath := range mountMappings {
-		if strings.HasPrefix(filePath, hostPath) {
-			translatedPath := strings.Replace(filePath, hostPath, containerPath, 1)
+		cleanHost := filepath.Clean(hostPath)
+		if cleanHost == "/" || strings.HasPrefix(cleanHost, "/dev/") {
+			continue
+		}
+		if filePath == cleanHost || strings.HasPrefix(filePath, cleanHost+string(filepath.Separator)) {
+			rel := strings.TrimPrefix(filePath, cleanHost)
+			translatedPath := filepath.Join(containerPath, rel)
 			if _, err := os.Stat(translatedPath); err == nil {
 				return translatedPath
 			}
 		}
 	}
 
-	// Fallback: search for file by name in common book directories
-	filename := filepath.Base(filePath)
-	searchDirs := []string{"/books", "/data"}
-
-	for _, searchDir := range searchDirs {
-		if _, err := os.Stat(searchDir); err != nil {
-			continue
-		}
-
-		// Walk directory tree looking for file with matching name
-		foundPath := findFileByName(searchDir, filename)
-		if foundPath != "" {
-			return foundPath
-		}
-	}
-
 	return filePath
-}
-
-// findFileByName recursively searches for a file with given filename
-func findFileByName(rootDir, filename string) string {
-	var found string
-
-	filepath.Walk(rootDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-
-		if !info.IsDir() && info.Name() == filename {
-			found = path
-			return filepath.SkipAll // stop walking
-		}
-
-		// Limit depth to avoid searching too deep
-		relPath, _ := filepath.Rel(rootDir, path)
-		if strings.Count(relPath, string(filepath.Separator)) > 15 {
-			return filepath.SkipDir
-		}
-
-		return nil
-	})
-
-	return found
 }
 
 // getContainerMountMappings reads /proc/mounts to discover host->container path mappings
@@ -465,6 +501,14 @@ func getCbzManifest(filePath string) (*cbzManifest, error) {
 		entries: entries,
 	}
 	cbzManifestCache.Lock()
+	if len(cbzManifestCache.items) >= maxComicManifestCacheEntries {
+		for k := range cbzManifestCache.items {
+			delete(cbzManifestCache.items, k)
+			if len(cbzManifestCache.items) < maxComicManifestCacheEntries {
+				break
+			}
+		}
+	}
 	cbzManifestCache.items[filePath] = manifest
 	cbzManifestCache.Unlock()
 
@@ -623,7 +667,7 @@ func ServeBookFileHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", contentType)
 	}
 
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"", filepath.Base(filePath)))
+	w.Header().Set("Content-Disposition", formatContentDisposition("inline", filePath))
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("ETag", fmt.Sprintf("\"bookfile-%d-%d-%d\"", bookIDInt, info.Size(), info.ModTime().Unix()))
@@ -675,7 +719,7 @@ func serveBookFileByID(w http.ResponseWriter, r *http.Request, disposition strin
 	if !requireAvailableFile(w, filePath) {
 		return
 	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename=\"%s\"", disposition, filepath.Base(filePath)))
+	w.Header().Set("Content-Disposition", formatContentDisposition(disposition, filePath))
 
 	serveFileWithRange(w, r, filePath)
 }
@@ -726,7 +770,7 @@ func ConvertBookFileHandler(w http.ResponseWriter, r *http.Request) {
 	err = appDB.QueryRow(`
 		SELECT path, format
 		FROM book_file
-		WHERE id = ? AND book_id = ?
+		WHERE id = ? AND book_id = ? AND missing_at IS NULL
 	`, fileIDInt, bookIDInt).Scan(&filePath, &sourceFormat)
 	if err != nil {
 		errorResponse(w, http.StatusNotFound, "Book file not found")
@@ -738,9 +782,13 @@ func ConvertBookFileHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sourceFormat = strings.ToLower(sourceFormat)
+	if !isSupportedTextBookFormat(sourceFormat) && sourceFormat != "pdf" {
+		errorResponse(w, http.StatusBadRequest, fmt.Sprintf("Format '%s' cannot be converted to %s", sourceFormat, format))
+		return
+	}
 
 	if sourceFormat == format {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", replaceFileExt(filepath.Base(filePath), format)))
+		w.Header().Set("Content-Disposition", formatContentDisposition("attachment", replaceFileExt(filepath.Base(filePath), format)))
 		http.ServeFile(w, r, filePath)
 		return
 	}
@@ -760,13 +808,14 @@ func ConvertBookFileHandler(w http.ResponseWriter, r *http.Request) {
 	tempFile.Close()
 	defer os.Remove(tempFilePath)
 
-	if err := convertWithCalibre(filePath, tempFilePath); err != nil {
-		errorResponse(w, http.StatusInternalServerError, err.Error())
+	if err := convertWithCalibreContext(r.Context(), filePath, tempFilePath); err != nil {
+		log.Printf("Book conversion failed for book=%d file=%d: %v\n", bookIDInt, fileIDInt, err)
+		errorResponse(w, http.StatusInternalServerError, "Failed to convert book file")
 		return
 	}
 
 	downloadName := replaceFileExt(filepath.Base(filePath), format)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", downloadName))
+	w.Header().Set("Content-Disposition", formatContentDisposition("attachment", downloadName))
 	switch format {
 	case "epub":
 		w.Header().Set("Content-Type", "application/epub+zip")
@@ -805,9 +854,17 @@ func ServeEpubResourceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var filePath string
-	err = appDB.QueryRow(`
-		SELECT path FROM book_file WHERE book_id = ? AND format = 'epub' LIMIT 1
-	`, bookID).Scan(&filePath)
+	if strings.TrimSpace(r.URL.Query().Get("file_id")) != "" {
+		selectedPath, selectedFormat, selectErr := selectBookFileForRequest(r, bookIDInt, "epub")
+		if selectErr == nil && strings.EqualFold(selectedFormat, "epub") {
+			filePath = selectedPath
+		}
+	}
+	if filePath == "" {
+		err = appDB.QueryRow(`
+			SELECT path FROM book_file WHERE book_id = ? AND format = 'epub' AND missing_at IS NULL ORDER BY id LIMIT 1
+		`, bookID).Scan(&filePath)
+	}
 
 	if err != nil {
 		errorResponse(w, http.StatusNotFound, "EPUB file not found")
@@ -931,7 +988,7 @@ func ServeCbxPageHandler(w http.ResponseWriter, r *http.Request) {
 	case "cbz":
 		serveCbzPage(w, r, filePath, pageNum)
 	case "cbr", "cb7", "cbt":
-		serveCbrPage(w, filePath, pageNum)
+		serveCbrPageWithRequest(w, r, filePath, pageNum)
 	default:
 		errorResponse(w, http.StatusNotImplemented, "Format not supported")
 	}
@@ -992,34 +1049,45 @@ func serveCbzPage(w http.ResponseWriter, r *http.Request, filePath string, pageN
 }
 
 func cbrArchiveCommands() []archiveCommand {
-	return []archiveCommand{
-		{
-			name: "unrar",
-			args: func(filePath string, entryName string) []string {
-				if entryName == "" {
-					return []string{"lb", "-c-", "--", filePath}
-				}
-				return []string{"p", "-inul", "-c-", "--", filePath, entryName}
-			},
+	return cbrArchiveCommandsForFile("")
+}
+
+func cbrArchiveCommandsForFile(filePath string) []archiveCommand {
+	unrarCmd := archiveCommand{
+		name: "unrar",
+		args: func(filePath string, entryName string) []string {
+			if entryName == "" {
+				return []string{"lb", "-c-", "--", filePath}
+			}
+			return []string{"p", "-inul", "-c-", "--", filePath, entryName}
 		},
-		{
-			name: "7z",
-			args: func(filePath string, entryName string) []string {
-				if entryName == "" {
-					return []string{"l", "-slt", "--", filePath}
-				}
-				return []string{"x", "-so", "--", filePath, entryName}
-			},
+	}
+	sevenZipCmd := archiveCommand{
+		name: "7z",
+		args: func(filePath string, entryName string) []string {
+			if entryName == "" {
+				return []string{"l", "-slt", "--", filePath}
+			}
+			return []string{"x", "-so", "--", filePath, entryName}
 		},
-		{
-			name: "bsdtar",
-			args: func(filePath string, entryName string) []string {
-				if entryName == "" {
-					return []string{"-tf", filePath}
-				}
-				return []string{"-xOf", filePath, entryName}
-			},
+	}
+	bsdtarCmd := archiveCommand{
+		name: "bsdtar",
+		args: func(filePath string, entryName string) []string {
+			if entryName == "" {
+				return []string{"-tf", filePath}
+			}
+			return []string{"-xOf", filePath, "--", entryName}
 		},
+	}
+
+	switch strings.ToLower(filepath.Ext(filePath)) {
+	case ".cb7", ".7z":
+		return []archiveCommand{sevenZipCmd, bsdtarCmd}
+	case ".cbt", ".tar":
+		return []archiveCommand{bsdtarCmd, sevenZipCmd}
+	default:
+		return []archiveCommand{unrarCmd, sevenZipCmd, bsdtarCmd}
 	}
 }
 
@@ -1078,7 +1146,7 @@ func getCbrManifest(filePath string) (*cbzManifest, error) {
 	}
 
 	var lastErr error
-	for _, command := range cbrArchiveCommands() {
+	for _, command := range cbrArchiveCommandsForFile(filePath) {
 		if _, err := exec.LookPath(command.name); err != nil {
 			lastErr = err
 			continue
@@ -1100,6 +1168,14 @@ func getCbrManifest(filePath string) (*cbzManifest, error) {
 
 		manifest := &cbzManifest{size: size, modTime: modTime, entries: entries}
 		cbrManifestCache.Lock()
+		if len(cbrManifestCache.items) >= maxComicManifestCacheEntries {
+			for k := range cbrManifestCache.items {
+				delete(cbrManifestCache.items, k)
+				if len(cbrManifestCache.items) < maxComicManifestCacheEntries {
+					break
+				}
+			}
+		}
 		cbrManifestCache.items[filePath] = manifest
 		cbrManifestCache.Unlock()
 		return manifest, nil
@@ -1112,6 +1188,10 @@ func getCbrManifest(filePath string) (*cbzManifest, error) {
 }
 
 func serveCbrPage(w http.ResponseWriter, filePath string, pageNum int) {
+	serveCbrPageWithRequest(w, nil, filePath, pageNum)
+}
+
+func serveCbrPageWithRequest(w http.ResponseWriter, r *http.Request, filePath string, pageNum int) {
 	manifest, err := getCbrManifest(filePath)
 	if err != nil {
 		log.Printf("Failed to open CBR %s: %v\n", filePath, err)
@@ -1124,15 +1204,25 @@ func serveCbrPage(w http.ResponseWriter, filePath string, pageNum int) {
 	}
 
 	entry := manifest.entries[pageNum-1]
+	etag := fmt.Sprintf("\"cbr-%d-%d-%d\"", manifest.size, manifest.modTime, pageNum)
+	if r != nil && r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	parentCtx := context.Background()
+	if r != nil {
+		parentCtx = r.Context()
+	}
+
 	var lastErr error
-	wroteResponse := false
-	for _, command := range cbrArchiveCommands() {
+	for _, command := range cbrArchiveCommandsForFile(filePath) {
 		if _, err := exec.LookPath(command.name); err != nil {
 			lastErr = err
 			continue
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 60*time.Second)
 		cmd := exec.CommandContext(ctx, command.name, command.args(filePath, entry.Name)...)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
@@ -1148,27 +1238,37 @@ func serveCbrPage(w http.ResponseWriter, filePath string, pageNum int) {
 			continue
 		}
 
-		w.Header().Set("Content-Type", entry.ContentType)
-		w.Header().Set("Cache-Control", "private, max-age=86400")
-		_, copyErr := io.Copy(w, stdout)
-		wroteResponse = true
+		var buf bytes.Buffer
+		_, copyErr := io.Copy(&buf, io.LimitReader(stdout, maxCbrPageBytes+1))
 		waitErr := cmd.Wait()
 		cancel()
 		if copyErr != nil {
 			lastErr = copyErr
 			continue
 		}
+		if buf.Len() > maxCbrPageBytes {
+			lastErr = fmt.Errorf("%s extracted page exceeded size limit", command.name)
+			continue
+		}
 		if waitErr != nil {
 			lastErr = fmt.Errorf("%s failed to extract CBR page: %w: %s", command.name, waitErr, strings.TrimSpace(stderr.String()))
 			continue
 		}
+		if buf.Len() == 0 {
+			lastErr = fmt.Errorf("%s produced empty output for CBR page", command.name)
+			continue
+		}
+
+		w.Header().Set("Content-Type", entry.ContentType)
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+		_, _ = w.Write(buf.Bytes())
 		return
 	}
 
 	log.Printf("Failed to extract CBR page %d from %s: %v\n", pageNum, filePath, lastErr)
-	if !wroteResponse {
-		errorResponse(w, http.StatusInternalServerError, "Failed to extract CBR page")
-	}
+	errorResponse(w, http.StatusInternalServerError, "Failed to extract CBR page")
 }
 
 // ServeCoverHandler serves book covers
@@ -1246,9 +1346,9 @@ func ServeCoverThumbHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", fmt.Sprintf("\"cover-thumb-%s-%s-%d\"", bookID, sizeName, coverUpdatedOn))
 		w.Header().Set("Last-Modified", time.Unix(coverUpdatedOn, 0).UTC().Format(http.TimeFormat))
 		if versionMatches {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 		} else {
-			w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
+			w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
 		}
 		http.ServeFile(w, r, thumbPath)
 		return
@@ -1264,9 +1364,9 @@ func ServeCoverThumbHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", fmt.Sprintf("\"cover-thumb-%s-%s-%d\"", bookID, sizeName, coverUpdatedOn))
 	w.Header().Set("Last-Modified", time.Unix(coverUpdatedOn, 0).UTC().Format(http.TimeFormat))
 	if versionMatches {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	} else {
-		w.Header().Set("Cache-Control", "public, max-age=0, must-revalidate")
+		w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
 	}
 	http.ServeFile(w, r, thumbPath)
 }
@@ -1422,7 +1522,8 @@ func ServeContinuousMediaHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := os.Stat(cleanFilePath); os.IsNotExist(err) {
+	info, err := os.Stat(cleanFilePath)
+	if err != nil || info.IsDir() {
 		errorResponse(w, http.StatusNotFound, "Media file not found")
 		return
 	}
@@ -1663,8 +1764,12 @@ func ServeProcessedBookFileHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if result.EPUBPath == "" {
+		errorResponse(w, http.StatusNotFound, "Processed EPUB is unavailable for this book")
+		return
+	}
 	w.Header().Set("Content-Type", "application/epub+zip")
 	w.Header().Set("Cache-Control", "private, max-age=86400")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=\"%s-processed.epub\"", bookID))
+	w.Header().Set("Content-Disposition", formatContentDisposition("inline", fmt.Sprintf("%s-processed.epub", bookID)))
 	http.ServeFile(w, r, result.EPUBPath)
 }

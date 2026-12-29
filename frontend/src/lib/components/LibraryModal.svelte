@@ -558,7 +558,7 @@
 					type="button"
 					onclick={saveLibrary}
 					disabled={!form.name.trim() || form.paths.filter((path) => path.trim()).length === 0 || isSaving}
-					class="accent-action rounded-lg px-4 py-2 font-medium transition-colors disabled:opacity-50"
+					class="accent-action rounded-lg px-4 py-2 font-medium transition-colors"
 				>
 					{isSaving ? 'Saving...' : isEditing ? 'Save Library' : form.media_scope === 'audio' ? 'Create Audio Library' : 'Create Library'}
 				</button>

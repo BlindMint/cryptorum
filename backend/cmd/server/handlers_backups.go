@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,11 +11,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/robfig/cron/v3"
 
+	"cryptorum/internal/auth"
 	"cryptorum/internal/db"
 	"cryptorum/internal/scanner"
 )
@@ -215,26 +218,53 @@ func RestoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("Starting backup restore", "backup", backupName)
 
+	// Stage and validate the backup file before touching the live database.
+	dbPath := appConfig.GetDBPath()
+	stagedPath, err := stageAndValidateBackup(backupPath, dbPath)
+	if err != nil {
+		slog.Error("Backup validation failed before restore", "backup", backupName, "error", err)
+		errorResponse(w, http.StatusBadRequest, "Backup file is not a valid SQLite database")
+		return
+	}
+	defer os.Remove(stagedPath)
+
+	watcherWasRunning := appWatcher != nil
+	if appWatcher != nil {
+		appWatcher.Stop()
+		appWatcher = nil
+	}
+
 	oldDB := appDB
 	if oldDB != nil {
 		_ = oldDB.Close()
 	}
 
-	if err := replaceDatabaseFile(backupPath, appConfig.GetDBPath()); err != nil {
+	preRestorePath, err := swapDatabaseFile(stagedPath, dbPath)
+	if err != nil {
 		slog.Error("Failed to replace database file", "backup", backupName, "error", err)
+		if reopened, reopenErr := db.New(appConfig.Server.DataPath); reopenErr == nil {
+			rebindDatabaseRuntime(reopened, watcherWasRunning)
+		}
 		errorResponse(w, http.StatusInternalServerError, "Failed to restore backup")
 		return
 	}
 
 	newDB, err := db.New(appConfig.Server.DataPath)
 	if err != nil {
-		slog.Error("Failed to reopen database after restore", "backup", backupName, "error", err)
+		slog.Error("Failed to reopen database after restore; rolling back", "backup", backupName, "error", err)
+		rollbackDatabaseFile(preRestorePath, dbPath)
+		if reopened, reopenErr := db.New(appConfig.Server.DataPath); reopenErr == nil {
+			rebindDatabaseRuntime(reopened, watcherWasRunning)
+		}
 		errorResponse(w, http.StatusInternalServerError, "Failed to reopen database after restore")
 		return
 	}
 
-	appDB = newDB
-	appScanner = scanner.New(appDB.DB, appConfig.Server.DataPath, appConfig.GetCoversPath())
+	if preRestorePath != "" {
+		_ = os.Remove(preRestorePath)
+	}
+
+	rebindDatabaseRuntime(newDB, watcherWasRunning)
 
 	if _, err := ensureBootstrapUser(); err != nil {
 		slog.Warn("Failed to re-ensure bootstrap user after restore", "error", err)
@@ -257,6 +287,23 @@ func RestoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 		"status": "restored",
 		"backup": backupName,
 	})
+}
+
+func rebindDatabaseRuntime(newDB *db.DB, restartWatcher bool) {
+	appDB = newDB
+	appScanner = scanner.NewWithWorkers(
+		appDB.DB,
+		appConfig.Server.DataPath,
+		appConfig.GetCoversPath(),
+		appConfig.Scan.PreparationWorkers,
+	)
+	if sessionStore != nil {
+		sessionStore = auth.NewStore(appDB.DB, appConfig.Auth.SessionDuration)
+		sessionStore.CleanupExpired()
+	}
+	if restartWatcher {
+		initializeWatcher()
+	}
 }
 
 func DeleteBackupHandler(w http.ResponseWriter, r *http.Request) {
@@ -317,9 +364,26 @@ func DownloadBackupHandler(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, backupPath)
 }
 
+var backupJobMu sync.Mutex
+
 func queueDatabaseBackupJob(trigger string) (*AdminJob, error) {
 	if appDB == nil {
 		return nil, fmt.Errorf("database not initialized")
+	}
+
+	backupJobMu.Lock()
+	defer backupJobMu.Unlock()
+
+	var existingID int64
+	if err := appDB.QueryRow(`
+		SELECT id FROM metadata_job
+		WHERE job_type = 'database_backup' AND status IN ('queued', 'running')
+		ORDER BY id DESC LIMIT 1
+	`).Scan(&existingID); err == nil && existingID > 0 {
+		job, err := loadAdminJob(existingID)
+		if err == nil {
+			return &job, nil
+		}
 	}
 
 	title := "Database backup"
@@ -360,22 +424,44 @@ func queueDatabaseBackupJob(trigger string) (*AdminJob, error) {
 	return &job, nil
 }
 
+func uniqueBackupFilePath(backupsDir string, now time.Time) string {
+	base := fmt.Sprintf("cryptorum-%s", now.Format("20060102-150405"))
+	candidate := filepath.Join(backupsDir, base+".db")
+	for suffix := 2; ; suffix++ {
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+		candidate = filepath.Join(backupsDir, fmt.Sprintf("%s-%d.db", base, suffix))
+	}
+}
+
 func processDatabaseBackupJob(jobID int64, trigger, title string) {
 	startedAt := time.Now().Unix()
-	_, _ = appDB.Exec(`
+	res, err := appDB.Exec(`
 		UPDATE metadata_job
 		SET status = ?, started_at = ?
-		WHERE id = ?
+		WHERE id = ? AND status = 'queued'
 	`, "running", startedAt, jobID)
+	if err != nil {
+		slog.Error("Failed to start database backup job", "jobID", jobID, "error", err)
+		return
+	}
+	if rows, err := res.RowsAffected(); err == nil && rows == 0 {
+		return
+	}
 
-	if err := os.MkdirAll(appConfig.GetBackupsPath(), 0755); err != nil {
+	backupsDir := appConfig.GetBackupsPath()
+	if err := os.MkdirAll(backupsDir, 0755); err != nil {
 		markDatabaseBackupJobFailed(jobID, title, trigger, err)
 		return
 	}
 
-	filename := fmt.Sprintf("cryptorum-%s.db", time.Now().Format("20060102-150405"))
-	backupPath := filepath.Join(appConfig.GetBackupsPath(), filename)
+	backupPath := uniqueBackupFilePath(backupsDir, time.Now())
+	filename := filepath.Base(backupPath)
 	if err := appDB.Backup(backupPath); err != nil {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			_ = os.Remove(backupPath + suffix)
+		}
 		markDatabaseBackupJobFailed(jobID, title, trigger, err)
 		return
 	}
@@ -503,48 +589,94 @@ func resolveBackupPath(name string) (string, error) {
 	return fullPath, nil
 }
 
-func replaceDatabaseFile(sourcePath, destinationPath string) error {
+func stageAndValidateBackup(sourcePath, destinationPath string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(destinationPath), 0755); err != nil {
-		return err
-	}
-
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Remove(destinationPath + suffix)
+		return "", err
 	}
 
 	source, err := os.Open(sourcePath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer source.Close()
 
-	tmpPath := destinationPath + ".restore.tmp"
+	// Verify SQLite header before copying full file.
+	header := make([]byte, 16)
+	if _, err := io.ReadFull(source, header); err != nil || string(header) != "SQLite format 3\x00" {
+		return "", fmt.Errorf("invalid sqlite file header")
+	}
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+
+	tmpPath := fmt.Sprintf("%s.restore.%d.tmp", destinationPath, time.Now().UnixNano())
 	target, err := os.Create(tmpPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if _, err := io.Copy(target, source); err != nil {
 		target.Close()
 		_ = os.Remove(tmpPath)
-		return err
+		return "", err
 	}
 	if err := target.Sync(); err != nil {
 		target.Close()
 		_ = os.Remove(tmpPath)
-		return err
+		return "", err
 	}
 	if err := target.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return err
+		return "", err
 	}
 
-	if err := os.Rename(tmpPath, destinationPath); err != nil {
+	// Verify SQLite integrity on the staged copy before touching the live DB.
+	probe, err := sql.Open("sqlite", "file:"+tmpPath+"?mode=ro")
+	if err != nil {
 		_ = os.Remove(tmpPath)
-		return err
+		return "", err
+	}
+	var checkResult string
+	checkErr := probe.QueryRow("PRAGMA quick_check").Scan(&checkResult)
+	_ = probe.Close()
+	if checkErr != nil || !strings.EqualFold(strings.TrimSpace(checkResult), "ok") {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("sqlite quick_check failed: %v (%s)", checkErr, checkResult)
 	}
 
-	return nil
+	return tmpPath, nil
+}
+
+func swapDatabaseFile(stagedPath, destinationPath string) (string, error) {
+	var preRestorePath string
+	if _, err := os.Stat(destinationPath); err == nil {
+		preRestorePath = fmt.Sprintf("%s.pre-restore.%d.bak", destinationPath, time.Now().UnixNano())
+		if err := os.Rename(destinationPath, preRestorePath); err != nil {
+			return "", err
+		}
+	}
+
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(destinationPath + suffix)
+	}
+
+	if err := os.Rename(stagedPath, destinationPath); err != nil {
+		if preRestorePath != "" {
+			_ = os.Rename(preRestorePath, destinationPath)
+		}
+		return "", err
+	}
+
+	return preRestorePath, nil
+}
+
+func rollbackDatabaseFile(preRestorePath, destinationPath string) {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(destinationPath + suffix)
+	}
+	if preRestorePath != "" {
+		_ = os.Rename(preRestorePath, destinationPath)
+	}
 }
 
 func pruneBackupFiles(keepLast int) error {

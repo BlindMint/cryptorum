@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"strconv"
-	"time"
 )
 
 type dashboardSummaryResponse struct {
@@ -111,18 +110,7 @@ func getDiscoverBooksHandler(w http.ResponseWriter, r *http.Request) {
 		)
 		AND ` + bookCatalogAudioVisibilitySQL
 
-	var maxID int64
-	if err := appDB.QueryRow(`SELECT COALESCE(MAX(b.id), 0) FROM book b JOIN library l ON b.library_id = l.id`+baseWhere, ownerArgs...).Scan(&maxID); err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to prepare discovery books")
-		return
-	}
-	if maxID <= 0 {
-		jsonResponse(w, http.StatusOK, dashboardBooksResponse{Books: []dashboardBookResponse{}, Limit: limit})
-		return
-	}
-
-	anchor := time.Now().UnixNano()%maxID + 1
-	books, err := fetchDiscoverBooks(baseFrom, baseWhere, ownerArgs, userIDForScopedRows(current), anchor, limit)
+	books, err := fetchDiscoverBooks(baseFrom, baseWhere, ownerArgs, userIDForScopedRows(current), 0, limit)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to fetch discovery books")
 		return
@@ -136,27 +124,15 @@ func getDiscoverBooksHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func fetchDiscoverBooks(baseFrom, baseWhere string, ownerArgs []interface{}, progressOwnerID int64, anchor int64, limit int) ([]dashboardBookResponse, error) {
-	books := make([]dashboardBookResponse, 0, limit)
-	seenBookIDs := make(map[int64]bool, limit)
-	if err := appendDiscoverBooks(&books, seenBookIDs, baseFrom, baseWhere+" AND b.id >= ?", append(append([]interface{}{progressOwnerID}, ownerArgs...), anchor), limit); err != nil {
-		return nil, err
-	}
-	if len(books) < limit {
-		if err := appendDiscoverBooks(&books, seenBookIDs, baseFrom, baseWhere+" AND b.id < ?", append(append([]interface{}{progressOwnerID}, ownerArgs...), anchor), limit-len(books)); err != nil {
-			return nil, err
-		}
-	}
-	return books, nil
-}
-
-func appendDiscoverBooks(books *[]dashboardBookResponse, seenBookIDs map[int64]bool, baseFrom, whereClause string, args []interface{}, limit int) error {
+func fetchDiscoverBooks(baseFrom, baseWhere string, ownerArgs []interface{}, progressOwnerID int64, _ int64, limit int) ([]dashboardBookResponse, error) {
 	if limit <= 0 {
-		return nil
+		return []dashboardBookResponse{}, nil
 	}
 
+	args := append([]interface{}{progressOwnerID}, ownerArgs...)
+	args = append(args, limit)
 	query := `
-		SELECT b.id, b.library_id, b.added_at,
+		SELECT DISTINCT b.id, b.library_id, b.added_at,
 		       COALESCE(bm.title, '') as title,
 		       COALESCE(bm.authors, '[]') as authors,
 		       COALESCE(bm.cover_path, '') as cover_path,
@@ -166,29 +142,30 @@ func appendDiscoverBooks(books *[]dashboardBookResponse, seenBookIDs map[int64]b
 		       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
 		       COALESCE(rp.updated_at, 0) as last_read_at,
 		       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), bf.format, '') as format,
-		       COALESCE(rp.file_id, 0) as resume_file_id` + baseFrom + whereClause + `
-		ORDER BY b.id ASC
+		       COALESCE(rp.file_id, 0) as resume_file_id` + baseFrom + baseWhere + `
+		ORDER BY RANDOM()
 		LIMIT ?`
-	args = append(args, limit)
 
 	rows, err := appDB.Query(query, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 
+	books := make([]dashboardBookResponse, 0, limit)
+	seenBookIDs := make(map[int64]bool, limit)
 	for rows.Next() {
 		var book dashboardBookResponse
 		var opened int
 		if err := rows.Scan(&book.ID, &book.LibraryID, &book.AddedAt, &book.Title, &book.Authors, &book.CoverPath, &book.CoverUpdatedOn, &book.Status, &book.Percent, &opened, &book.LastReadAt, &book.Format, &book.ResumeFileID); err != nil {
-			return err
+			return nil, err
 		}
 		if seenBookIDs[book.ID] {
 			continue
 		}
 		seenBookIDs[book.ID] = true
 		book.Opened = opened == 1
-		*books = append(*books, book)
+		books = append(books, book)
 	}
-	return rows.Err()
+	return books, rows.Err()
 }

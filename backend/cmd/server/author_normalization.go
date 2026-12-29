@@ -36,6 +36,12 @@ var authorCredentialSuffixes = map[string]string{
 	"lcsw":  "LCSW",
 	"lpc":   "LPC",
 	"lmft":  "LMFT",
+	"jr":    "Jr.",
+	"sr":    "Sr.",
+	"ii":    "II",
+	"iii":   "III",
+	"iv":    "IV",
+	"esq":   "Esq.",
 }
 
 var authorCredentialSuffixesAllowLowercase = map[string]struct{}{
@@ -52,6 +58,44 @@ var authorCredentialSuffixesAllowLowercase = map[string]struct{}{
 	"lcsw":  {},
 	"lpc":   {},
 	"lmft":  {},
+	"jr":    {},
+	"sr":    {},
+	"esq":   {},
+}
+
+var nonInitialAcronyms = map[string]struct{}{
+	"MIT": {}, "BBC": {}, "CNN": {}, "DC": {}, "IDW": {}, "VIZ": {}, "HBO": {},
+	"CBS": {}, "NBC": {}, "ABC": {}, "PBS": {}, "NPR": {}, "USA": {}, "NASA": {},
+	"IEEE": {}, "ACM": {}, "WHO": {}, "CIA": {}, "FBI": {}, "NSA": {}, "ISO": {},
+	"GNU": {}, "OUP": {}, "CUP": {}, "NYT": {}, "WSJ": {},
+}
+
+var orgFollowingWords = map[string]struct{}{
+	"press": {}, "comics": {}, "books": {}, "publishing": {}, "publications": {},
+	"publisher": {}, "publishers": {}, "media": {}, "group": {}, "studio": {},
+	"studios": {}, "university": {}, "institute": {}, "foundation": {}, "society": {},
+	"association": {}, "committee": {}, "department": {}, "project": {}, "team": {},
+	"staff": {}, "editors": {}, "editorial": {}, "lab": {}, "labs": {}, "corp": {},
+	"inc": {}, "ltd": {}, "llc": {}, "house": {}, "library": {}, "museum": {},
+	"news": {}, "magazine": {}, "journal": {}, "review": {},
+}
+
+func shouldSplitInitialRun(fields []string, index int) bool {
+	if index != 0 || len(fields) < 2 {
+		return false
+	}
+	field := fields[index]
+	if !isInitialRun(field) {
+		return false
+	}
+	if _, ok := nonInitialAcronyms[field]; ok {
+		return false
+	}
+	nextWord := strings.ToLower(strings.Trim(fields[index+1], ",.;:"))
+	if _, ok := orgFollowingWords[nextWord]; ok {
+		return false
+	}
+	return true
 }
 
 var authorTitlePrefixes = map[string]string{
@@ -130,7 +174,7 @@ func canonicalAuthorDisplay(author string) string {
 			parts = append(parts, strings.ToUpper(field)+".")
 			continue
 		}
-		if i == 0 && isInitialRun(field) {
+		if shouldSplitInitialRun(fields, i) {
 			for _, r := range field {
 				parts = append(parts, strings.ToUpper(string(r))+".")
 			}
@@ -264,11 +308,14 @@ func normalizeInvertedAuthorName(author string) string {
 
 func trailingAuthorCredential(fields []string) (int, string, bool) {
 	maxWidth := 3
-	if len(fields) < maxWidth {
-		maxWidth = len(fields)
+	if len(fields)-1 < maxWidth {
+		maxWidth = len(fields) - 1
 	}
 	for width := maxWidth; width >= 1; width-- {
 		start := len(fields) - width
+		if start <= 0 {
+			continue
+		}
 		if suffix, ok := canonicalAuthorCredential(strings.Join(fields[start:], "")); ok {
 			return start, suffix, true
 		}

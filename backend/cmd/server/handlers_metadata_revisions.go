@@ -71,6 +71,10 @@ func ListBookMetadataRevisionsHandler(w http.ResponseWriter, r *http.Request) {
 
 func RestoreBookMetadataRevisionHandler(w http.ResponseWriter, r *http.Request) {
 	currentUser := getUserFromContext(r.Context())
+	if !requirePermission(currentUser, PermissionManageMetadata) {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
 	bookID, err := strconv.ParseInt(chi.URLParam(r, "bookID"), 10, 64)
 	if err != nil {
 		errorResponse(w, http.StatusBadRequest, "Invalid book ID")

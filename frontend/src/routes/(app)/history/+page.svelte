@@ -5,17 +5,30 @@
 	
 	let history = $state<any[]>([]);
 	let loading = $state(true);
+	let error = $state('');
 	
 	onMount(async () => {
 		await fetchHistory();
 	});
 	
 	async function fetchHistory() {
+		loading = true;
+		error = '';
 		try {
 			const res = await fetch('/api/history');
-			history = await res.json();
+			if (res.status === 401) {
+				window.location.href = '/login';
+				return;
+			}
+			if (!res.ok) {
+				throw new Error(`HTTP ${res.status}`);
+			}
+			const data = await res.json();
+			history = Array.isArray(data) ? data : [];
 		} catch (e) {
 			console.error('Failed to fetch history:', e);
+			history = [];
+			error = 'Failed to load reading history. Please try again.';
 		} finally {
 			loading = false;
 		}
@@ -38,12 +51,13 @@
 	function formatDate(timestamp: number) {
 		const date = new Date(timestamp * 1000);
 		const now = new Date();
-		const diff = now.getTime() - date.getTime();
-		const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+		const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+		const dateStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+		const days = Math.round((todayStart - dateStart) / (1000 * 60 * 60 * 24));
 		
 		if (days === 0) return 'Today';
 		if (days === 1) return 'Yesterday';
-		if (days < 7) return `${days} days ago`;
+		if (days > 1 && days < 7) return `${days} days ago`;
 		return date.toLocaleDateString();
 	}
 	
@@ -87,6 +101,17 @@
 		<div class="flex justify-center py-12">
 			<div class="animate-spin rounded-full h-12 w-12 border-b-2 border-[var(--color-primary-500)]"></div>
 		</div>
+	{:else if error}
+		<div class="text-center py-12 bg-[var(--color-surface-overlay)] rounded-lg border border-red-500/30">
+			<p class="text-red-400">{error}</p>
+			<button
+				type="button"
+				onclick={fetchHistory}
+				class="mt-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-4 py-2 text-sm font-medium text-[var(--color-surface-text)] hover:bg-[var(--color-surface-600)]"
+			>
+				Retry
+			</button>
+		</div>
 	{:else if history.length === 0}
 		<div class="text-center py-16 bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)]">
 			<svg class="w-16 h-16 text-[var(--color-primary-400)] mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -101,7 +126,7 @@
 				<div>
 					<h2 class="text-lg font-semibold text-[var(--color-surface-text)] mb-4">{date}</h2>
 					<div class="space-y-3">
-						{#each items as item}
+						{#each items as item (item.session_id)}
 							<div class="block bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] p-4 hover:border-[var(--color-surface-border)] transition-colors">
 								<div class="flex items-start space-x-4">
 									<BookCoverFrame

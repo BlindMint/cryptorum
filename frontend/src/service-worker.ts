@@ -8,17 +8,29 @@ const APP_CACHE = `cryptorum-app-${version}`;
 const STATIC_CACHE = `cryptorum-static-${version}`;
 const CACHES = [APP_CACHE, STATIC_CACHE];
 const APP_SHELL = '/';
-const BYPASS_PATHS = ['/api/', '/opds/', '/kobo/'];
+const BYPASS_PREFIXES = ['/api', '/opds', '/kobo'];
+const NETWORK_ONLY_PATHS = new Set(['/_app/version.json', '/_app/env.js']);
 
 const appAssets = [APP_SHELL, ...build];
-const staticAssets = files.filter((asset) => !asset.endsWith('.map'));
+const staticAssets = files.filter(
+	(asset) =>
+		!asset.endsWith('.map') &&
+		!asset.endsWith('.md') &&
+		!asset.endsWith('/LICENSE') &&
+		!asset.startsWith('/icons/tabler/') &&
+		!asset.startsWith('/fonts/')
+);
 
 function sameOrigin(url: URL): boolean {
 	return url.origin === worker.location.origin;
 }
 
 function shouldBypass(url: URL): boolean {
-	return !sameOrigin(url) || BYPASS_PATHS.some((path) => url.pathname.startsWith(path));
+	if (!sameOrigin(url)) return true;
+	if (NETWORK_ONLY_PATHS.has(url.pathname)) return true;
+	return BYPASS_PREFIXES.some(
+		(prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)
+	);
 }
 
 async function cacheAll(cacheName: string, assets: string[]): Promise<void> {
@@ -28,10 +40,14 @@ async function cacheAll(cacheName: string, assets: string[]): Promise<void> {
 
 worker.addEventListener('install', (event) => {
 	event.waitUntil(
-		Promise.all([cacheAll(APP_CACHE, appAssets), cacheAll(STATIC_CACHE, staticAssets)]).then(() =>
-			worker.skipWaiting()
-		)
+		Promise.all([cacheAll(APP_CACHE, appAssets), cacheAll(STATIC_CACHE, staticAssets)])
 	);
+});
+
+worker.addEventListener('message', (event) => {
+	if (event.data && typeof event.data === 'object' && event.data.type === 'SKIP_WAITING') {
+		void worker.skipWaiting();
+	}
 });
 
 worker.addEventListener('activate', (event) => {
@@ -61,7 +77,8 @@ worker.addEventListener('fetch', (event) => {
 		event.respondWith(
 			fetch(request)
 				.then((response) => {
-					if (response.ok) {
+					const contentType = response.headers.get('content-type') || '';
+					if (response.ok && contentType.includes('text/html')) {
 						const copy = response.clone();
 						caches.open(APP_CACHE).then((cache) => cache.put(APP_SHELL, copy));
 					}
@@ -81,8 +98,10 @@ worker.addEventListener('fetch', (event) => {
 			return fetch(request).then((response) => {
 				if (
 					response.ok &&
-					(url.pathname.startsWith('/_app/') ||
+					!NETWORK_ONLY_PATHS.has(url.pathname) &&
+					(url.pathname.startsWith('/_app/immutable/') ||
 						url.pathname.startsWith('/icons/') ||
+						url.pathname.startsWith('/fonts/') ||
 						url.pathname === '/manifest.webmanifest')
 				) {
 					const copy = response.clone();

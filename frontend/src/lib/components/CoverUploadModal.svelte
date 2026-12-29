@@ -102,9 +102,30 @@
 		onSelected(file);
 		onClose();
 	}
+
+	function handleWindowKeydown(event: KeyboardEvent) {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			onClose();
+		}
+	}
 </script>
 
-<div class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+<svelte:window onkeydown={handleWindowKeydown} />
+
+<div
+	class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+	role="dialog"
+	aria-modal="true"
+	aria-label="Set cover"
+	tabindex="-1"
+	onclick={(event) => {
+		if (event.target === event.currentTarget) onClose();
+	}}
+	onkeydown={(event) => {
+		if (event.key === 'Escape') onClose();
+	}}
+>
 	<div class="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] shadow-2xl">
 		<div class="flex items-start justify-between gap-4 border-b border-[var(--color-surface-border)] px-5 py-4">
 			<div>
@@ -133,7 +154,7 @@
 				</div>
 			{/if}
 
-			<input bind:this={fileInput} type="file" accept="image/*" class="hidden" onchange={handleFileInput} />
+			<input bind:this={fileInput} type="file" accept="image/jpeg,image/png,image/gif,image/webp" class="hidden" onchange={handleFileInput} />
 
 			<div
 				role="button"

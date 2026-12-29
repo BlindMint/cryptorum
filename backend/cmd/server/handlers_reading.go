@@ -787,9 +787,10 @@ func GetReadingHistoryHandler(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(rp.status, 'unread') as status
 		FROM reading_session rs
 		JOIN book b ON rs.book_id = b.id
+		JOIN library l ON b.library_id = l.id
 		LEFT JOIN book_metadata bm ON b.id = bm.book_id
 			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-			WHERE rs.started_at > ? AND rs.owner_user_id = ?
+			WHERE rs.started_at > ? AND rs.owner_user_id = ? AND `+bookCatalogAudioVisibilitySQL+`
 			ORDER BY rs.started_at DESC
 			LIMIT 50
 		`, current.ID, since, current.ID)

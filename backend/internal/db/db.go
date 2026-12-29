@@ -26,9 +26,10 @@ type DB struct {
 func New(dataPath string) (*DB, error) {
 	dbPath := filepath.Join(dataPath, "cryptorum.db")
 
-	// Open SQLite database with WAL mode. modernc.org/sqlite applies pragmas
-	// through repeated _pragma parameters on each pooled connection.
-	dsn := "file:" + dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"
+	// Open SQLite database with WAL mode and IMMEDIATE transactions so write
+	// transactions wait on busy_timeout instead of failing immediately with
+	// SQLITE_BUSY on read-to-write lock upgrades under concurrent pooling.
+	dsn := "file:" + dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_txlock=immediate"
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)

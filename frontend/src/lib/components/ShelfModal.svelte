@@ -542,7 +542,7 @@
 					type="button"
 					onclick={saveShelf}
 					disabled={!shelfName.trim() || isSubmitting}
-					class="accent-action rounded-lg px-4 py-2 font-medium transition-colors disabled:opacity-50"
+					class="accent-action rounded-lg px-4 py-2 font-medium transition-colors"
 				>
 					{isSubmitting ? 'Saving...' : isEditing ? 'Save Collection' : isMagicShelf ? 'Create Smart Collection' : 'Create Collection'}
 				</button>

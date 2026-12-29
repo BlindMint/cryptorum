@@ -5,6 +5,7 @@ interface ChromePatchOptions {
 	getRoot: () => HTMLElement | null;
 	getToolbarVisible: () => boolean;
 	getSidebarOpen: () => boolean;
+	getViewMode?: () => 'light' | 'dark' | 'trueDark';
 	getScrollTargetCount: () => number;
 	updateScrollListeners: () => void;
 }
@@ -58,11 +59,19 @@ export function createEmbedPdfChromePatchController(options: ChromePatchOptions)
 
 		const root = options.getRoot();
 		if (!root) return;
+		const viewMode = options.getViewMode?.() ?? 'dark';
+		const viewportBg = viewMode === 'light' ? '#e5e7eb' : viewMode === 'trueDark' ? '#000000' : '#1a1a1a';
+		const pageFilter = viewMode === 'light'
+			? 'none'
+			: viewMode === 'trueDark'
+				? 'invert(1) hue-rotate(180deg) contrast(1.05)'
+				: 'invert(0.88) hue-rotate(180deg)';
 		// The document viewport lives inside EmbedPDF's shadow root. Scope this
 		// to its reading surface so sidebar/search lists keep their scrollbars.
 		for (const viewport of queryAllDeep('#document-content .bg-bg-app', root)) {
 			if (!(viewport instanceof HTMLElement)) continue;
 			setStyle(viewport, 'scrollbar-width', 'none', 'important');
+			setStyle(viewport, 'background-color', viewportBg, 'important');
 			const styleRoot = viewport.getRootNode() as Document | ShadowRoot;
 			if (!styleRoot.querySelector('style[data-reader-scrollbars]')) {
 				const style = document.createElement('style');
@@ -71,6 +80,18 @@ export function createEmbedPdfChromePatchController(options: ChromePatchOptions)
 				if (styleRoot instanceof ShadowRoot) styleRoot.appendChild(style);
 				else styleRoot.head.appendChild(style);
 			}
+			let viewModeStyle = styleRoot.querySelector('style[data-cryptorum-view-mode]') as HTMLStyleElement | null;
+			if (!viewModeStyle) {
+				viewModeStyle = document.createElement('style');
+				viewModeStyle.dataset.cryptorumViewMode = 'true';
+				if (styleRoot instanceof ShadowRoot) styleRoot.appendChild(viewModeStyle);
+				else styleRoot.head.appendChild(viewModeStyle);
+			}
+			viewModeStyle.textContent = `
+				#document-content .bg-bg-app { background-color: ${viewportBg} !important; }
+				#document-content canvas,
+				#document-content img { filter: ${pageFilter} !important; }
+			`;
 		}
 
 		const toolbarVisible = options.getToolbarVisible();

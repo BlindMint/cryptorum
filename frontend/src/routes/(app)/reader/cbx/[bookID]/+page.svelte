@@ -1,12 +1,11 @@
 <script lang="ts">
 	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
 	import ReaderClock from '$lib/components/ReaderClock.svelte';
-	import { readerBottomBarHeight } from '$lib/stores/readerBottomBar';
 	import { isComicDoubleTap, isComicShortTap } from '$lib/utils/comic-taps';
 	import { requireReadableFile, fileResponseError } from '$lib/utils/file-availability';
 	import { clampComicZoom, comicZoomScrollDelta } from '$lib/utils/comic-zoom';
 	import { isComicScrollEnd, comicProgressPageAtX } from '$lib/utils/comic-progress';
-	import { resolveComicSettings } from '$lib/utils/comic-settings';
+	import { resolveComicSettings, splitComicPatch } from '$lib/utils/comic-settings';
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
@@ -96,7 +95,13 @@
 	}
 	function imageState(page: number, state: 'loading' | 'ready' | 'error') {
 		imageStates[page] = state;
-		if (state === 'ready') void tick().then(() => saveProgress());
+		if (state !== 'ready') return;
+		const isActivePage = isStripMode()
+			? page === currentPage || page === numPages
+			: (pagerGroups[pagerIndex] ?? [currentPage]).includes(page);
+		if (isActivePage) {
+			void tick().then(() => saveProgress());
+		}
 	}
 	function panBeforeTurn(direction: -1 | 1): boolean {
 		if (!settings.navigateToPan || !viewerEl || isStripMode()) return false;
@@ -346,9 +351,9 @@
 	const progress = $derived(numPages > 1 ? ((displayedPage - 1) / (numPages - 1)) * 100 : (numPages === 1 ? 100 : 0));
 	const readerTitle = $derived(getReaderDisplayTitle(book, readerFiles, loading, requestedFormat));
 
-	async function loadComic(bookId: string, formatParam: string | null) {
+	async function loadComic(bookId: string, formatParam: string | null, fileIdParam: string | null = null) {
 		const nextFormat = normalizeBookFormat(formatParam);
-		const nextKey = `${bookId}:${nextFormat}`;
+		const nextKey = `${bookId}:${nextFormat}:${fileIdParam ?? ''}`;
 		if (loadedComicKey === nextKey && book) return;
 
 		const loadToken = ++activeComicLoadToken;
@@ -387,8 +392,8 @@
 
 			try {
 				const [res, filesRes] = await Promise.all([
-					fetch(`/api/books/${bookId}`),
-					fetch(`/api/books/${bookId}/files`)
+					fetch(`/api/books/${bookId}`, { cache: 'no-store' }),
+					fetch(`/api/books/${bookId}/files`, { cache: 'no-store' })
 				]);
 				if (loadToken !== activeComicLoadToken) return;
 				if (!res.ok) throw new Error(await fileResponseError(res));
@@ -399,7 +404,7 @@
 					if (filesRes.ok) {
 						readerFiles = await filesRes.json();
 					}
-					activeFile = selectReaderFile(readerFiles, requestedFormat, ['cbz', 'cbr', 'cb7', 'cbt']);
+					activeFile = selectReaderFile(readerFiles, requestedFormat, ['cbz', 'cbr', 'cb7', 'cbt'], fileIdParam);
 					requireReadableFile(activeFile);
 				if (loadToken !== activeComicLoadToken) return;
 				await startSession();
@@ -490,15 +495,16 @@
 	$effect(() => {
 		const routeBookId = comicBookId;
 		const routeFormat = $page.url.searchParams.get('format');
+		const routeFileId = $page.url.searchParams.get('file_id');
 		if (!routeBookId) return;
 
 		queueMicrotask(() => {
-			void loadComic(routeBookId, routeFormat);
+			void loadComic(routeBookId, routeFormat, routeFileId);
 		});
 	});
 
 	async function saveProgress(_keepalive = false) {
-		if (!book || !progressController || readerError || numPages <= 0) return;
+		if (!book || !progressController || readerError || numPages <= 0 || loading || isRestoringCbxProgress) return;
 		if (!currentPagesReady) return;
 		const percent = numPages > 1 ? ((readingPage - 1) / (numPages - 1)) * 100 : (numPages === 1 ? 100 : 0);
 		await progressController.checkpoint({
@@ -714,7 +720,7 @@
 	function handleReaderPointerDown(e: PointerEvent) {
 		if (e.button !== 0) return;
 		if (e.target instanceof Element && e.target.closest('.long-strip')) cancelStripSeek();
-		if (e.target instanceof Element && e.target.closest('button, a, input')) return;
+		if (e.target instanceof Element && e.target.closest('button, a, input, .continuation')) return;
 		if (!(e.target instanceof Element) || !e.target.closest('.page-viewer, .comic-page-pan, .comic-pager, .long-strip')) return;
 		panTarget = null;
 		tapStopsScroll = isStripMode() && performance.now() - lastStripScrollAt < 160;
@@ -777,7 +783,7 @@
 
 		if (controlsNeedToStayVisible()) return;
 		const target = e.target as Element | null;
-		if (target?.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .floating-nav, button, a')) {
+		if (target?.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .floating-nav, .continuation, button, a')) {
 			return;
 		}
 		if (!pointerStart || pointerStart.id !== e.pointerId) return;
@@ -810,6 +816,7 @@
 			stripRestoreScrollTimeout = null;
 		}
 		if (!closeTasksStarted) {
+			void saveProgress(true);
 			void endSession(true);
 		}
 		progressController?.destroy();
@@ -1100,7 +1107,7 @@
 
 	function shouldIgnoreWheelNavigation(target: EventTarget | null) {
 		if (!(target instanceof Element)) return false;
-		return !!target.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar');
+		return !!target.closest('input, textarea, select, [contenteditable="true"], .left-sidebar, .right-sidebar, .continuation');
 	}
 
 	function handleWheelNavigation(e: WheelEvent) {
@@ -1185,15 +1192,36 @@
 
 
 	function saveComicSettings(patch: Partial<CbxReaderSetting>) {
-		if (!updateGlobalDefaults && !seriesName) {
-			sessionSettings = { ...sessionSettings, ...patch };
-		} else {
-			readerSettings.updateComic(patch, seriesName, updateGlobalDefaults);
-			// Earlier temporary changes must not mask an explicitly saved value.
+		const { globalPatch, scopedPatch } = splitComicPatch(patch);
+		if (Object.keys(globalPatch).length > 0) {
+			readerSettings.updateComic(globalPatch, seriesName, true);
 			const remaining = { ...sessionSettings };
-			for (const key of Object.keys(patch)) delete remaining[key as keyof CbxReaderSetting];
+			for (const key of Object.keys(globalPatch)) delete remaining[key as keyof CbxReaderSetting];
 			sessionSettings = remaining;
 		}
+		if (Object.keys(scopedPatch).length > 0) {
+			if (!updateGlobalDefaults && !seriesName) {
+				sessionSettings = { ...sessionSettings, ...scopedPatch };
+			} else {
+				readerSettings.updateComic(scopedPatch, seriesName, updateGlobalDefaults);
+				// Earlier temporary changes must not mask an explicitly saved value.
+				const remaining = { ...sessionSettings };
+				for (const key of Object.keys(scopedPatch)) delete remaining[key as keyof CbxReaderSetting];
+				sessionSettings = remaining;
+			}
+		}
+	}
+
+	function setStripWidthPercent(value: number) {
+		sessionFitMode = 'fit-width';
+		zoomUpdateToken++;
+		zoom = 1;
+		settings = { ...settings, fitMode: 'fit-width', stripMaxWidthPercent: value };
+		saveComicSettings({ fitMode: 'fit-width', stripMaxWidthPercent: value });
+		void tick().then(() => {
+			if (isStripMode()) scrollToStripPage(currentPage, 'auto');
+		});
+		resetTopBarBehavior();
 	}
 
 	$effect(() => {
@@ -1329,7 +1357,7 @@
 	<!-- Main Content Area -->
 	<div class="main-content">
 		<!-- Left Sidebar - Page Thumbnails -->
-		<aside class="left-sidebar" class:open={leftSidebarOpen}>
+		<aside class="left-sidebar" class:open={leftSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
 			<div class="sidebar-header">
 				<span>Pages</span>
 			</div>
@@ -1440,12 +1468,13 @@
 
 		{#if book?.series && numPages > 0}
 			<ComicSeriesContinuation bookId={book.id} series={book.series} libraryId={book.library_id}
+				hidden={leftSidebarOpen || rightSidebarOpen || tapGuide} bottomInset={bottomBarHeight} oninteract={clearTap}
 				nearEnd={readingPage >= numPages - 3} reachedEnd={readingPage === numPages && currentPagesReady}
 				oncontinue={async (id) => { await saveProgress(); await readerSettings.flushPendingSave(); await goto(`/reader/cbx/${id}`); }} />
 		{/if}
 
 		<!-- Right Sidebar - Settings -->
-		<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="Comic settings" inert={!rightSidebarOpen} style:bottom={`${$readerBottomBarHeight}px`}>
+		<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="Comic settings" inert={!rightSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
 			<ReaderTabs tabs={settingsTabs} value={settingsTab} idPrefix="comic" label="Comic settings tabs" onchange={(value) => settingsTab = value} />
 			{#key settingsTab}
 				<div class="settings-content" id={`comic-panel-${settingsTab}`} role="tabpanel" aria-labelledby={`comic-tab-${settingsTab}`} tabindex="0">
@@ -1474,7 +1503,7 @@
 							<div class="settings-section">
 								<label class="settings-label" for="comic-strip-width">Strip width: {settings.stripMaxWidthPercent}%</label>
 								<input id="comic-strip-width" type="range" min="50" max="150" value={settings.stripMaxWidthPercent}
-									oninput={(e) => { setFitMode('fit-width'); updateSetting('stripMaxWidthPercent', parseInt(e.currentTarget.value)); }} class="range-input-full" />
+									oninput={(e) => setStripWidthPercent(parseInt(e.currentTarget.value))} class="range-input-full" />
 							</div>
 						{/if}
 						<div class="settings-section">
@@ -1673,6 +1702,8 @@
 
 	.thumbnail-item {
 		aspect-ratio: 3/4;
+		content-visibility: auto;
+		contain-intrinsic-size: 96px 144px;
 		position: relative;
 		display: block;
 		overflow: hidden;
@@ -1835,6 +1866,8 @@
 		width: 400px;
 		display: flex;
 		flex-direction: column;
+		min-height: 0;
+		overflow: hidden;
 		background: var(--color-surface-base, #0f172a);
 		border-radius: 16px 0 0 16px;
 		box-shadow: -12px 0 40px rgb(0 0 0 / 0.18);
@@ -1850,7 +1883,9 @@
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
-		padding: 16px;
+		overscroll-behavior: contain;
+		padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+		scroll-padding-block: 16px;
 	}
 
 	.settings-section { margin-bottom: 20px; }

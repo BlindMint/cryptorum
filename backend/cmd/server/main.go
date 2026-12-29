@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/robfig/cron/v3"
 
+	"cryptorum/internal/audiometa"
 	"cryptorum/internal/auth"
 	"cryptorum/internal/config"
 	"cryptorum/internal/db"
@@ -102,6 +105,7 @@ func main() {
 		slog.Info("Repaired swapped filename metadata", "count", count)
 	}
 	recoverMetadataRefreshJobs()
+	recoverInterruptedBackgroundJobs()
 	requeueInterruptedLibraryScans()
 	signalLibraryScanWorker()
 
@@ -110,16 +114,18 @@ func main() {
 
 	// Middleware
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	r.Use(trustedProxyRealIPMiddleware)
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.Timeout(60 * time.Second))
+	r.Use(requestTimeoutMiddleware(60 * time.Second))
 	r.Use(slowAPILogMiddleware)
 
 	// Initialize routes
 	initRoutes(r)
 
-	// Start initial library scan
+	// Seed configured libraries synchronously before starting the watcher so
+	// fresh boots watch all configured roots, then scan asynchronously.
+	seedConfiguredLibraries()
 	go performInitialScan()
 
 	// Initialize file watcher
@@ -135,8 +141,11 @@ func main() {
 	}
 
 	server := &http.Server{
-		Addr:    ":" + port,
-		Handler: r,
+		Addr:              ":" + port,
+		Handler:           r,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	// Start server
@@ -163,9 +172,14 @@ func main() {
 		appWatcher.Stop()
 	}
 
-	// Stop cron
+	// Stop cron and wait briefly for any running scheduled job to finish.
 	if cronRunner != nil {
-		cronRunner.Stop()
+		cronCtx := cronRunner.Stop()
+		select {
+		case <-cronCtx.Done():
+		case <-time.After(3 * time.Second):
+			slog.Warn("Timed out waiting for cron tasks during shutdown")
+		}
 	}
 	stopDatabaseBackupSchedule()
 
@@ -185,16 +199,84 @@ func main() {
 	slog.Info("Server stopped gracefully")
 }
 
-func performInitialScan() {
-	slog.Info("Starting initial library scan")
+func isLongRunningRoute(path string) bool {
+	if path == "/api/events" {
+		return true
+	}
+	for _, suffix := range []string{"/file", "/processed-file", "/download", "/convert", "/continuous", "/text", "/stream"} {
+		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	return strings.Contains(path, "/continuous/") || strings.Contains(path, "/epub/")
+}
 
+func requestTimeoutMiddleware(timeout time.Duration) func(http.Handler) http.Handler {
+	timeoutMW := middleware.Timeout(timeout)
+	return func(next http.Handler) http.Handler {
+		wrapped := timeoutMW(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if isLongRunningRoute(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			wrapped.ServeHTTP(w, r)
+		})
+	}
+}
+
+func isTrustedProxyRemoteAddr(remoteAddr string) bool {
+	host := remoteAddr
+	if parsedHost, _, err := net.SplitHostPort(remoteAddr); err == nil && parsedHost != "" {
+		host = parsedHost
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
+// trustedProxyRealIPMiddleware only trusts forwarded client IP headers when the
+// direct TCP peer is a local or private-network reverse proxy, preventing
+// external clients from spoofing X-Forwarded-For to bypass brute-force limits.
+func trustedProxyRealIPMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isTrustedProxyRemoteAddr(r.RemoteAddr) {
+			if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+				parts := strings.Split(xff, ",")
+				if candidate := strings.TrimSpace(parts[0]); net.ParseIP(candidate) != nil {
+					r.RemoteAddr = candidate
+				}
+			} else if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(xri) != nil {
+				r.RemoteAddr = xri
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func mediaScopeMatchesPath(mediaScope, filePath string) bool {
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(filePath)), ".")
+	isAudio := audiometa.Supported(ext)
+	switch normalizeLibraryMediaScope(mediaScope) {
+	case "audio":
+		return isAudio
+	case "books":
+		return !isAudio
+	default:
+		return true
+	}
+}
+
+func seedConfiguredLibraries() {
 	for _, lib := range appConfig.Libraries {
 		audioDefaultCategory := lib.AudioDefaultCategory
 		if !validAudioCategory(audioDefaultCategory) {
 			audioDefaultCategory = "audiobook"
 		}
 		mediaScope := normalizeLibraryMediaScope(lib.MediaScope)
-		// Get or create library
 		var libraryID int64
 		err := appDB.QueryRow("SELECT id FROM library WHERE name = ? AND owner_user_id = ?", lib.Name, 1).Scan(&libraryID)
 		if err != nil {
@@ -208,17 +290,25 @@ func performInitialScan() {
 				slog.Error("Failed to create library", "name", lib.Name, "error", err)
 				continue
 			}
-
-			// Add paths
 			for _, path := range lib.Paths {
-				appDB.Exec("INSERT INTO library_path (library_id, path) VALUES (?, ?)", libraryID, path)
+				_, _ = appDB.Exec("INSERT INTO library_path (library_id, path) VALUES (?, ?)", libraryID, path)
 			}
 		}
 		if strings.TrimSpace(lib.MediaScope) != "" {
 			if _, err := appDB.Exec("UPDATE library SET media_scope = ? WHERE id = ?", mediaScope, libraryID); err != nil {
 				slog.Error("Failed to update configured library media scope", "name", lib.Name, "error", err)
-				continue
 			}
+		}
+	}
+}
+
+func performInitialScan() {
+	slog.Info("Starting initial library scan")
+
+	for _, lib := range appConfig.Libraries {
+		var libraryID int64
+		if err := appDB.QueryRow("SELECT id FROM library WHERE name = ? AND owner_user_id = ?", lib.Name, 1).Scan(&libraryID); err != nil {
+			continue
 		}
 
 		paths, err := configuredLibraryPaths(libraryID)
@@ -228,7 +318,6 @@ func performInitialScan() {
 		if err != nil {
 			slog.Error("Failed to queue initial library scan", "name", lib.Name, "error", err)
 		}
-
 	}
 }
 
@@ -240,19 +329,24 @@ func initializeWatcher() {
 		appConfig.Bookdrop.Path,
 		func(path string) {
 			slog.Info("File changed, rescanning", "path", path)
-			rows, err := appDB.Query(`SELECT library_id,path FROM library_path ORDER BY length(path) DESC`)
+			rows, err := appDB.Query(`
+				SELECT lp.library_id, lp.path, COALESCE(l.media_scope, 'mixed')
+				FROM library_path lp
+				JOIN library l ON l.id = lp.library_id
+				ORDER BY length(lp.path) DESC, lp.library_id ASC
+			`)
 			if err != nil {
 				return
 			}
 			var libraryID int64
 			for rows.Next() {
 				var id int64
-				var root string
-				if rows.Scan(&id, &root) != nil {
+				var root, scope string
+				if rows.Scan(&id, &root, &scope) != nil {
 					continue
 				}
 				rel, err := filepath.Rel(root, path)
-				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && mediaScopeMatchesPath(scope, path) {
 					libraryID = id
 					break
 				}
@@ -263,7 +357,6 @@ func initializeWatcher() {
 					slog.Warn("Failed to queue changed file", "error", err)
 				}
 			}
-
 		},
 	)
 	if err != nil {

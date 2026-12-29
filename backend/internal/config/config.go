@@ -4,10 +4,43 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/viper"
 )
+
+var configWriteMu sync.Mutex
+
+func writeConfigAtomically() error {
+	cfgFile := strings.TrimSpace(viper.ConfigFileUsed())
+	if cfgFile == "" {
+		return viper.WriteConfig()
+	}
+	dir := filepath.Dir(cfgFile)
+	ext := filepath.Ext(cfgFile)
+	if ext == "" {
+		ext = ".yaml"
+	}
+	tmp, err := os.CreateTemp(dir, ".config-*"+ext)
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	tmp.Close()
+	_ = os.Remove(tmpPath)
+
+	if err := viper.WriteConfigAs(tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, cfgFile); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
 
 // Config holds the application configuration
 type Config struct {
@@ -248,8 +281,15 @@ func (c *Config) GetBookCachePath() string {
 
 // UpdateBookdropPath persists the configured bookdrop path to the active config file.
 func UpdateBookdropPath(path string) error {
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+	previous := viper.Get("bookdrop.path")
 	viper.Set("bookdrop.path", path)
-	return viper.WriteConfig()
+	if err := writeConfigAtomically(); err != nil {
+		viper.Set("bookdrop.path", previous)
+		return err
+	}
+	return nil
 }
 
 // UpdateDatabaseBackupConfig persists the scheduled database backup settings to the active config file.
@@ -262,6 +302,8 @@ func UpdateTaskConfig(task string, enabled bool, cron string, keepLast int) erro
 	if task != "library_scan" && task != "metadata_refresh" && task != "database_backup" {
 		return fmt.Errorf("unknown scheduled task")
 	}
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
 	prefix := "tasks." + task + "."
 	previous := map[string]interface{}{prefix + "enabled": viper.Get(prefix + "enabled"), prefix + "cron": viper.Get(prefix + "cron")}
 	if task == "database_backup" {
@@ -272,7 +314,7 @@ func UpdateTaskConfig(task string, enabled bool, cron string, keepLast int) erro
 	if task == "database_backup" {
 		viper.Set(prefix+"keep_last", keepLast)
 	}
-	if err := viper.WriteConfig(); err != nil {
+	if err := writeConfigAtomically(); err != nil {
 		for key, value := range previous {
 			viper.Set(key, value)
 		}

@@ -1,9 +1,9 @@
 export type CoverThumbSize = 'small' | 'medium' | 'large';
 
 export function getLibraryCoverThumbSize(gridSize: number): CoverThumbSize {
-	if (gridSize >= 7) return 'large';
+	if (gridSize >= 7) return 'small';
 	if (gridSize >= 5) return 'medium';
-	return 'small';
+	return 'large';
 }
 
 export function getCoverThumbUrl(bookId: number | string, size: CoverThumbSize, updatedOn?: number): string {

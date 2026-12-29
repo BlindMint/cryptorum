@@ -183,6 +183,41 @@ func TestAudioQueueAllowsExplicitDuplicate(t *testing.T) {
 	}
 }
 
+func TestDeleteLastCurrentAudioQueueItemSelectsPrevious(t *testing.T) {
+	setupAudioQueueTestDB(t)
+	mustExec(t, `INSERT INTO book (id, library_id, added_at, last_scanned, owner_user_id) VALUES (2, 1, 100, 100, 1)`)
+	mustExec(t, `INSERT INTO book_metadata (book_id, title, authors, owner_user_id) VALUES (2, 'Second Audio', '[]', 1)`)
+	mustExec(t, `INSERT INTO book_file (id, book_id, path, format, size, hash, last_modified, owner_user_id) VALUES (20, 2, '/library/second.mp3', 'mp3', 1000, 'audio-two', 100, 1)`)
+
+	firstRec := httptest.NewRecorder()
+	AddAudioQueueItemHandler(firstRec, readingPositionRequest(http.MethodPost, "/api/audio/queue/items", `{"book_id":1,"file_id":12}`, nil))
+	if firstRec.Code != http.StatusCreated {
+		t.Fatalf("add first status = %d: %s", firstRec.Code, firstRec.Body.String())
+	}
+
+	secondRec := httptest.NewRecorder()
+	AddAudioQueueItemHandler(secondRec, readingPositionRequest(http.MethodPost, "/api/audio/queue/items", `{"book_id":2,"file_id":20,"make_current":true}`, nil))
+	if secondRec.Code != http.StatusCreated {
+		t.Fatalf("add second status = %d: %s", secondRec.Code, secondRec.Body.String())
+	}
+	queue := decodeAudioQueueResponse(t, secondRec)
+	if len(queue.Items) != 2 || queue.CurrentItemID == nil || *queue.CurrentItemID != queue.Items[1].ID {
+		t.Fatalf("expected second item to be current: %+v", queue)
+	}
+
+	firstID := queue.Items[0].ID
+	lastID := queue.Items[1].ID
+	delRec := httptest.NewRecorder()
+	DeleteAudioQueueItemHandler(delRec, readingPositionRequest(http.MethodDelete, "/api/audio/queue/items/"+jsonNumber(lastID), "", map[string]string{"itemID": jsonNumber(lastID)}))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete status = %d: %s", delRec.Code, delRec.Body.String())
+	}
+	after := decodeAudioQueueResponse(t, delRec)
+	if after.CurrentItemID == nil || *after.CurrentItemID != firstID {
+		t.Fatalf("expected current_item_id=%d after deleting last current item, got %v", firstID, after.CurrentItemID)
+	}
+}
+
 func jsonNumber(value int64) string {
 	return strconv.FormatInt(value, 10)
 }

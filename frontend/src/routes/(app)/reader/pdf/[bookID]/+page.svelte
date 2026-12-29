@@ -85,14 +85,20 @@
 	let activeProgressPointerId: number | null = null;
 	let currentZoomPercent = $state<number | null>(null);
 	let currentZoomLevel = $state<number | string | null>(null);
+	let loadedBookKey = '';
+	let bookLoadToken = 0;
 
-	const progress = $derived(numPages > 1 ? ((currentPage - 1) / (numPages - 1)) * 100 : 0);
+	const progress = $derived(numPages > 1 ? ((currentPage - 1) / (numPages - 1)) * 100 : numPages === 1 ? 100 : 0);
 	const progressPreviewProgress = $derived(
-		progressPreviewPage !== null && numPages > 1 ? ((progressPreviewPage - 1) / (numPages - 1)) * 100 : 0
+		progressPreviewPage !== null && numPages > 1
+			? ((progressPreviewPage - 1) / (numPages - 1)) * 100
+			: progressPreviewPage !== null && numPages === 1
+				? 100
+				: 0
 	);
 	const progressPreviewLabel = $derived(
 		progressPreviewPage !== null && numPages > 0
-			? `Page ${progressPreviewPage} / ${numPages} • ${Math.round(numPages > 1 ? ((progressPreviewPage - 1) / (numPages - 1)) * 100 : 0)}%`
+			? `Page ${progressPreviewPage} / ${numPages} • ${Math.round(numPages > 1 ? ((progressPreviewPage - 1) / (numPages - 1)) * 100 : 100)}%`
 			: ''
 	);
 	const readerChromeReady = $derived(embedPdfViewerReady && !loading && !error);
@@ -372,7 +378,8 @@
 	function getProgressPageFromClientX(clientX: number) {
 		if (!pdfProgressBarEl || numPages <= 0) return null;
 
-		const rect = pdfProgressBarEl.getBoundingClientRect();
+		const trackEl = pdfProgressBarEl.querySelector<HTMLElement>('.reader-progress-track') ?? pdfProgressBarEl;
+		const rect = trackEl.getBoundingClientRect();
 		if (rect.width <= 0) return null;
 
 		const x = clientX - rect.left;
@@ -720,7 +727,7 @@
 		if (!book || !progressController || error || !embedPdfViewerReady) return;
 		if (!progressLoaded || !embedPdfProgressReady || embedPdfRestoringInitialPage || !pdfResumeSettled) return;
 		clearProgressSaveTimer();
-		const percent = numPages > 1 ? ((currentPage - 1) / (numPages - 1)) * 100 : 0;
+		const percent = numPages > 1 ? ((currentPage - 1) / (numPages - 1)) * 100 : numPages === 1 ? 100 : 0;
 		await progressController.checkpoint({
 			readerMode: 'pdf',
 			percent,
@@ -731,7 +738,25 @@
 	}
 
 	function handleEmbedPdfPageChange(pageNum: number, total?: number) {
+		const previousNumPages = numPages;
 		applyDocumentPageCount(total);
+
+		if (
+			previousNumPages <= 0 &&
+			numPages > 0 &&
+			!embedPdfRestoringInitialPage &&
+			embedPdfInitialPage <= 1 &&
+			savedProgress?.percent > 0
+		) {
+			const deferredTarget = getSavedProgressPage();
+			if (deferredTarget > 1) {
+				embedPdfInitialPage = deferredTarget;
+				embedPdfRestoringInitialPage = true;
+				pdfResumeSettled = false;
+				restoreEmbedPdfSavedPage();
+				return;
+			}
+		}
 
 		if (embedPdfRestoringInitialPage && pageNum !== embedPdfInitialPage) {
 			return;
@@ -809,67 +834,127 @@
 		readerErrorDetails = message;
 	}
 
+	function resetPdfBookState() {
+		if (progressController && !closeTasksStarted) {
+			void saveProgress(true);
+			void endSession(true);
+		}
+		progressController?.destroy();
+		progressController = null;
+		unsubscribeEmbedPdfZoomState?.();
+		unsubscribeEmbedPdfZoomState = null;
+		clearTopBarHideTimer();
+		clearProgressSaveTimer();
+		clearEmbedPdfRestoreTimers();
+		book = null;
+		readerFiles = [];
+		activeFile = null;
+		loading = true;
+		error = '';
+		readerErrorDetails = '';
+		currentPage = 1;
+		numPages = 0;
+		savedProgress = null;
+		embedPdfProgressReady = false;
+		embedPdfInitialPage = 1;
+		embedPdfViewerReady = false;
+		embedPdfScroll = null;
+		embedPdfUiScope = null;
+		embedPdfZoomScope = null;
+		embedPdfRotateScope = null;
+		embedPdfExportScope = null;
+		embedPdfPrintScope = null;
+		embedPdfRestoringInitialPage = false;
+		embedPdfSidebarOpen = false;
+		embedPdfThumbnailsOpen = false;
+		embedPdfSearchOpen = false;
+		rightSidebarOpen = false;
+		progressLoaded = false;
+		pdfResumeSettled = false;
+		lastSavedPage = 0;
+		sessionEnded = false;
+		closeTasksStarted = false;
+		readerClosing = false;
+	}
+
+	async function loadPdfBook(bookId: string, routeFormat: string | null = null, routeFileId: string | null = null) {
+		const token = ++bookLoadToken;
+		const nextKey = `${bookId}:${normalizeBookFormat(routeFormat) || 'pdf'}:${routeFileId ?? ''}`;
+		if (loadedBookKey && loadedBookKey !== nextKey) {
+			resetPdfBookState();
+		}
+		loadedBookKey = nextKey;
+		requestedFormat = normalizeBookFormat(routeFormat) || 'pdf';
+		try {
+			const [bookRes, filesRes] = await Promise.all([
+				fetch(`/api/books/${bookId}`, { cache: 'no-store' }),
+				fetch(`/api/books/${bookId}/files`, { cache: 'no-store' })
+			]);
+			if (token !== bookLoadToken) return;
+			if (bookRes.ok) {
+				book = await bookRes.json();
+				if (!filesRes.ok) throw new Error(await fileResponseError(filesRes));
+				if (filesRes.ok) {
+					readerFiles = await filesRes.json();
+				}
+				if (token !== bookLoadToken) return;
+				activeFile = selectReaderFile(readerFiles, requestedFormat, ['pdf'], routeFileId);
+				requireReadableFile(activeFile);
+				numPages = book.page_count || 0;
+				await startSession();
+				if (token !== bookLoadToken) return;
+				if (
+					numPages <= 0 &&
+					(savedProgress?.page > 0 || savedProgress?.percent > 0)
+				) {
+					await fetchPdfPageCount();
+					if (token !== bookLoadToken) return;
+				}
+				currentPage = getSavedProgressPage();
+				embedPdfInitialPage = currentPage;
+				embedPdfRestoringInitialPage = embedPdfInitialPage > 1;
+				pdfResumeSettled = embedPdfInitialPage <= 1 && (numPages > 0 || !(savedProgress?.percent > 0));
+				embedPdfProgressReady = true;
+			} else {
+				error = await fileResponseError(bookRes);
+			}
+		} catch (e) {
+			if (token !== bookLoadToken) return;
+			console.error('Failed to load book:', e);
+			error = e instanceof Error ? e.message : 'Failed to load book. Check your connection and try again.';
+		} finally {
+			if (token === bookLoadToken) {
+				loading = false;
+			}
+		}
+	}
+
+	$effect(() => {
+		const bookId = $page.params.bookID;
+		const routeFormat = $page.url.searchParams.get('format');
+		const routeFileId = $page.url.searchParams.get('file_id');
+		const nextKey = `${bookId || ''}:${normalizeBookFormat(routeFormat) || 'pdf'}:${routeFileId ?? ''}`;
+		if (!browser || !bookId || nextKey === loadedBookKey) return;
+		void loadPdfBook(bookId, routeFormat, routeFileId);
+	});
+
 	onMount(() => {
 		if (!browser) return;
 
-		let mounted = true;
 		const unsubscribeReaderSettings = readerSettings.subscribe((s) => {
 			settings = { ...defaultReaderSettings.pdf, ...s.pdf };
 			resetTopBarBehavior();
 		});
 
-		void (async () => {
-			const bookId = $page.params.bookID;
-			requestedFormat = normalizeBookFormat($page.url.searchParams.get('format')) || 'pdf';
-			try {
-					const [bookRes, filesRes] = await Promise.all([
-						fetch(`/api/books/${bookId}`),
-						fetch(`/api/books/${bookId}/files`)
-					]);
-					if (bookRes.ok) {
-						book = await bookRes.json();
-					if (!filesRes.ok) throw new Error(await fileResponseError(filesRes));
-					if (filesRes.ok) {
-						readerFiles = await filesRes.json();
-					}
-					activeFile = selectReaderFile(readerFiles, requestedFormat, ['pdf']);
-					requireReadableFile(activeFile);
-					numPages = book.page_count || 0;
-					await startSession();
-					if (
-						numPages <= 0 &&
-						(savedProgress?.page > 0 || savedProgress?.percent > 0)
-					) {
-						await fetchPdfPageCount();
-					}
-					currentPage = getSavedProgressPage();
-					embedPdfInitialPage = currentPage;
-					embedPdfRestoringInitialPage = embedPdfInitialPage > 1;
-					pdfResumeSettled = embedPdfInitialPage <= 1;
-					embedPdfProgressReady = true;
-					} else {
-						error = await fileResponseError(bookRes);
-					}
-			} catch (e) {
-				console.error('Failed to load book:', e);
-				error = e instanceof Error ? e.message : 'Failed to load book. Check your connection and try again.';
-			} finally {
-				loading = false;
-			}
-
-			if (!mounted) return;
-
-			handlePageExit = () => {
-				wasPageInterrupted = true;
-				recoverInterruptedPdfGesture();
-				if (closeTasksStarted) return;
-				void saveProgress(true);
-				void endSession(true);
-			};
-			window.addEventListener('pagehide', handlePageExit);
-			window.addEventListener('beforeunload', handlePageExit);
-		})();
-
+		handlePageExit = () => {
+			wasPageInterrupted = true;
+			recoverInterruptedPdfGesture();
+			if (closeTasksStarted) return;
+			void saveProgress(true);
+			void endSession(true);
+		};
+		window.addEventListener('pagehide', handlePageExit);
+		window.addEventListener('beforeunload', handlePageExit);
 		window.addEventListener('keydown', handleKeydown);
 		window.addEventListener('blur', handleReaderWindowBlur);
 		window.addEventListener('focus', handleReaderWindowFocus);
@@ -877,7 +962,6 @@
 		document.addEventListener('visibilitychange', handleReaderVisibilityChange);
 
 		return () => {
-			mounted = false;
 			unsubscribeReaderSettings();
 			window.removeEventListener('keydown', handleKeydown);
 			window.removeEventListener('blur', handleReaderWindowBlur);
@@ -901,9 +985,10 @@
 			window.removeEventListener('pagehide', handlePageExit);
 			window.removeEventListener('beforeunload', handlePageExit);
 		}
-		if (closeTasksStarted) return;
-		void saveProgress(true);
-		void endSession(true);
+		if (!closeTasksStarted) {
+			void saveProgress(true);
+			void endSession(true);
+		}
 		progressController?.destroy();
 	});
 </script>
@@ -1027,6 +1112,7 @@
 					initialPage={embedPdfInitialPage}
 					toolbarVisible={false}
 					openingFitMode={settings.openingFitMode}
+					viewMode={settings.viewMode}
 					onScrollActivity={handleEmbedPdfScrollActivity}
 					onPageChange={handleEmbedPdfPageChange}
 					onReady={handleEmbedPdfReady}
@@ -1072,7 +1158,7 @@
 		{/if}
 
 		{#if readerChromeReady}
-			<aside class="right-sidebar" class:open={rightSidebarOpen}>
+			<aside class="right-sidebar" class:open={rightSidebarOpen} style:bottom={topBarVisible ? `${bottomBarHeight}px` : '0px'}>
 				<ReaderTabs tabs={[{ id: 'pdf', label: 'PDF' }]} value="pdf" idPrefix="pdf" label="PDF settings tabs" />
 				<div class="settings-content" id="pdf-panel-pdf" role="tabpanel" aria-labelledby="pdf-tab-pdf" tabindex="0">
 					<div class="settings-section">
@@ -1280,6 +1366,8 @@
 		width: 360px;
 		display: flex;
 		flex-direction: column;
+		min-height: 0;
+		overflow: hidden;
 		background: var(--color-surface-base, #0f172a);
 		border-left: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
 		transform: translateX(100%);
@@ -1295,8 +1383,11 @@
 
 	.settings-content {
 		flex: 1;
+		min-height: 0;
 		overflow-y: auto;
-		padding: 16px;
+		overscroll-behavior: contain;
+		padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+		scroll-padding-block: 16px;
 	}
 
 	.settings-section {
@@ -1399,8 +1490,6 @@
 	@media (min-width: 901px) {
 		.embedpdf-wrapper.settings-open { right: 360px; }
 	}
-
-	.pdf-reader:not(.controls-hidden) .embedpdf-wrapper { top: var(--reader-top-bar-height); bottom: var(--reader-bottom-bar-height); }
 
 	/* EmbedPDF minimal layout */
 	.embedpdf-wrapper {

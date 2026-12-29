@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -181,11 +182,18 @@ func validateBulkMetadataRequest(req bulkMetadataRequest) error {
 
 func processBulkMetadataUpdateJob(jobID int64, req bulkMetadataRequest, ownerUserID int64, title string) {
 	startedAt := time.Now().Unix()
-	_, _ = appDB.Exec(`
+	res, err := appDB.Exec(`
 		UPDATE metadata_job
 		SET status = ?, started_at = ?
-		WHERE id = ?
+		WHERE id = ? AND status = 'queued'
 	`, "running", startedAt, jobID)
+	if err != nil {
+		slog.Error("Failed to start bulk metadata update job", "jobID", jobID, "error", err)
+		return
+	}
+	if rows, err := res.RowsAffected(); err == nil && rows == 0 {
+		return
+	}
 
 	results := make([]bulkMetadataJobResultItem, 0, len(req.BookIDs))
 	completed := 0

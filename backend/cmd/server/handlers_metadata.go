@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -95,7 +99,75 @@ var metadataSearchCache = struct {
 	entries: map[string]metadataSearchCacheEntry{},
 }
 
-const metadataSearchCacheTTL = 10 * time.Minute
+const (
+	metadataSearchCacheTTL        = 10 * time.Minute
+	maxMetadataSearchCacheEntries = 256
+	maxMetadataProviderBodyBytes  = 4 << 20
+	metadataProviderUserAgent     = "Cryptorum/1.0 (+https://github.com/BlindMint/cryptorum)"
+)
+
+var metadataProviderHTTPClient = &http.Client{
+	Timeout: 10 * time.Second,
+}
+
+func metadataHTTPGet(ctx context.Context, apiURL string) ([]byte, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("User-Agent", metadataProviderUserAgent)
+	resp, err := metadataProviderHTTPClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, resp.StatusCode, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataProviderBodyBytes))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return body, resp.StatusCode, nil
+}
+
+// flexibleString unmarshals a JSON string, first non-empty string in a JSON
+// array, or JSON number (e.g. Open Library publish_date / first_publish_year).
+type flexibleString string
+
+func (f *flexibleString) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = ""
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		*f = flexibleString(strings.TrimSpace(single))
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err == nil {
+		for _, item := range list {
+			if s := strings.TrimSpace(item); s != "" {
+				*f = flexibleString(s)
+				return nil
+			}
+		}
+		*f = ""
+		return nil
+	}
+	var num json.Number
+	if err := json.Unmarshal(data, &num); err == nil {
+		*f = flexibleString(num.String())
+		return nil
+	}
+	*f = ""
+	return nil
+}
 
 const (
 	metadataSearchModeGeneric = "generic"
@@ -148,12 +220,14 @@ type OpenLibraryResponse struct {
 	Publishers []struct {
 		Name string `json:"name"`
 	} `json:"publishers"`
-	PublishDate   string   `json:"publish_date"`
-	NumberOfPages int      `json:"number_of_pages"`
-	ISBN10        []string `json:"isbn_10"`
-	ISBN13        []string `json:"isbn_13"`
-	Amazon        []string `json:"amazon"`
-	Covers        []int    `json:"covers"`
+	PublishDate         flexibleString `json:"publish_date"`
+	FirstPublishYear    int            `json:"first_publish_year"`
+	NumberOfPages       int            `json:"number_of_pages"`
+	NumberOfPagesMedian int            `json:"number_of_pages_median"`
+	ISBN10              []string       `json:"isbn_10"`
+	ISBN13              []string       `json:"isbn_13"`
+	Amazon              []string       `json:"amazon"`
+	Covers              []int          `json:"covers"`
 }
 
 // ListProvidersHandler returns available metadata providers
@@ -503,62 +577,89 @@ func fetchMetadataCandidatesUncached(query, provider, mode string) ([]MetadataCa
 		diagnostics = append(diagnostics, diagnostic)
 	}
 
-	// Search from specified provider or all providers
+	type providerJob struct {
+		name  string
+		query string
+		fn    func() ([]MetadataCandidate, error)
+	}
+	var jobs []providerJob
+
 	if provider == "" || provider == "google_books" {
 		googleQuery := query
 		if mode == metadataSearchModeISBN && isbnQuery != "" {
 			googleQuery = "isbn:" + isbnQuery
 		}
-		googleResults, err := searchGoogleBooks(googleQuery)
-		recordProviderResult("google_books", googleQuery, googleResults, err)
-		if err == nil {
-			candidates = append(candidates, googleResults...)
-		}
+		jobs = append(jobs, providerJob{
+			name:  "google_books",
+			query: googleQuery,
+			fn:    func() ([]MetadataCandidate, error) { return searchGoogleBooks(googleQuery) },
+		})
 	}
-
 	if provider == "" || provider == "open_library" {
-		var openLibResults []MetadataCandidate
-		var err error
-		if mode == metadataSearchModeISBN && isbnQuery != "" {
-			openLibResults, err = searchOpenLibraryISBN(isbnQuery)
-		} else {
-			openLibResults, err = searchOpenLibrary(query)
-		}
-		recordProviderResult("open_library", query, openLibResults, err)
-		if err == nil {
-			candidates = append(candidates, openLibResults...)
-		}
+		olQuery := query
+		olMode := mode
+		olISBN := isbnQuery
+		jobs = append(jobs, providerJob{
+			name:  "open_library",
+			query: olQuery,
+			fn: func() ([]MetadataCandidate, error) {
+				if olMode == metadataSearchModeISBN && olISBN != "" {
+					return searchOpenLibraryISBN(olISBN)
+				}
+				return searchOpenLibrary(olQuery)
+			},
+		})
 	}
-
 	if provider == "" || provider == "bookbrainz" {
-		bookBrainzResults, err := searchBookBrainz(query)
-		recordProviderResult("bookbrainz", query, bookBrainzResults, err)
-		if err == nil {
-			candidates = append(candidates, bookBrainzResults...)
-		}
+		jobs = append(jobs, providerJob{
+			name:  "bookbrainz",
+			query: query,
+			fn:    func() ([]MetadataCandidate, error) { return searchBookBrainz(query) },
+		})
 	}
-
 	if provider == "" || provider == "library_of_congress" {
-		locResults, err := searchLibraryOfCongress(query)
-		recordProviderResult("library_of_congress", query, locResults, err)
-		if err == nil {
-			candidates = append(candidates, locResults...)
-		}
+		jobs = append(jobs, providerJob{
+			name:  "library_of_congress",
+			query: query,
+			fn:    func() ([]MetadataCandidate, error) { return searchLibraryOfCongress(query) },
+		})
 	}
-
 	if provider == "" || provider == "wikidata" {
-		wikidataResults, err := searchWikidata(query)
-		recordProviderResult("wikidata", query, wikidataResults, err)
-		if err == nil {
-			candidates = append(candidates, wikidataResults...)
-		}
+		jobs = append(jobs, providerJob{
+			name:  "wikidata",
+			query: query,
+			fn:    func() ([]MetadataCandidate, error) { return searchWikidata(query) },
+		})
+	}
+	if provider == "" || provider == "internet_archive" {
+		jobs = append(jobs, providerJob{
+			name:  "internet_archive",
+			query: query,
+			fn:    func() ([]MetadataCandidate, error) { return searchInternetArchive(query) },
+		})
 	}
 
-	if provider == "" || provider == "internet_archive" {
-		archiveResults, err := searchInternetArchive(query)
-		recordProviderResult("internet_archive", query, archiveResults, err)
-		if err == nil {
-			candidates = append(candidates, archiveResults...)
+	type providerOutcome struct {
+		results []MetadataCandidate
+		err     error
+	}
+	outcomes := make([]providerOutcome, len(jobs))
+	var wg sync.WaitGroup
+	for i, job := range jobs {
+		wg.Add(1)
+		go func(idx int, j providerJob) {
+			defer wg.Done()
+			res, err := j.fn()
+			outcomes[idx] = providerOutcome{results: res, err: err}
+		}(i, job)
+	}
+	wg.Wait()
+
+	for i, job := range jobs {
+		outcome := outcomes[i]
+		recordProviderResult(job.name, job.query, outcome.results, outcome.err)
+		if outcome.err == nil {
+			candidates = append(candidates, outcome.results...)
 		}
 	}
 
@@ -651,12 +752,29 @@ func getCachedMetadataCandidates(key string) ([]MetadataCandidate, bool) {
 }
 
 func setCachedMetadataCandidates(key string, candidates []MetadataCandidate) {
+	now := time.Now()
 	metadataSearchCache.Lock()
 	defer metadataSearchCache.Unlock()
 
+	if len(metadataSearchCache.entries) >= maxMetadataSearchCacheEntries {
+		for k, entry := range metadataSearchCache.entries {
+			if now.After(entry.ExpiresAt) {
+				delete(metadataSearchCache.entries, k)
+			}
+		}
+		if len(metadataSearchCache.entries) >= maxMetadataSearchCacheEntries {
+			for k := range metadataSearchCache.entries {
+				delete(metadataSearchCache.entries, k)
+				if len(metadataSearchCache.entries) < maxMetadataSearchCacheEntries {
+					break
+				}
+			}
+		}
+	}
+
 	metadataSearchCache.entries[key] = metadataSearchCacheEntry{
 		Candidates: cloneMetadataCandidates(candidates),
-		ExpiresAt:  time.Now().Add(metadataSearchCacheTTL),
+		ExpiresAt:  now.Add(metadataSearchCacheTTL),
 	}
 }
 
@@ -751,18 +869,18 @@ func scoreMetadataCandidate(query string, candidate MetadataCandidate) float64 {
 
 	if isbn != "" {
 		switch {
-		case strings.Contains(normalizedQuery, isbn):
-			score += 90
 		case isbn == normalizedQuery:
 			score += 100
+		case strings.Contains(normalizedQuery, isbn):
+			score += 90
 		}
 	}
 	if asin != "" {
 		switch {
-		case strings.Contains(normalizedQuery, asin):
-			score += 65
 		case asin == normalizedQuery:
 			score += 75
+		case strings.Contains(normalizedQuery, asin):
+			score += 65
 		}
 	}
 
@@ -1079,18 +1197,11 @@ func searchGoogleBooks(query string) ([]MetadataCandidate, error) {
 	apiURL := fmt.Sprintf("https://www.googleapis.com/books/v1/volumes?q=%s&maxResults=5",
 		url.QueryEscape(query))
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(apiURL)
+	body, status, err := metadataHTTPGet(context.Background(), apiURL)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("google books returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+		if status > 0 {
+			return nil, fmt.Errorf("google books returned status %d", status)
+		}
 		return nil, err
 	}
 
@@ -1101,6 +1212,11 @@ func searchGoogleBooks(query string) ([]MetadataCandidate, error) {
 
 	candidates := []MetadataCandidate{}
 	for _, item := range result.Items {
+		// Scale Google Books' 0–5 star averageRating onto Cryptorum's 0–10 rating scale.
+		scaledRating := item.VolumeInfo.AverageRating * 2
+		if scaledRating > 10 {
+			scaledRating = 10
+		}
 		candidate := MetadataCandidate{
 			Provider:    "google_books",
 			Title:       item.VolumeInfo.Title,
@@ -1111,7 +1227,7 @@ func searchGoogleBooks(query string) ([]MetadataCandidate, error) {
 			Description: item.VolumeInfo.Description,
 			PageCount:   item.VolumeInfo.PageCount,
 			Language:    item.VolumeInfo.Language,
-			Rating:      item.VolumeInfo.AverageRating,
+			Rating:      scaledRating,
 			Tags:        item.VolumeInfo.Categories,
 		}
 
@@ -1152,18 +1268,11 @@ func searchOpenLibraryISBN(isbn string) ([]MetadataCandidate, error) {
 }
 
 func searchOpenLibraryURL(apiURL string) ([]MetadataCandidate, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(apiURL)
+	body, status, err := metadataHTTPGet(context.Background(), apiURL)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("open library returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+		if status > 0 {
+			return nil, fmt.Errorf("open library returned status %d", status)
+		}
 		return nil, err
 	}
 
@@ -1176,11 +1285,19 @@ func searchOpenLibraryURL(apiURL string) ([]MetadataCandidate, error) {
 
 	candidates := []MetadataCandidate{}
 	for _, doc := range result.Docs {
+		pubDate := string(doc.PublishDate)
+		if pubDate == "" && doc.FirstPublishYear > 0 {
+			pubDate = strconv.Itoa(doc.FirstPublishYear)
+		}
+		pageCount := doc.NumberOfPages
+		if pageCount == 0 {
+			pageCount = doc.NumberOfPagesMedian
+		}
 		candidate := MetadataCandidate{
 			Provider:  "open_library",
 			Title:     doc.Title,
-			PubDate:   doc.PublishDate,
-			PageCount: doc.NumberOfPages,
+			PubDate:   pubDate,
+			PageCount: pageCount,
 		}
 
 		// Extract authors
@@ -1242,18 +1359,11 @@ func preferredMetadataISBN(values []string) string {
 
 func searchBookBrainz(query string) ([]MetadataCandidate, error) {
 	apiURL := fmt.Sprintf("https://bookbrainz.org/search?from=0&q=%s&size=8", url.QueryEscape(query))
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(apiURL)
+	body, status, err := metadataHTTPGet(context.Background(), apiURL)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("bookbrainz returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+		if status > 0 {
+			return nil, fmt.Errorf("bookbrainz returned status %d", status)
+		}
 		return nil, err
 	}
 
@@ -1293,18 +1403,11 @@ func searchBookBrainz(query string) ([]MetadataCandidate, error) {
 
 func searchLibraryOfCongress(query string) ([]MetadataCandidate, error) {
 	apiURL := fmt.Sprintf("https://www.loc.gov/search/?fo=json&c=8&q=%s", url.QueryEscape(query))
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(apiURL)
+	body, status, err := metadataHTTPGet(context.Background(), apiURL)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("library of congress returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+		if status > 0 {
+			return nil, fmt.Errorf("library of congress returned status %d", status)
+		}
 		return nil, err
 	}
 
@@ -1340,18 +1443,11 @@ func searchLibraryOfCongress(query string) ([]MetadataCandidate, error) {
 
 func searchWikidata(query string) ([]MetadataCandidate, error) {
 	apiURL := fmt.Sprintf("https://www.wikidata.org/w/api.php?action=wbsearchentities&search=%s&language=en&limit=8&format=json&type=item", url.QueryEscape(query))
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(apiURL)
+	body, status, err := metadataHTTPGet(context.Background(), apiURL)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("wikidata returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+		if status > 0 {
+			return nil, fmt.Errorf("wikidata returned status %d", status)
+		}
 		return nil, err
 	}
 
@@ -1372,16 +1468,7 @@ func searchWikidata(query string) ([]MetadataCandidate, error) {
 			continue
 		}
 		entityURL := fmt.Sprintf("https://www.wikidata.org/wiki/Special:EntityData/%s.json", url.PathEscape(item.ID))
-		entityResp, err := client.Get(entityURL)
-		if err != nil {
-			continue
-		}
-		if entityResp.StatusCode < 200 || entityResp.StatusCode >= 300 {
-			entityResp.Body.Close()
-			continue
-		}
-		entityBody, err := io.ReadAll(entityResp.Body)
-		entityResp.Body.Close()
+		entityBody, _, err := metadataHTTPGet(context.Background(), entityURL)
 		if err != nil {
 			continue
 		}
@@ -1427,18 +1514,11 @@ func searchWikidata(query string) ([]MetadataCandidate, error) {
 
 func searchInternetArchive(query string) ([]MetadataCandidate, error) {
 	apiURL := fmt.Sprintf("https://archive.org/advancedsearch.php?q=%s&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=publisher&fl[]=date&fl[]=isbn&fl[]=language&fl[]=description&rows=8&page=1&output=json", url.QueryEscape(query))
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(apiURL)
+	body, status, err := metadataHTTPGet(context.Background(), apiURL)
 	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("internet archive returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+		if status > 0 {
+			return nil, fmt.Errorf("internet archive returned status %d", status)
+		}
 		return nil, err
 	}
 
@@ -1480,18 +1560,20 @@ func searchInternetArchive(query string) ([]MetadataCandidate, error) {
 	return candidates, nil
 }
 
+var htmlToLinesReplacements = []struct {
+	pattern *regexp.Regexp
+	value   string
+}{
+	{regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`), " "},
+	{regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`), " "},
+	{regexp.MustCompile(`(?i)</(td|th)>`), " | "},
+	{regexp.MustCompile(`(?i)</(p|div|li|tr|h[1-6]|dt|dd|br|table|section|article|header|footer|ul|ol)>`), "\n"},
+	{regexp.MustCompile(`(?i)<br\s*/?>`), "\n"},
+	{regexp.MustCompile(`(?s)<[^>]+>`), " "},
+}
+
 func htmlToLines(raw string) []string {
-	replacements := []struct {
-		pattern *regexp.Regexp
-		value   string
-	}{
-		{regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`), " "},
-		{regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`), " "},
-		{regexp.MustCompile(`(?i)</(p|div|li|tr|h[1-6]|dt|dd|br|table|section|article|header|footer|ul|ol)>`), "\n"},
-		{regexp.MustCompile(`(?i)<br\s*/?>`), "\n"},
-		{regexp.MustCompile(`(?s)<[^>]+>`), " "},
-	}
-	for _, replacement := range replacements {
+	for _, replacement := range htmlToLinesReplacements {
 		raw = replacement.pattern.ReplaceAllString(raw, replacement.value)
 	}
 	raw = html.UnescapeString(raw)
@@ -1690,6 +1772,94 @@ func extractWikidataIdentifiers(candidate *MetadataCandidate, claims map[string]
 	}
 }
 
+func isPublicExternalIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() || addr.IsInterfaceLocalMulticast() {
+		return false
+	}
+	// Also block carrier-grade NAT (100.64.0.0/10) and benchmark/documentation ranges.
+	if addr.Is4() {
+		b := addr.As4()
+		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+			return false
+		}
+		if b[0] == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func validateExternalCoverURL(rawURL string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, fmt.Errorf("invalid cover URL: %w", err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("cover URL scheme must be http or https")
+	}
+	host := strings.TrimSpace(parsed.Hostname())
+	if host == "" {
+		return nil, fmt.Errorf("cover URL host is required")
+	}
+	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return nil, fmt.Errorf("cover URL host is not allowed")
+	}
+	if ip := net.ParseIP(host); ip != nil && !isPublicExternalIP(ip) {
+		return nil, fmt.Errorf("cover URL IP is not allowed")
+	}
+	return parsed, nil
+}
+
+func newSafeCoverHTTPClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no IP addresses resolved for cover host")
+			}
+			var allowedIP net.IP
+			for _, ipAddr := range ips {
+				if !isPublicExternalIP(ipAddr.IP) {
+					return nil, fmt.Errorf("cover download blocked for non-public IP address")
+				}
+				if allowedIP == nil {
+					allowedIP = ipAddr.IP
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(allowedIP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many cover download redirects")
+			}
+			if _, err := validateExternalCoverURL(req.URL.String()); err != nil {
+				return err
+			}
+			return nil
+		},
+	}
+}
+
 // downloadCover downloads a cover image for a book
 func downloadCover(bookID int64, coverURL string, overrideLocked bool, actorUserID int64) error {
 	preflight, exists, err := metaprotection.LoadSnapshot(appDB.DB, bookID)
@@ -1707,7 +1877,11 @@ func downloadCover(bookID int64, coverURL string, overrideLocked bool, actorUser
 		}
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	if _, err := validateExternalCoverURL(coverURL); err != nil {
+		return err
+	}
+
+	client := newSafeCoverHTTPClient()
 	resp, err := client.Get(coverURL)
 	if err != nil {
 		return err
@@ -1717,9 +1891,13 @@ func downloadCover(bookID int64, coverURL string, overrideLocked bool, actorUser
 		return fmt.Errorf("cover download failed with status %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	const maxCoverBytes = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(data) > maxCoverBytes {
+		return fmt.Errorf("cover image exceeds 16 MB limit")
 	}
 
 	settings := covers.LoadSettings(appDB.DB)
@@ -1784,6 +1962,7 @@ func downloadCover(bookID int64, coverURL string, overrideLocked bool, actorUser
 	if current.CoverPath != "" && current.CoverPath != coverPath {
 		_ = os.Remove(current.CoverPath)
 	}
+	invalidateCoverThumbs(bookID)
 	return nil
 }
 
@@ -1829,7 +2008,7 @@ func RegenerateBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var filePath string
-	if err := appDB.QueryRow(`SELECT path FROM book_file WHERE book_id = ? LIMIT 1`, bookIDInt).Scan(&filePath); err != nil {
+	if err := appDB.QueryRow(`SELECT path FROM book_file WHERE book_id = ? AND missing_at IS NULL ORDER BY id ASC LIMIT 1`, bookIDInt).Scan(&filePath); err != nil {
 		errorResponse(w, http.StatusNotFound, "Book file not found")
 		return
 	}
@@ -1903,6 +2082,7 @@ func RegenerateBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 	if previousPath != "" && previousPath != coverPath {
 		_ = os.Remove(previousPath)
 	}
+	invalidateCoverThumbs(bookIDInt)
 
 	recordAppLog("info", "covers", "Regenerated book cover", map[string]any{
 		"book_id": bookIDInt,
@@ -1910,7 +2090,7 @@ func RegenerateBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]any{
 		"status":           "regenerated",
 		"cover_path":       coverPath,
-		"cover_source":     "",
+		"cover_source":     "regenerated",
 		"cover_updated_on": now,
 	})
 }
@@ -1939,7 +2119,14 @@ func UploadBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseMultipartForm(16 << 20); err != nil {
+	const maxCoverUploadBytes = 16 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxCoverUploadBytes+(1<<20))
+	if err := r.ParseMultipartForm(maxCoverUploadBytes); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			errorResponse(w, http.StatusRequestEntityTooLarge, "Cover upload must be under 16 MB")
+			return
+		}
 		errorResponse(w, http.StatusBadRequest, "Cover upload must be a multipart image under 16 MB")
 		return
 	}
@@ -1950,15 +2137,19 @@ func UploadBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	contentType := header.Header.Get("Content-Type")
-	if !strings.HasPrefix(contentType, "image/") {
-		errorResponse(w, http.StatusBadRequest, "Cover file must be an image")
+	contentType := strings.ToLower(strings.TrimSpace(header.Header.Get("Content-Type")))
+	if !strings.HasPrefix(contentType, "image/") || strings.Contains(contentType, "svg") {
+		errorResponse(w, http.StatusBadRequest, "Cover file must be a raster image (JPEG, PNG, GIF, or WebP)")
 		return
 	}
 
-	data, err := io.ReadAll(io.LimitReader(file, 16<<20))
+	data, err := io.ReadAll(io.LimitReader(file, maxCoverUploadBytes+1))
 	if err != nil || len(data) == 0 {
 		errorResponse(w, http.StatusBadRequest, "Failed to read cover image")
+		return
+	}
+	if len(data) > maxCoverUploadBytes {
+		errorResponse(w, http.StatusRequestEntityTooLarge, "Cover image must be under 16 MB")
 		return
 	}
 
@@ -1970,6 +2161,10 @@ func UploadBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 
 	coverPath, err := covers.SaveCoverBytes(appConfig.GetCoversPath(), bookIDInt, processed)
 	if err != nil || coverPath == "" {
+		if err != nil && strings.Contains(err.Error(), "unsupported cover image data") {
+			errorResponse(w, http.StatusBadRequest, "Cover file must be a valid JPEG, PNG, GIF, or WebP image")
+			return
+		}
 		slog.Error("Failed to save custom cover", "bookID", bookIDInt, "error", err)
 		errorResponse(w, http.StatusInternalServerError, "Failed to save custom cover")
 		return
@@ -2026,6 +2221,7 @@ func UploadBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 	if previousPath != "" && previousPath != coverPath {
 		_ = os.Remove(previousPath)
 	}
+	invalidateCoverThumbs(bookIDInt)
 
 	recordAppLog("info", "covers", "Uploaded custom book cover", map[string]any{
 		"book_id": bookIDInt,
@@ -2122,9 +2318,10 @@ func ResetBookCoverHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if previousSource == "custom" && previousPath != "" && previousPath != restoredPath {
+	if previousPath != "" && previousPath != restoredPath {
 		_ = os.Remove(previousPath)
 	}
+	invalidateCoverThumbs(bookIDInt)
 
 	recordAppLog("info", "covers", "Reset custom book cover", map[string]any{
 		"book_id": bookIDInt,

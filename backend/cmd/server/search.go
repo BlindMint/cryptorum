@@ -525,12 +525,12 @@ func sortScoredBookSearchResults(scored []scoredBookSearchResult, sortBy, sortDi
 			return compare < 0
 		case "relevance":
 			if math.Abs(scored[i].score-scored[j].score) < 0.0001 {
-				compare = strings.Compare(normalizedSortKey(left.Title), normalizedSortKey(right.Title))
-			} else if scored[i].score > scored[j].score {
-				compare = -1
-			} else {
-				compare = 1
+				return strings.Compare(normalizedSortKey(left.Title), normalizedSortKey(right.Title)) < 0
 			}
+			if strings.EqualFold(sortDir, "asc") {
+				return scored[i].score < scored[j].score
+			}
+			return scored[i].score > scored[j].score
 		default:
 			compare = strings.Compare(normalizedSortKey(left.Title), normalizedSortKey(right.Title))
 		}
@@ -583,12 +583,16 @@ func compareMissingLast(left, right string) int {
 }
 
 func compareSeriesSearchResults(left, right SearchResult, desc bool) int {
-	seriesCompare := compareMissingLast(left.Series, right.Series)
-	if seriesCompare != 0 {
-		return seriesCompare
+	leftSeries := normalizedSortKey(left.Series)
+	rightSeries := normalizedSortKey(right.Series)
+	if leftSeries == "" && rightSeries != "" {
+		return 1
+	}
+	if leftSeries != "" && rightSeries == "" {
+		return -1
 	}
 
-	seriesCompare = strings.Compare(normalizedSortKey(left.Series), normalizedSortKey(right.Series))
+	seriesCompare := strings.Compare(leftSeries, rightSeries)
 	if desc {
 		seriesCompare = -seriesCompare
 	}
@@ -701,14 +705,19 @@ func combinedSearchCoverage(queryTokens []string, fields []string) float64 {
 	if len(queryTokens) == 0 {
 		return 0
 	}
+	allFieldTokens := make([]string, 0, len(fields)*4)
+	for _, field := range fields {
+		allFieldTokens = append(allFieldTokens, searchTokens(field)...)
+	}
+	if len(allFieldTokens) == 0 {
+		return 0
+	}
 	matched := 0
 	for _, queryToken := range queryTokens {
 		best := 0.0
-		for _, field := range fields {
-			for _, fieldToken := range searchTokens(field) {
-				if score := scoreSearchToken(queryToken, fieldToken); score > best {
-					best = score
-				}
+		for _, fieldToken := range allFieldTokens {
+			if score := scoreSearchToken(queryToken, fieldToken); score > best {
+				best = score
 			}
 		}
 		if best >= 0.62 {
@@ -779,6 +788,43 @@ func searchTokens(value string) []string {
 		}
 	}
 	return tokens
+}
+
+// filterQueryTokens returns search tokens for SQL LIKE filtering and never
+// returns an empty slice for a non-blank query, preventing stop-word or
+// single-character queries (e.g. "the", "a", "1") from dropping the filter.
+func filterQueryTokens(value string) []string {
+	if tokens := searchTokens(value); len(tokens) > 0 {
+		return tokens
+	}
+
+	normalized := normalizeSearchText(value)
+	if normalized != "" {
+		rawTokens := strings.Fields(normalized)
+		tokens := make([]string, 0, len(rawTokens))
+		seen := make(map[string]bool, len(rawTokens))
+		for _, token := range rawTokens {
+			if token == "" || seen[token] {
+				continue
+			}
+			tokens = append(tokens, token)
+			seen[token] = true
+		}
+		if len(tokens) > 0 {
+			return tokens
+		}
+	}
+
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	if trimmed == "" {
+		return nil
+	}
+	return []string{trimmed}
+}
+
+func escapeLikePattern(value string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(value)
 }
 
 func normalizeSearchText(value string) string {

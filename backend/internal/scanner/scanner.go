@@ -1605,28 +1605,45 @@ func (s *Scanner) syncFTS(bookID int64, title string, authors []string, descript
 func (s *Scanner) RebuildFTS() error {
 	slog.Info("Rebuilding FTS index...")
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to start FTS rebuild transaction: %w", err)
+	}
+	defer tx.Rollback()
+
 	// Clear existing FTS data
-	if _, err := s.db.Exec("DELETE FROM book_fts"); err != nil {
+	if _, err := tx.Exec("DELETE FROM book_fts"); err != nil {
 		return fmt.Errorf("failed to clear FTS: %w", err)
 	}
 
 	// Repopulate from book_metadata
-	rows, err := s.db.Query(`
-		SELECT bm.id, bm.title, bm.authors, bm.description, bm.series, bm.book_id
+	rows, err := tx.Query(`
+		SELECT bm.id,
+		       COALESCE(bm.title, ''),
+		       COALESCE(bm.authors, '[]'),
+		       COALESCE(bm.description, ''),
+		       COALESCE(bm.series, '')
 		FROM book_metadata bm
 		WHERE bm.title IS NOT NULL AND bm.title != ''
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to query metadata: %w", err)
 	}
-	defer rows.Close()
 
-	count := 0
+	type ftsRow struct {
+		id          int64
+		title       string
+		authors     string
+		description string
+		series      string
+	}
+	var pending []ftsRow
 	for rows.Next() {
 		var id int64
 		var title, authorsJSON, description, series string
 		if err := rows.Scan(&id, &title, &authorsJSON, &description, &series); err != nil {
-			continue
+			rows.Close()
+			return fmt.Errorf("failed to scan metadata for FTS rebuild: %w", err)
 		}
 
 		// Parse authors JSON array and join into single string
@@ -1635,16 +1652,44 @@ func (s *Scanner) RebuildFTS() error {
 			authors = []string{}
 		}
 		authorsStr := strings.Join(authors, " ")
+		if authorsStr == "" && authorsJSON != "" && authorsJSON != "[]" {
+			authorsStr = authorsJSON
+		}
 
-		_, err := s.db.Exec(`
-			INSERT INTO book_fts(rowid, title, authors, description, series)
-			VALUES (?, ?, ?, ?, ?)
-		`, id, title, authorsStr, description, series)
-		if err != nil {
-			slog.Warn("Failed to insert FTS entry", "id", id, "error", err)
+		pending = append(pending, ftsRow{
+			id:          id,
+			title:       title,
+			authors:     authorsStr,
+			description: description,
+			series:      series,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("failed to iterate metadata for FTS rebuild: %w", err)
+	}
+	rows.Close()
+
+	stmt, err := tx.Prepare(`
+		INSERT INTO book_fts(rowid, title, authors, description, series)
+		VALUES (?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return fmt.Errorf("failed to prepare FTS insert: %w", err)
+	}
+	defer stmt.Close()
+
+	count := 0
+	for _, entry := range pending {
+		if _, err := stmt.Exec(entry.id, entry.title, entry.authors, entry.description, entry.series); err != nil {
+			slog.Warn("Failed to insert FTS entry", "id", entry.id, "error", err)
 			continue
 		}
 		count++
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit FTS rebuild: %w", err)
 	}
 
 	slog.Info("FTS index rebuilt", "count", count)

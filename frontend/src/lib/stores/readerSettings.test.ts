@@ -121,4 +121,23 @@ describe('comic series preferences', () => {
 		expect(get(reloaded.readerSettings).cbx.readingDirection).toBe('ltr');
 		expect(get(reloaded.readerSettings).cbx.fitMode).toBe('fit-height');
 	});
+
+	it('splits comic display and controls settings from series-scoped reading settings', async () => {
+		const { splitComicPatch } = await import('$lib/utils/comic-settings');
+		const result = splitComicPatch({
+			fitMode: 'fit-width',
+			stripMaxWidthPercent: 120,
+			vibrance: 130,
+			saturation: 90,
+			tapLayout: 'edge',
+			autoHideControls: false
+		});
+		expect(result.scopedPatch).toEqual({ fitMode: 'fit-width', stripMaxWidthPercent: 120 });
+		expect(result.globalPatch).toEqual({
+			vibrance: 130,
+			saturation: 90,
+			tapLayout: 'edge',
+			autoHideControls: false
+		});
+	});
 });
