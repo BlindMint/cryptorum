@@ -1,0 +1,1150 @@
+namespace cryptorum_media
+
+priv const CB7_MAX_FOLDER_UNPACK: u64 = 256 * 1024 * 1024
+priv const CB7_MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024
+priv const CB7_MAX_HEADER_UNPACK: u64 = 32 * 1024 * 1024
+priv const CB7_MAX_FILES: u64 = 200_000
+
+// 7z Property IDs
+priv const SZ_END: u8 = 0x00
+priv const SZ_HEADER: u8 = 0x01
+priv const SZ_ARCHIVE_PROPERTIES: u8 = 0x02
+priv const SZ_MAIN_STREAMS_INFO: u8 = 0x04
+priv const SZ_FILES_INFO: u8 = 0x05
+priv const SZ_PACK_INFO: u8 = 0x06
+priv const SZ_UNPACK_INFO: u8 = 0x07
+priv const SZ_SUBSTREAMS_INFO: u8 = 0x08
+priv const SZ_SIZE: u8 = 0x09
+priv const SZ_CRC: u8 = 0x0A
+priv const SZ_FOLDER: u8 = 0x0B
+priv const SZ_CODERS_UNPACK_SIZE: u8 = 0x0C
+priv const SZ_NUM_UNPACK_STREAM: u8 = 0x0D
+priv const SZ_EMPTY_STREAM: u8 = 0x0E
+priv const SZ_EMPTY_FILE: u8 = 0x0F
+priv const SZ_NAME: u8 = 0x11
+priv const SZ_ENCODED_HEADER: u8 = 0x17
+
+// LZMA1 probability model offsets
+priv const LZMA_OFF_IS_MATCH: u64 = 0
+priv const LZMA_OFF_IS_REP: u64 = 192
+priv const LZMA_OFF_IS_REP_G0: u64 = 204
+priv const LZMA_OFF_IS_REP_G1: u64 = 216
+priv const LZMA_OFF_IS_REP_G2: u64 = 228
+priv const LZMA_OFF_IS_REP0_LONG: u64 = 240
+priv const LZMA_OFF_POS_SLOT: u64 = 432
+priv const LZMA_OFF_POS_DECODERS: u64 = 688
+priv const LZMA_OFF_ALIGN: u64 = 816
+priv const LZMA_OFF_LEN: u64 = 832
+priv const LZMA_OFF_REP_LEN: u64 = 1346
+priv const LZMA_OFF_LITERAL: u64 = 1860
+
+priv const LZMA_PROB_INIT: u16 = 1024
+priv const LZMA_PROB_TOTAL: u32 = 2048
+priv const LZMA_PROB_MOVE_BITS: u32 = 5
+priv const LZMA_RANGE_TOP: u32 = 0x0100_0000
+
+@derive(Copy)
+priv struct SzCursor {
+    priv pos: u64 = 0
+}
+
+priv struct SzCoder {
+    priv codec_id: Vec<u8> = []
+    priv num_in: u64 = 1
+    priv num_out: u64 = 1
+    priv props: Vec<u8> = []
+}
+
+priv struct SzFolder {
+    priv coders: Vec<SzCoder> = []
+    priv unpack_sizes: Vec<u64> = []
+    priv final_unpack_size: u64 = 0
+    priv packed_stream_start: u64 = 0
+    priv num_packed_streams: u64 = 0
+    priv has_crc: bool = false
+}
+
+priv struct SzStreamsInfo {
+    priv pack_pos: u64 = 0
+    priv pack_sizes: Vec<u64> = []
+    priv folders: Vec<SzFolder> = []
+    priv substream_counts: Vec<u64> = []
+    priv substream_sizes: Vec<u64> = []
+}
+
+priv struct SzEntry {
+    priv name: str = ""
+    priv is_dir: bool = false
+    priv is_empty: bool = false
+    priv folder_idx: u64 = 0
+    priv offset_in_folder: u64 = 0
+    priv size: u64 = 0
+}
+
+priv struct SzArchive {
+    priv streams: SzStreamsInfo = SzStreamsInfo {}
+    priv entries: Vec<SzEntry> = []
+}
+
+pub fn is_7z_magic(data: [u8]) -> bool {
+    data.len() >= 6 &&
+        data[0] == 0x37 &&
+        data[1] == 0x7A &&
+        data[2] == 0xBC &&
+        data[3] == 0xAF &&
+        data[4] == 0x27 &&
+        data[5] == 0x1C
+}
+
+pub fn list_7z_entries(data: [u8]) -> Vec<str> fails { MediaError } {
+    let archive = parse_7z_archive(data)?
+    let out: Vec<str> = []
+    for entry in archive.entries {
+        if !entry.is_dir && !entry.name.is_empty() {
+            out.push(entry.name.clone())
+        }
+    }
+    out
+}
+
+pub fn extract_7z_entry(data: [u8], want: str) -> Vec<u8> fails { MediaError } {
+    let archive = parse_7z_archive(data)?
+    let want_norm = want.replace("\\", "/")
+    let found_idx: Option<u64> = .None
+    for i in 0..archive.entries.len() {
+        let e = archive.entries[i]
+        if e.is_dir { continue }
+        if e.name == want || e.name.replace("\\", "/") == want_norm {
+            found_idx = .Some(i)
+            break
+        }
+    }
+    let idx = match found_idx {
+        .Some(v) => v
+        .None => fail .InvalidFormat("entry '$want' not found in 7z archive")
+    }
+    let entry = archive.entries[idx]
+    if entry.is_empty || entry.size == 0 {
+        return []
+    }
+    if entry.size > CB7_MAX_ENTRY_BYTES {
+        fail .InvalidFormat("7z entry exceeds 64MB safety limit")
+    }
+    let unpacked = unpack_7z_folder(data, archive.streams, entry.folder_idx, CB7_MAX_FOLDER_UNPACK)?
+    if entry.offset_in_folder > unpacked.len() || entry.size > unpacked.len() - entry.offset_in_folder {
+        fail .InvalidFormat("7z entry range out of unpacked folder bounds")
+    }
+    unpacked.slice(entry.offset_in_folder, entry.offset_in_folder + entry.size)
+}
+
+priv fn parse_7z_archive(data: [u8]) -> SzArchive fails { MediaError } {
+    if !is_7z_magic(data) || data.len() < 32 {
+        fail .InvalidFormat("invalid 7z signature header")
+    }
+    let start_crc = sz_load_u32_le(data, 8)
+    let calc_start_crc = xz.crc32(data[12..32])
+    if start_crc != calc_start_crc {
+        fail .InvalidFormat("7z start header CRC mismatch")
+    }
+    let next_offset = sz_load_u64_le(data, 12)
+    let next_size = sz_load_u64_le(data, 20)
+    let next_crc = sz_load_u32_le(data, 28)
+    if next_size == 0 {
+        return SzArchive {}
+    }
+    if next_offset > data.len() - 32 || next_size > data.len() - 32 - next_offset {
+        fail .InvalidFormat("7z next header out of bounds")
+    }
+    let hdr_start = 32 + next_offset
+    let hdr_slice = data[hdr_start..hdr_start + next_size]
+    if xz.crc32(hdr_slice) != next_crc {
+        fail .InvalidFormat("7z next header CRC mismatch")
+    }
+
+    let cur = SzCursor { pos: 0 }
+    let kind = sz_read_u8(hdr_slice, mut cur)?
+    if kind == SZ_HEADER {
+        return parse_7z_header_body(hdr_slice, mut cur)?
+    }
+    if kind == SZ_ENCODED_HEADER {
+        let enc_streams = parse_7z_streams_info(hdr_slice, mut cur)?
+        if enc_streams.folders.len() != 1 {
+            fail .UnsupportedFormat("7z encoded header with multiple folders is unsupported")
+        }
+        let decoded_hdr = unpack_7z_folder(data, enc_streams, 0, CB7_MAX_HEADER_UNPACK)?
+        let dcur = SzCursor { pos: 0 }
+        let dkind = sz_read_u8(decoded_hdr, mut dcur)?
+        if dkind != SZ_HEADER {
+            fail .InvalidFormat("7z decoded header does not begin with kHeader")
+        }
+        return parse_7z_header_body(decoded_hdr, mut dcur)?
+    }
+    fail .InvalidFormat("unexpected 7z header marker")
+}
+
+priv fn parse_7z_header_body(buf: [u8], mut cur: SzCursor) -> SzArchive fails { MediaError } {
+    let streams = SzStreamsInfo {}
+    let entries: Vec<SzEntry> = []
+    let has_streams = false
+
+    loop () {
+        let prop = sz_read_u8(buf, mut cur)?
+        if prop == SZ_END {
+            break
+        }
+        if prop == SZ_ARCHIVE_PROPERTIES {
+            loop () {
+                let p = sz_read_u8(buf, mut cur)?
+                if p == SZ_END { break }
+                let sz = sz_read_u64(buf, mut cur)?
+                sz_skip(buf, mut cur, sz)?
+            }
+            continue()
+        }
+        if prop == SZ_MAIN_STREAMS_INFO {
+            streams = parse_7z_streams_info(buf, mut cur)?
+            has_streams = true
+            continue()
+        }
+        if prop == SZ_FILES_INFO {
+            entries = parse_7z_files_info(buf, mut cur, streams, has_streams)?
+            continue()
+        }
+        fail .UnsupportedFormat("unsupported 7z header section")
+    }
+
+    SzArchive { streams: streams, entries: entries }
+}
+
+priv fn parse_7z_streams_info(buf: [u8], mut cur: SzCursor) -> SzStreamsInfo fails { MediaError } {
+    let info = SzStreamsInfo {}
+    loop () {
+        let prop = sz_read_u8(buf, mut cur)?
+        if prop == SZ_END {
+            break
+        }
+        if prop == SZ_PACK_INFO {
+            info.pack_pos = sz_read_u64(buf, mut cur)?
+            let num_pack = sz_read_u64(buf, mut cur)?
+            if num_pack > CB7_MAX_FILES {
+                fail .InvalidFormat("7z pack stream count exceeds limit")
+            }
+            loop () {
+                let p = sz_read_u8(buf, mut cur)?
+                if p == SZ_END { break }
+                if p == SZ_SIZE {
+                    info.pack_sizes.clear()
+                    for _ in 0..num_pack {
+                        info.pack_sizes.push(sz_read_u64(buf, mut cur)?)
+                    }
+                    continue()
+                }
+                if p == SZ_CRC {
+                    sz_skip_digests(buf, mut cur, num_pack)?
+                    continue()
+                }
+                fail .InvalidFormat("unexpected 7z PackInfo property")
+            }
+            continue()
+        }
+        if prop == SZ_UNPACK_INFO {
+            let folder_marker = sz_read_u8(buf, mut cur)?
+            if folder_marker != SZ_FOLDER {
+                fail .InvalidFormat("expected kFolder in 7z UnpackInfo")
+            }
+            let num_folders = sz_read_u64(buf, mut cur)?
+            if num_folders > CB7_MAX_FILES {
+                fail .InvalidFormat("7z folder count exceeds limit")
+            }
+            let external = sz_read_u8(buf, mut cur)?
+            if external != 0 {
+                fail .UnsupportedFormat("7z external folder streams are unsupported")
+            }
+            let pack_cursor: u64 = 0
+            for _ in 0..num_folders {
+                let folder = parse_7z_folder(buf, mut cur, pack_cursor)?
+                pack_cursor += folder.num_packed_streams
+                info.folders.push(folder)
+            }
+            let size_marker = sz_read_u8(buf, mut cur)?
+            if size_marker != SZ_CODERS_UNPACK_SIZE {
+                fail .InvalidFormat("expected kCodersUnpackSize in 7z UnpackInfo")
+            }
+            for fi in 0..info.folders.len() {
+                let total_out: u64 = 0
+                for c in info.folders[fi].coders {
+                    total_out += c.num_out
+                }
+                let sizes: Vec<u64> = []
+                for _ in 0..total_out {
+                    sizes.push(sz_read_u64(buf, mut cur)?)
+                }
+                let final_sz: u64 = if sizes.is_empty() { 0 } else { sizes[sizes.len() - 1] }
+                info.folders[fi].unpack_sizes = sizes
+                info.folders[fi].final_unpack_size = final_sz
+            }
+            loop () {
+                let p = sz_read_u8(buf, mut cur)?
+                if p == SZ_END { break }
+                if p == SZ_CRC {
+                    let has_flags = sz_read_digests_presence(buf, mut cur, info.folders.len())?
+                    for fi in 0..info.folders.len() {
+                        if fi < has_flags.len() && has_flags[fi] {
+                            info.folders[fi].has_crc = true
+                        }
+                    }
+                    continue()
+                }
+                fail .InvalidFormat("unexpected 7z UnpackInfo property")
+            }
+            continue()
+        }
+        if prop == SZ_SUBSTREAMS_INFO {
+            let nf = info.folders.len()
+            let counts: Vec<u64> = Vec.filled(nf, 1)
+            let sizes: Vec<u64> = []
+            let saw_sizes = false
+            loop () {
+                let p = sz_read_u8(buf, mut cur)?
+                if p == SZ_END { break }
+                if p == SZ_NUM_UNPACK_STREAM {
+                    counts.clear()
+                    for _ in 0..nf {
+                        counts.push(sz_read_u64(buf, mut cur)?)
+                    }
+                    continue()
+                }
+                if p == SZ_SIZE {
+                    saw_sizes = true
+                    sizes.clear()
+                    for fi in 0..nf {
+                        let cnt = counts[fi]
+                        if cnt == 0 { continue }
+                        let sum: u64 = 0
+                        for _ in 0..(cnt - 1) {
+                            let s = sz_read_u64(buf, mut cur)?
+                            sizes.push(s)
+                            sum += s
+                        }
+                        let folder_total = info.folders[fi].final_unpack_size
+                        if sum > folder_total {
+                            fail .InvalidFormat("7z substream sizes exceed folder unpack size")
+                        }
+                        sizes.push(folder_total - sum)
+                    }
+                    continue()
+                }
+                if p == SZ_CRC {
+                    let num_digests: u64 = 0
+                    for fi in 0..nf {
+                        let cnt = counts[fi]
+                        if cnt != 1 || !info.folders[fi].has_crc {
+                            num_digests += cnt
+                        }
+                    }
+                    sz_skip_digests(buf, mut cur, num_digests)?
+                    continue()
+                }
+                fail .InvalidFormat("unexpected 7z SubStreamsInfo property")
+            }
+            if !saw_sizes {
+                for fi in 0..nf {
+                    if counts[fi] == 1 {
+                        sizes.push(info.folders[fi].final_unpack_size)
+                    } else if counts[fi] > 1 {
+                        fail .InvalidFormat("7z SubStreamsInfo missing kSize for multi-stream folder")
+                    }
+                }
+            }
+            info.substream_counts = counts
+            info.substream_sizes = sizes
+            continue()
+        }
+        fail .InvalidFormat("unexpected 7z StreamsInfo property")
+    }
+
+    if info.substream_counts.is_empty() && !info.folders.is_empty() {
+        for fi in 0..info.folders.len() {
+            info.substream_counts.push(1)
+            info.substream_sizes.push(info.folders[fi].final_unpack_size)
+        }
+    }
+    info
+}
+
+priv fn parse_7z_folder(buf: [u8], mut cur: SzCursor, pack_start: u64) -> SzFolder fails { MediaError } {
+    let num_coders = sz_read_u64(buf, mut cur)?
+    if num_coders == 0 || num_coders > 16 {
+        fail .InvalidFormat("invalid 7z folder coder count")
+    }
+    let coders: Vec<SzCoder> = []
+    let total_in: u64 = 0
+    let total_out: u64 = 0
+    for _ in 0..num_coders {
+        let flags = sz_read_u8(buf, mut cur)?
+        let id_size = (flags & 0x0F).to_u64()
+        let is_complex = (flags & 0x10) != 0
+        let has_attrs = (flags & 0x20) != 0
+        if (flags & 0x80) != 0 {
+            fail .UnsupportedFormat("7z alternative coder flags are unsupported")
+        }
+        let codec_id = sz_read_bytes(buf, mut cur, id_size)?
+        let num_in: u64 = 1
+        let num_out: u64 = 1
+        if is_complex {
+            num_in = sz_read_u64(buf, mut cur)?
+            num_out = sz_read_u64(buf, mut cur)?
+        }
+        let props: Vec<u8> = []
+        if has_attrs {
+            let props_len = sz_read_u64(buf, mut cur)?
+            if props_len > 1024 {
+                fail .InvalidFormat("7z coder properties too large")
+            }
+            props = sz_read_bytes(buf, mut cur, props_len)?
+        }
+        total_in += num_in
+        total_out += num_out
+        coders.push(SzCoder {
+            codec_id: codec_id,
+            num_in: num_in,
+            num_out: num_out,
+            props: props,
+        })
+    }
+    if total_out == 0 {
+        fail .InvalidFormat("7z folder has zero output streams")
+    }
+    let num_bind_pairs = total_out - 1
+    for _ in 0..num_bind_pairs {
+        let _ = sz_read_u64(buf, mut cur)?
+        let _ = sz_read_u64(buf, mut cur)?
+    }
+    if total_in < num_bind_pairs {
+        fail .InvalidFormat("7z folder bind pairs exceed input streams")
+    }
+    let num_packed = total_in - num_bind_pairs
+    if num_packed > 1 {
+        for _ in 0..num_packed {
+            let _ = sz_read_u64(buf, mut cur)?
+        }
+    }
+    SzFolder {
+        coders: coders,
+        unpack_sizes: [],
+        final_unpack_size: 0,
+        packed_stream_start: pack_start,
+        num_packed_streams: num_packed,
+        has_crc: false,
+    }
+}
+
+priv fn parse_7z_files_info(
+    buf: [u8],
+    mut cur: SzCursor,
+    streams: SzStreamsInfo,
+    has_streams: bool
+) -> Vec<SzEntry> fails { MediaError } {
+    let num_files = sz_read_u64(buf, mut cur)?
+    if num_files > CB7_MAX_FILES {
+        fail .InvalidFormat("7z file count exceeds limit")
+    }
+    let empty_streams: Vec<bool> = Vec.filled(num_files, false)
+    let empty_files: Vec<bool> = []
+    let names: Vec<str> = []
+
+    loop () {
+        let prop = sz_read_u8(buf, mut cur)?
+        if prop == SZ_END {
+            break
+        }
+        let size = sz_read_u64(buf, mut cur)?
+        if size > buf.len() - cur.pos {
+            fail .InvalidFormat("7z FilesInfo property out of bounds")
+        }
+        let prop_end = cur.pos + size
+        if prop == SZ_EMPTY_STREAM {
+            empty_streams = sz_read_bool_vec(buf, mut cur, num_files)?
+        } else if prop == SZ_EMPTY_FILE {
+            let empty_count: u64 = 0
+            for flag in empty_streams {
+                if flag { empty_count += 1 }
+            }
+            empty_files = sz_read_bool_vec(buf, mut cur, empty_count)?
+        } else if prop == SZ_NAME {
+            let external = sz_read_u8(buf, mut cur)?
+            if external != 0 {
+                fail .UnsupportedFormat("7z external filename stream is unsupported")
+            }
+            names = parse_7z_names(buf[cur.pos..prop_end], num_files)?
+        }
+        cur.pos = prop_end
+    }
+
+    // Build flat mapping from non-empty stream index -> (folder_idx, offset_in_folder, size)
+    let stream_folders: Vec<u64> = []
+    let stream_offsets: Vec<u64> = []
+    let stream_sizes: Vec<u64> = []
+    if has_streams {
+        let ss_idx: u64 = 0
+        for fi in 0..streams.substream_counts.len() {
+            let cnt = streams.substream_counts[fi]
+            let off: u64 = 0
+            for _ in 0..cnt {
+                if ss_idx >= streams.substream_sizes.len() {
+                    fail .InvalidFormat("7z substream metadata mismatch")
+                }
+                let s = streams.substream_sizes[ss_idx]
+                stream_folders.push(fi)
+                stream_offsets.push(off)
+                stream_sizes.push(s)
+                off += s
+                ss_idx += 1
+            }
+        }
+    }
+
+    let entries: Vec<SzEntry> = []
+    let empty_idx: u64 = 0
+    let data_idx: u64 = 0
+    for i in 0..num_files {
+        let name = if i < names.len() { names[i].clone() } else { "" }
+        if empty_streams[i] {
+            let is_empty_file = empty_idx < empty_files.len() && empty_files[empty_idx]
+            empty_idx += 1
+            entries.push(SzEntry {
+                name: name,
+                is_dir: !is_empty_file,
+                is_empty: true,
+                folder_idx: 0,
+                offset_in_folder: 0,
+                size: 0,
+            })
+        } else {
+            if data_idx >= stream_folders.len() {
+                fail .InvalidFormat("7z file stream count exceeds substreams")
+            }
+            entries.push(SzEntry {
+                name: name,
+                is_dir: false,
+                is_empty: false,
+                folder_idx: stream_folders[data_idx],
+                offset_in_folder: stream_offsets[data_idx],
+                size: stream_sizes[data_idx],
+            })
+            data_idx += 1
+        }
+    }
+    entries
+}
+
+priv fn parse_7z_names(slice: [u8], num_files: u64) -> Vec<str> fails { MediaError } {
+    let out: Vec<str> = []
+    let pos: u64 = 0
+    let n = slice.len()
+    for _ in 0..num_files {
+        let utf8 = std.bytes.Bytes.new()
+        let terminated = false
+        while pos + 1 < n {
+            let cu = slice[pos].to_u32() | (slice[pos + 1].to_u32() << 8)
+            pos += 2
+            if cu == 0 {
+                terminated = true
+                break
+            }
+            if cu >= 0xD800 && cu <= 0xDBFF && pos + 1 < n {
+                let low = slice[pos].to_u32() | (slice[pos + 1].to_u32() << 8)
+                if low >= 0xDC00 && low <= 0xDFFF {
+                    pos += 2
+                    let cp = 0x10000 + ((cu - 0xD800) << 10) + (low - 0xDC00)
+                    push_utf8_codepoint(mut utf8, cp)
+                    continue
+                }
+            }
+            push_utf8_codepoint(mut utf8, cu)
+        }
+        if !terminated {
+            fail .InvalidFormat("unterminated UTF-16LE filename in 7z archive")
+        }
+        let s = utf8.to_str() catch {
+            _ => fail .InvalidFormat("invalid UTF-8 after decoding 7z filename")
+        }
+        out.push(s)
+    }
+    out
+}
+
+priv fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xC0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xE0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+priv fn unpack_7z_folder(
+    archive_data: [u8],
+    streams: SzStreamsInfo,
+    folder_idx: u64,
+    max_unpack: u64
+) -> Vec<u8> fails { MediaError } {
+    if folder_idx >= streams.folders.len() {
+        fail .InvalidFormat("7z folder index out of range")
+    }
+    let folder = streams.folders[folder_idx]
+    if folder.coders.len() != 1 || folder.num_packed_streams != 1 {
+        fail .UnsupportedFormat("7z multi-coder folder pipelines are not supported natively")
+    }
+    let unpack_size = folder.final_unpack_size
+    if unpack_size > max_unpack {
+        fail .UnsupportedFormat("7z folder unpack size exceeds native limit")
+    }
+    let ps_idx = folder.packed_stream_start
+    if ps_idx >= streams.pack_sizes.len() {
+        fail .InvalidFormat("7z packed stream index out of range")
+    }
+    let offset: u64 = 32 + streams.pack_pos
+    for i in 0..ps_idx {
+        offset += streams.pack_sizes[i]
+    }
+    let pack_size = streams.pack_sizes[ps_idx]
+    if offset > archive_data.len() || pack_size > archive_data.len() - offset {
+        fail .InvalidFormat("7z packed stream out of archive bounds")
+    }
+    let packed = archive_data[offset..offset + pack_size]
+    let coder = folder.coders[0]
+    let cid = coder.codec_id
+
+    // Copy codec: [0x00]
+    if cid.len() == 1 && cid[0] == 0x00 {
+        if packed.len() != unpack_size {
+            fail .InvalidFormat("7z Copy stream size mismatch")
+        }
+        return packed.to_vec()
+    }
+
+    // LZMA2 codec: [0x21]
+    if cid.len() == 1 && cid[0] == 0x21 {
+        if coder.props.len() != 1 {
+            fail .InvalidFormat("7z LZMA2 coder expects 1-byte dict property")
+        }
+        return decode_7z_lzma2(packed, coder.props[0], unpack_size)?
+    }
+
+    // LZMA1 codec: [0x03, 0x01, 0x01]
+    if cid.len() == 3 && cid[0] == 0x03 && cid[1] == 0x01 && cid[2] == 0x01 {
+        return decode_7z_lzma1(packed, coder.props, unpack_size)?
+    }
+
+    // Deflate codec: [0x04, 0x01, 0x08]
+    if cid.len() == 3 && cid[0] == 0x04 && cid[1] == 0x01 && cid[2] == 0x08 {
+        let out = std.compress.deflate.inflate_raw(packed, unpack_size) catch {
+            e => fail .InvalidFormat("7z Deflate stream failed: $e")
+        }
+        if out.len() != unpack_size {
+            fail .InvalidFormat("7z Deflate unpack size mismatch")
+        }
+        return out
+    }
+
+    fail .UnsupportedFormat("unsupported 7z compression codec")
+}
+
+/// Decodes a raw 7z LZMA2 stream by framing it as a minimal single-block XZ stream
+/// (Check = None) and delegating to Blood's `xz` package decoder.
+priv fn decode_7z_lzma2(packed: [u8], dict_prop: u8, unpack_size: u64) -> Vec<u8> fails { MediaError } {
+    let (scan_len, has_eopm) = scan_lzma2_length(packed)?
+    let actual_csz = scan_len + (if has_eopm { 0 } else { 1 })
+
+    let wrapped = std.bytes.Bytes.with_capacity(actual_csz + 64)
+    // XZ Stream Header (12 bytes): magic + flags [0, 0] (Check=None) + CRC32
+    wrapped.push_bytes([0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0x00, 0x00])
+    wrapped.push_u32_le(xz.crc32([0x00, 0x00]))
+
+    // XZ Block Header (12 bytes): size_byte=2 -> 12 bytes total
+    let bh = std.bytes.Bytes.with_capacity(8)
+    bh.push_byte(0x02) // (2 + 1) * 4 = 12 bytes
+    bh.push_byte(0x00) // 1 filter, no packed/unpacked size in block header
+    bh.push_byte(0x21) // LZMA2 filter ID
+    bh.push_byte(0x01) // 1-byte property
+    bh.push_byte(dict_prop)
+    bh.push_bytes([0x00, 0x00, 0x00])
+    wrapped.push_bytes(bh.view_of())
+    wrapped.push_u32_le(xz.crc32(bh.view_of()))
+
+    // Compressed LZMA2 payload + optional EOPM 0x00
+    wrapped.push_bytes(packed[0..scan_len])
+    if !has_eopm {
+        wrapped.push_byte(0x00)
+    }
+
+    // 4-byte block padding
+    let block_pad = (4 - (actual_csz % 4)) % 4
+    for _ in 0..block_pad {
+        wrapped.push_byte(0x00)
+    }
+
+    // XZ Index
+    let idx = std.bytes.Bytes.with_capacity(32)
+    idx.push_byte(0x00) // index indicator
+    push_xz_vli(mut idx, 1) // 1 block record
+    push_xz_vli(mut idx, 12 + actual_csz) // unpadded_size = block_header(12) + csz + check(0)
+    push_xz_vli(mut idx, unpack_size) // uncompressed_size
+    let idx_pad = (4 - (idx.len() % 4)) % 4
+    for _ in 0..idx_pad {
+        idx.push_byte(0x00)
+    }
+    let idx_crc = xz.crc32(idx.view_of())
+    let index_total_size = idx.len() + 4
+    wrapped.push_bytes(idx.view_of())
+    wrapped.push_u32_le(idx_crc)
+
+    // XZ Stream Footer (12 bytes)
+    let backward = ((index_total_size / 4) - 1).to_u32()
+    let footer_body = std.bytes.Bytes.with_capacity(6)
+    footer_body.push_u32_le(backward)
+    footer_body.push_bytes([0x00, 0x00])
+    wrapped.push_u32_le(xz.crc32(footer_body.view_of()))
+    wrapped.push_bytes(footer_body.view_of())
+    wrapped.push_bytes([0x59, 0x5A])
+
+    let opts = xz.Options {
+        max_out: unpack_size,
+        max_dict: CB7_MAX_FOLDER_UNPACK,
+        max_blocks: 1,
+    }
+    let out = xz.decompress_with(wrapped.view_of(), opts) catch {
+        e => fail .InvalidFormat("7z LZMA2 decode failed: $e")
+    }
+    if out.len() != unpack_size {
+        fail .InvalidFormat("7z LZMA2 unpack size mismatch")
+    }
+    out
+}
+
+priv fn scan_lzma2_length(src: [u8]) -> (u64, bool) fails { MediaError } {
+    let at: u64 = 0
+    let n = src.len()
+    while at < n {
+        let ctrl = src[at]
+        at += 1
+        if ctrl == 0 {
+            return (at, true)
+        }
+        if ctrl == 1 || ctrl == 2 {
+            if n - at < 2 { fail .InvalidFormat("truncated LZMA2 uncompressed chunk") }
+            let sz = ((src[at].to_u64() << 8) | src[at + 1].to_u64()) + 1
+            at += 2
+            if sz > n - at { fail .InvalidFormat("truncated LZMA2 uncompressed payload") }
+            at += sz
+            continue
+        }
+        if ctrl < 0x80 {
+            fail .InvalidFormat("invalid LZMA2 chunk control byte")
+        }
+        if n - at < 4 { fail .InvalidFormat("truncated LZMA2 compressed chunk header") }
+        let comp_sz = ((src[at + 2].to_u64() << 8) | src[at + 3].to_u64()) + 1
+        at += 4
+        let reset = (ctrl.to_u64() >> 5) & 3
+        if reset >= 2 {
+            if at >= n { fail .InvalidFormat("truncated LZMA2 property byte") }
+            at += 1
+        }
+        if comp_sz > n - at { fail .InvalidFormat("truncated LZMA2 compressed payload") }
+        at += comp_sz
+    }
+    (at, false)
+}
+
+priv fn push_xz_vli(mut out: std.bytes.Bytes, value: u64) {
+    let v = value
+    loop () {
+        let lo = (v & 0x7F).to_u8()
+        v = v >> 7
+        if v == 0 {
+            out.push_byte(lo)
+            break
+        }
+        out.push_byte(lo | 0x80)
+        continue()
+    }
+}
+
+// =========================================================================
+// Pure-Blood LZMA1 decoder for 7z codec [0x03, 0x01, 0x01]
+// =========================================================================
+
+@derive(Copy)
+priv struct Lzma1Rc {
+    priv range: u32 = 0xFFFF_FFFF
+    priv code: u32 = 0
+    priv at: u64 = 0
+    priv end: u64 = 0
+    priv overrun: bool = false
+}
+
+priv fn lzma1_rc_init(src: [u8]) -> Lzma1Rc fails { MediaError } {
+    if src.len() < 5 || src[0] != 0 {
+        fail .InvalidFormat("invalid 7z LZMA1 range coder header")
+    }
+    let code = (src[1].to_u32() << 24) | (src[2].to_u32() << 16) | (src[3].to_u32() << 8) | src[4].to_u32()
+    Lzma1Rc {
+        range: 0xFFFF_FFFF,
+        code: code,
+        at: 5,
+        end: src.len(),
+        overrun: false,
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn lzma1_rc_normalize(src: [u8], mut rc: Lzma1Rc) {
+    if rc.at >= rc.end {
+        rc.overrun = true
+        rc.code = 0
+        return
+    }
+    rc.range = rc.range << 8
+    rc.code = (rc.code << 8) | src[rc.at].to_u32()
+    rc.at += 1
+}
+
+@inline
+@overflow(wrap)
+priv fn lzma1_rc_bit(src: [u8], mut rc: Lzma1Rc, mut probs: Vec<u16>, idx: u64) -> u64 {
+    if rc.overrun { return 0 }
+    let prob = probs[idx].to_u32()
+    let bound = (rc.range >> 11) * prob
+    let bit: u64 = 0
+    if rc.code < bound {
+        rc.range = bound
+        probs[idx] = (prob + ((LZMA_PROB_TOTAL - prob) >> LZMA_PROB_MOVE_BITS)).to_u16()
+        bit = 0
+    } else {
+        rc.range = rc.range - bound
+        rc.code = rc.code - bound
+        probs[idx] = (prob - (prob >> LZMA_PROB_MOVE_BITS)).to_u16()
+        bit = 1
+    }
+    if rc.range < LZMA_RANGE_TOP {
+        lzma1_rc_normalize(src, mut rc)
+    }
+    bit
+}
+
+@overflow(wrap)
+priv fn lzma1_rc_direct(src: [u8], mut rc: Lzma1Rc, n: u64) -> u64 {
+    if rc.overrun { return 0 }
+    let res: u32 = 0
+    let i = n
+    while i > 0 {
+        i -= 1
+        rc.range = rc.range >> 1
+        if rc.code >= rc.range {
+            rc.code = rc.code - rc.range
+            res = (res << 1) | 1
+        } else {
+            res = res << 1
+        }
+        if rc.range < LZMA_RANGE_TOP {
+            lzma1_rc_normalize(src, mut rc)
+            if rc.overrun { break }
+        }
+    }
+    res.to_u64()
+}
+
+@overflow(wrap)
+priv fn lzma1_bit_tree(src: [u8], mut rc: Lzma1Rc, mut probs: Vec<u16>, base: u64, bits: u64) -> u64 {
+    let m: u64 = 1
+    for _ in 0..bits {
+        let bit = lzma1_rc_bit(src, mut rc, mut probs, base + m)
+        m = (m << 1) | bit
+    }
+    m - (1 << bits)
+}
+
+@overflow(wrap)
+priv fn lzma1_rev_tree(src: [u8], mut rc: Lzma1Rc, mut probs: Vec<u16>, base: u64, bits: u64) -> u64 {
+    let m: u64 = 1
+    let res: u64 = 0
+    for i in 0..bits {
+        let bit = lzma1_rc_bit(src, mut rc, mut probs, base + m)
+        m = (m << 1) | bit
+        res |= bit << i
+    }
+    res
+}
+
+@overflow(wrap)
+priv fn lzma1_decode_len(src: [u8], mut rc: Lzma1Rc, mut probs: Vec<u16>, base: u64, pos_state: u64) -> u64 {
+    if lzma1_rc_bit(src, mut rc, mut probs, base) == 0 {
+        return 2 + lzma1_bit_tree(src, mut rc, mut probs, base + 2 + pos_state * 8, 3)
+    }
+    if lzma1_rc_bit(src, mut rc, mut probs, base + 1) == 0 {
+        return 10 + lzma1_bit_tree(src, mut rc, mut probs, base + 130 + pos_state * 8, 3)
+    }
+    18 + lzma1_bit_tree(src, mut rc, mut probs, base + 258, 8)
+}
+
+@overflow(wrap)
+priv fn decode_7z_lzma1(src: [u8], props: [u8], unpack_size: u64) -> Vec<u8> fails { MediaError } {
+    if props.len() != 5 {
+        fail .InvalidFormat("7z LZMA1 expects 5-byte properties")
+    }
+    let p = props[0].to_u64()
+    if p >= 225 {
+        fail .InvalidFormat("invalid 7z LZMA1 property byte")
+    }
+    let lc = p % 9
+    let rest = p / 9
+    let lp = rest % 5
+    let pb = rest / 5
+    if lc + lp > 8 {
+        fail .UnsupportedFormat("7z LZMA1 lc+lp > 8 unsupported")
+    }
+    let dict_raw = sz_load_u32_le(props, 1).to_u64()
+    let dict_size = if dict_raw < 4096 { 4096 } else { dict_raw }
+
+    let rc = lzma1_rc_init(src)?
+    let total_probs = LZMA_OFF_LITERAL + (0x300 << (lc + lp))
+    let probs: Vec<u16> = Vec.filled(total_probs, LZMA_PROB_INIT)
+
+    let out: Vec<u8> = Vec.with_capacity(unpack_size)
+    let state: u64 = 0
+    let rep0: u64 = 0
+    let rep1: u64 = 0
+    let rep2: u64 = 0
+    let rep3: u64 = 0
+    let pb_mask = (1 << pb) - 1
+    let lp_mask = (1 << lp) - 1
+
+    while out.len() < unpack_size && !rc.overrun {
+        let pos = out.len()
+        let pos_state = pos & pb_mask
+        let is_match = lzma1_rc_bit(src, mut rc, mut probs, LZMA_OFF_IS_MATCH + state * 16 + pos_state)
+        if is_match == 0 {
+            let prev: u64 = if pos == 0 { 0 } else { out[pos - 1].to_u64() }
+            let prev_ctx = if lc == 0 { 0 } else { prev >> (8 - lc) }
+            let ctx = ((pos & lp_mask) << lc) + prev_ctx
+            let lit_base = LZMA_OFF_LITERAL + ctx * 0x300
+            let sym: u64 = 1
+            if state >= 7 {
+                if rep0 >= pos || rep0 >= dict_size {
+                    fail .InvalidFormat("corrupt 7z LZMA1 literal match distance")
+                }
+                let mb = out[pos - rep0 - 1].to_u64()
+                while sym < 0x100 {
+                    let match_bit = (mb >> 7) & 1
+                    mb = (mb << 1) & 0xFF
+                    let bit = lzma1_rc_bit(src, mut rc, mut probs, lit_base + ((1 + match_bit) << 8) + sym)
+                    sym = (sym << 1) | bit
+                    if match_bit != bit {
+                        while sym < 0x100 {
+                            let b2 = lzma1_rc_bit(src, mut rc, mut probs, lit_base + sym)
+                            sym = (sym << 1) | b2
+                        }
+                    }
+                }
+            } else {
+                while sym < 0x100 {
+                    let bit = lzma1_rc_bit(src, mut rc, mut probs, lit_base + sym)
+                    sym = (sym << 1) | bit
+                }
+            }
+            if state < 4 {
+                state = 0
+            } else if state < 10 {
+                state = state - 3
+            } else {
+                state = state - 6
+            }
+            out.push((sym & 0xFF).to_u8())
+        } else {
+            let is_rep = lzma1_rc_bit(src, mut rc, mut probs, LZMA_OFF_IS_REP + state)
+            let len: u64 = 0
+            let dist: u64 = 0
+            if is_rep == 0 {
+                state = if state < 7 { 7 } else { 10 }
+                len = lzma1_decode_len(src, mut rc, mut probs, LZMA_OFF_LEN, pos_state)
+                let len_to_pos = if len - 2 > 3 { 3 } else { len - 2 }
+                let pos_slot = lzma1_bit_tree(src, mut rc, mut probs, LZMA_OFF_POS_SLOT + len_to_pos * 64, 6)
+                if pos_slot < 4 {
+                    dist = pos_slot
+                } else {
+                    let num_direct = (pos_slot >> 1) - 1
+                    let base_pos = (2 | (pos_slot & 1)) << num_direct
+                    if pos_slot < 14 {
+                        dist = base_pos + lzma1_rev_tree(src, mut rc, mut probs, LZMA_OFF_POS_DECODERS + (base_pos - pos_slot), num_direct)
+                    } else {
+                        let direct = lzma1_rc_direct(src, mut rc, num_direct - 4)
+                        dist = base_pos + (direct << 4) + lzma1_rev_tree(src, mut rc, mut probs, LZMA_OFF_ALIGN, 4)
+                    }
+                }
+                if dist == 0xFFFF_FFFF {
+                    break
+                }
+                rep3 = rep2
+                rep2 = rep1
+                rep1 = rep0
+                rep0 = dist
+            } else {
+                let g0 = lzma1_rc_bit(src, mut rc, mut probs, LZMA_OFF_IS_REP_G0 + state)
+                if g0 == 0 {
+                    let long_bit = lzma1_rc_bit(src, mut rc, mut probs, LZMA_OFF_IS_REP0_LONG + state * 16 + pos_state)
+                    if long_bit == 0 {
+                        state = if state < 7 { 9 } else { 11 }
+                        len = 1
+                        dist = rep0
+                    } else {
+                        state = if state < 7 { 8 } else { 11 }
+                        len = lzma1_decode_len(src, mut rc, mut probs, LZMA_OFF_REP_LEN, pos_state)
+                        dist = rep0
+                    }
+                } else {
+                    let g1 = lzma1_rc_bit(src, mut rc, mut probs, LZMA_OFF_IS_REP_G1 + state)
+                    if g1 == 0 {
+                        dist = rep1
+                    } else {
+                        let g2 = lzma1_rc_bit(src, mut rc, mut probs, LZMA_OFF_IS_REP_G2 + state)
+                        if g2 == 0 {
+                            dist = rep2
+                        } else {
+                            dist = rep3
+                            rep3 = rep2
+                        }
+                        rep2 = rep1
+                    }
+                    rep1 = rep0
+                    rep0 = dist
+                    state = if state < 7 { 8 } else { 11 }
+                    len = lzma1_decode_len(src, mut rc, mut probs, LZMA_OFF_REP_LEN, pos_state)
+                }
+            }
+            if dist >= pos || dist >= dict_size {
+                fail .InvalidFormat("corrupt 7z LZMA1 match distance")
+            }
+            if len > unpack_size - pos {
+                fail .InvalidFormat("7z LZMA1 match exceeds declared unpack size")
+            }
+            for _ in 0..len {
+                let b = out[out.len() - dist - 1]
+                out.push(b)
+            }
+        }
+    }
+    if rc.overrun || out.len() != unpack_size {
+        fail .InvalidFormat("corrupt or truncated 7z LZMA1 stream")
+    }
+    out
+}
+
+// =========================================================================
+// Binary reading helpers for 7z headers
+// =========================================================================
+
+priv fn sz_read_u8(buf: [u8], mut cur: SzCursor) -> u8 fails { MediaError } {
+    if cur.pos >= buf.len() {
+        fail .InvalidFormat("unexpected EOF in 7z header")
+    }
+    let b = buf[cur.pos]
+    cur.pos += 1
+    b
+}
+
+priv fn sz_read_bytes(buf: [u8], mut cur: SzCursor, n: u64) -> Vec<u8> fails { MediaError } {
+    if n > buf.len() - cur.pos {
+        fail .InvalidFormat("unexpected EOF reading 7z bytes")
+    }
+    let out = buf[cur.pos..cur.pos + n].to_vec()
+    cur.pos += n
+    out
+}
+
+priv fn sz_skip(buf: [u8], mut cur: SzCursor, n: u64) fails { MediaError } {
+    if n > buf.len() - cur.pos {
+        fail .InvalidFormat("unexpected EOF skipping 7z bytes")
+    }
+    cur.pos += n
+}
+
+priv fn sz_read_u64(buf: [u8], mut cur: SzCursor) -> u64 fails { MediaError } {
+    let first = sz_read_u8(buf, mut cur)?
+    let mask: u8 = 0x80
+    let extra: u64 = 0
+    while mask != 0 && (first & mask) != 0 {
+        extra += 1
+        mask = mask >> 1
+    }
+    if extra > buf.len() - cur.pos {
+        fail .InvalidFormat("truncated 7z variable-length integer")
+    }
+    if extra == 8 {
+        let val = sz_load_u64_le(buf, cur.pos)
+        cur.pos += 8
+        return val
+    }
+    let low: u64 = 0
+    for i in 0..extra {
+        low |= buf[cur.pos + i].to_u64() << (i * 8)
+    }
+    cur.pos += extra
+    let high_mask = (mask - 1).to_u64()
+    low | ((first.to_u64() & high_mask) << (extra * 8))
+}
+
+priv fn sz_read_bool_vec(buf: [u8], mut cur: SzCursor, count: u64) -> Vec<bool> fails { MediaError } {
+    let out: Vec<bool> = Vec.with_capacity(count)
+    let cur_byte: u8 = 0
+    let mask: u8 = 0
+    for _ in 0..count {
+        if mask == 0 {
+            cur_byte = sz_read_u8(buf, mut cur)?
+            mask = 0x80
+        }
+        out.push((cur_byte & mask) != 0)
+        mask = mask >> 1
+    }
+    out
+}
+
+priv fn sz_read_digests_presence(buf: [u8], mut cur: SzCursor, count: u64) -> Vec<bool> fails { MediaError } {
+    let all_defined = sz_read_u8(buf, mut cur)?
+    let flags = if all_defined != 0 {
+        Vec.filled(count, true)
+    } else {
+        sz_read_bool_vec(buf, mut cur, count)?
+    }
+    let defined: u64 = 0
+    for f in flags {
+        if f { defined += 1 }
+    }
+    sz_skip(buf, mut cur, defined * 4)?
+    flags
+}
+
+priv fn sz_skip_digests(buf: [u8], mut cur: SzCursor, count: u64) fails { MediaError } {
+    let _ = sz_read_digests_presence(buf, mut cur, count)?
+}
+
+priv fn sz_load_u32_le(buf: [u8], at: u64) -> u32 {
+    buf[at].to_u32() |
+        (buf[at + 1].to_u32() << 8) |
+        (buf[at + 2].to_u32() << 16) |
+        (buf[at + 3].to_u32() << 24)
+}
+
+priv fn sz_load_u64_le(buf: [u8], at: u64) -> u64 {
+    sz_load_u32_le(buf, at).to_u64() | (sz_load_u32_le(buf, at + 4).to_u64() << 32)
+}

@@ -901,7 +901,7 @@ func extractCBXMetadata(ctx context.Context, filePath string, options ExtractOpt
 
 		metadata.CoverData = extractBestZipComicCover(imageFiles, comicInfo, options)
 
-	case ".cbt":
+	case ".cbt", ".cb7":
 		if listed, listErr := mediatool.ArchiveList(ctx, filePath); listErr == nil && listed != nil && listed.PageCount > 0 {
 			metadata.PageCount = listed.PageCount
 			entries := make([]comicArchiveEntry, 0, len(listed.Entries))
@@ -944,7 +944,7 @@ func extractCBXMetadata(ctx context.Context, filePath string, options ExtractOpt
 			metadata.CoverData = extractBestExternalComicCover(filePath, ext, command, imageEntries, comicInfo, options)
 		}
 
-	case ".cbr", ".cb7":
+	case ".cbr":
 		entries, command, err := listExternalComicArchive(filePath, ext)
 		if err == nil {
 			imageEntries := comicImageEntries(entries)

@@ -892,7 +892,7 @@ func ArchiveList(parentCtx context.Context, inputPath string) (*ArchiveListResul
 	return &result, nil
 }
 
-// ArchiveExtract extracts one entry from a CBZ or CBT archive to outputPath.
+// ArchiveExtract extracts one entry from a CBZ, CBT, or CB7 archive to outputPath.
 func ArchiveExtract(parentCtx context.Context, inputPath, entryName, outputPath string) error {
 	if batch := BatchClientFromContext(parentCtx); batch != nil {
 		resp, err := batch.call(batchRequest{Op: "archive-extract", Input: inputPath, Entry: entryName, Output: outputPath})

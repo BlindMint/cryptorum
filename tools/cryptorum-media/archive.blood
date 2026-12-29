@@ -10,10 +10,12 @@ pub fn list_comic_archive_bytes(path: str, data: [u8]) -> ArchiveListResult fail
     let ext = file_extension_lower(path)
     let raw_names: Vec<str> = if ext == "cbz" || ext == "zip" || (data.len() >= 4 && data[0] == 'P' && data[1] == 'K') {
         list_zip_entries(data)?
+    } else if ext == "cb7" || ext == "7z" || is_7z_magic(data) {
+        list_7z_entries(data)?
     } else if ext == "cbt" || ext == "tar" {
         list_tar_entries(data)?
     } else {
-        fail .UnsupportedFormat("unsupported archive format '$ext' (supported natively: cbz, cbt)")
+        fail .UnsupportedFormat("unsupported archive format '$ext' (supported natively: cbz, cbt, cb7)")
     }
 
     let entries: Vec<str> = []
@@ -43,6 +45,9 @@ pub fn extract_comic_entry_bytes(path: str, data: [u8], entry_name: str) -> Vec<
             e => fail .InvalidFormat("entry '$entry_name' not found in zip: $e")
         }
         return bytes
+    }
+    if ext == "cb7" || ext == "7z" || is_7z_magic(data) {
+        return extract_7z_entry(data, entry_name)?
     }
     if ext == "cbt" || ext == "tar" {
         return extract_tar_entry(data, entry_name)?

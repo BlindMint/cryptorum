@@ -2,5 +2,5 @@ Package {
     name: "cryptorum_media"
     version: "0.1.0"
     entry: "cryptorum_media.main"
-    deps: [Dep { name: "zip", source: .Blood }, Dep { name: "xml", source: .Blood }, Dep { name: "html", source: .Blood }, Dep { name: "pdf", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "tar", source: .Blood }]
+    deps: [Dep { name: "zip", source: .Blood }, Dep { name: "xml", source: .Blood }, Dep { name: "html", source: .Blood }, Dep { name: "pdf", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "tar", source: .Blood }, Dep { name: "xz", source: .Blood }]
 }
