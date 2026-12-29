@@ -144,6 +144,7 @@ priv fn merge_mobi_headers(move primary: MobiHeader, move fallback: MobiHeader) 
     if out.meta.asin.is_empty() { out.meta.asin = fallback.meta.asin }
     if out.meta.language.is_empty() { out.meta.language = fallback.meta.language }
     if out.full_name.is_empty() { out.full_name = fallback.full_name }
+    if out.first_image_index == 0xFFFFFFFF { out.first_image_index = fallback.first_image_index }
     if out.cover_offset.is_none() { out.cover_offset = fallback.cover_offset }
     if out.thumb_offset.is_none() { out.thumb_offset = fallback.thumb_offset }
     out

@@ -45,3 +45,29 @@ func TestCoversRejectsSVGAndDimensionBombs(t *testing.T) {
 		t.Fatalf("DetectExtension = %q, want .png", got)
 	}
 }
+
+func TestFitCoverToCanvasAvoidsFourSidedPaddingForSmallerCovers(t *testing.T) {
+	tests := []struct {
+		name  string
+		srcW  int
+		srcH  int
+		wantW int
+		wantH int
+	}{
+		{name: "typical mobi portrait cover", srcW: 526, srcH: 868, wantW: 579, wantH: 868},
+		{name: "exact 2:3 smaller cover fills completely", srcW: 600, srcH: 900, wantW: 600, wantH: 900},
+		{name: "square cover letterboxes vertically without upscaling", srcW: 800, srcH: 800, wantW: 800, wantH: 1200},
+		{name: "oversized 2:3 cover downscales to frame cap", srcW: 2400, srcH: 3600, wantW: 1200, wantH: 1800},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := image.NewNRGBA(image.Rect(0, 0, tc.srcW, tc.srcH))
+			out := fitCoverToCanvas(src, coverFrameWidth, coverFrameHeight)
+			gotW, gotH := out.Bounds().Dx(), out.Bounds().Dy()
+			if gotW != tc.wantW || gotH != tc.wantH {
+				t.Fatalf("fitCoverToCanvas(%dx%d) = %dx%d, want %dx%d", tc.srcW, tc.srcH, gotW, gotH, tc.wantW, tc.wantH)
+			}
+		})
+	}
+}

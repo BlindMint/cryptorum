@@ -169,25 +169,55 @@ func ProcessCover(data []byte, settings Settings) ([]byte, error) {
 	return encodeCover(croppedImg, format)
 }
 
-func fitCoverToCanvas(src image.Image, targetW, targetH int) *image.NRGBA {
-	if targetW <= 0 {
-		targetW = coverFrameWidth
+func fitCoverToCanvas(src image.Image, maxW, maxH int) *image.NRGBA {
+	if maxW <= 0 {
+		maxW = coverFrameWidth
 	}
-	if targetH <= 0 {
-		targetH = coverFrameHeight
+	if maxH <= 0 {
+		maxH = coverFrameHeight
 	}
 
-	canvas := image.NewNRGBA(image.Rect(0, 0, targetW, targetH))
+	srcW, srcH := src.Bounds().Dx(), src.Bounds().Dy()
+	fitW, fitH := fitSizeNoUpscale(srcW, srcH, maxW, maxH)
+	canvasW, canvasH := fitCanvasToTargetAspect(fitW, fitH, maxW, maxH)
+
+	canvas := image.NewNRGBA(image.Rect(0, 0, canvasW, canvasH))
 	bg := sampleAverageColor(src)
 	draw.Draw(canvas, canvas.Bounds(), &image.Uniform{bg}, image.Point{}, draw.Src)
 
-	srcW, srcH := src.Bounds().Dx(), src.Bounds().Dy()
-	fitW, fitH := fitSizeNoUpscale(srcW, srcH, targetW, targetH)
 	scaled := scaleBilinear(src, fitW, fitH)
-	offsetX := (targetW - fitW) / 2
-	offsetY := (targetH - fitH) / 2
+	offsetX := (canvasW - fitW) / 2
+	offsetY := (canvasH - fitH) / 2
 	draw.Draw(canvas, image.Rect(offsetX, offsetY, offsetX+fitW, offsetY+fitH), scaled, image.Point{}, draw.Over)
 	return canvas
+}
+
+// fitCanvasToTargetAspect sizes a 2:3 (maxW:maxH) canvas tightly around fitW x fitH
+// so smaller covers fill at least one full edge without upscaling or four-sided padding.
+func fitCanvasToTargetAspect(fitW, fitH, maxW, maxH int) (int, int) {
+	if fitW <= 0 || fitH <= 0 || maxW <= 0 || maxH <= 0 {
+		return maxW, maxH
+	}
+	if fitW*maxH >= fitH*maxW {
+		canvasW := fitW
+		canvasH := int(math.Round(float64(fitW) * float64(maxH) / float64(maxW)))
+		if canvasH < fitH {
+			canvasH = fitH
+		}
+		if canvasH > maxH {
+			canvasH = maxH
+		}
+		return canvasW, canvasH
+	}
+	canvasH := fitH
+	canvasW := int(math.Round(float64(fitH) * float64(maxW) / float64(maxH)))
+	if canvasW < fitW {
+		canvasW = fitW
+	}
+	if canvasW > maxW {
+		canvasW = maxW
+	}
+	return canvasW, canvasH
 }
 
 func fitSizeNoUpscale(srcW, srcH, maxW, maxH int) (int, int) {
