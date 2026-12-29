@@ -33,8 +33,10 @@ backups/
 # Local Calibre download cache
 calibre-cache/
 
-# Built Blood media tool binary
+# Built Blood media tool binary and WASM artifacts
 tools/cryptorum-media/cryptorum-media
+tools/cryptorum-wasm/*.wasm
+frontend/static/wasm/*.wasm
 
 # Generated docs and scratch files; keep checked-in screenshots
 docs/*

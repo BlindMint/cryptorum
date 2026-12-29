@@ -35,6 +35,9 @@ COPY tools/cryptorum-media/package.blood tools/cryptorum-media/package.lock ./
 RUN blood pkg fetch
 COPY tools/cryptorum-media/ .
 RUN blood check && blood test && blood build -o /app/cryptorum-media
+WORKDIR /app/tools/cryptorum-wasm
+COPY tools/cryptorum-wasm/ .
+RUN blood check && blood test && blood build --target wasm32-unknown-unknown --emit cdylib -o /app/cryptorum_wasm.wasm
 
 FROM debian:trixie-slim
 RUN apt-get update && \
@@ -48,6 +51,7 @@ RUN apt-get update && \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 WORKDIR /app
 COPY --from=ui-build /app/build ./static
+COPY --from=blood-build /app/cryptorum_wasm.wasm ./static/wasm/cryptorum_wasm.wasm
 COPY --from=api-build /app/cryptorum .
 COPY --from=blood-build /app/cryptorum-media /usr/local/bin/cryptorum-media
 RUN printf '%s\n' \

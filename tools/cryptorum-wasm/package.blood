@@ -1,0 +1,7 @@
+Package {
+    name: "cryptorum_wasm"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["wasm_version", "speed_tokenize", "cover_smart_crop", "natural_sort_cmp"]
+    }
+}
