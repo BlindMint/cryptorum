@@ -50,6 +50,9 @@ calibre-cache/
 # Local Blood build outputs and cache
 tools/cryptorum-media/cryptorum-media
 tools/cryptorum-media/.blood/
+tools/cryptorum-wasm/.blood/
+tools/cryptorum-wasm/*.wasm
+frontend/static/wasm/*.wasm
 
 # Tool/editor state
 .claude/

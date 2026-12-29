@@ -250,21 +250,14 @@ func evaluateMagicShelfRules(rulesJSON string, sortBy string, sortDir string, us
 		       COALESCE(rp.percent, 0) as percent,
 		       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
 		       COALESCE(rp.updated_at, 0) as last_read_at,
-		       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), bf.format, '') as format,
+		       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), (SELECT bf.format FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL ORDER BY bf.format ASC LIMIT 1), '') as format,
 		       COALESCE(rp.file_id, 0) as resume_file_id,
 		       `+bookHasAudioSQL+` as has_audio
 			FROM book b
 			JOIN library l ON b.library_id = l.id
 			LEFT JOIN book_metadata bm ON b.id = bm.book_id
 			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-			LEFT JOIN (
-				SELECT book_id, MIN(format) AS format
-				FROM book_file
-				WHERE missing_at IS NULL
-				GROUP BY book_id
-			) bf ON b.id = bf.book_id
 			WHERE (%s) AND %s
-			  AND EXISTS (SELECT 1 FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL)
 			  AND %s
 			ORDER BY %s%s
 		`, whereClause, ownerClause, bookCatalogAudioVisibilitySQL, orderBy, limitSQL)
@@ -291,7 +284,6 @@ func countMagicShelfBooks(rulesJSON string, user *AppUser) (int64, error) {
 		LEFT JOIN book_metadata bm ON b.id = bm.book_id
 		LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
 		WHERE (%s) AND %s
-		  AND EXISTS (SELECT 1 FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL)
 		  AND %s
 	`, whereClause, ownerClause, bookCatalogAudioVisibilitySQL)
 
@@ -584,7 +576,7 @@ func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
 			       COALESCE(rp.percent, 0) as percent,
 			       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
 			       COALESCE(rp.updated_at, 0) as last_read_at,
-			       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), bf.format, '') as format,
+			       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), (SELECT bf.format FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL ORDER BY bf.format ASC LIMIT 1), '') as format,
 			       COALESCE(rp.file_id, 0) as resume_file_id,
 			       ` + bookHasAudioSQL + ` as has_audio
 			FROM book_shelf bs
@@ -592,21 +584,14 @@ func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
 				JOIN library l ON b.library_id = l.id
 				LEFT JOIN book_metadata bm ON b.id = bm.book_id
 				LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-				LEFT JOIN (
-					SELECT book_id, MIN(format) AS format
-					FROM book_file
-					WHERE missing_at IS NULL
-					GROUP BY book_id
-				) bf ON b.id = bf.book_id
 				WHERE bs.shelf_id = ? AND ` + ownerClause + `
-				  AND EXISTS (SELECT 1 FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL)
 				  AND ` + bookCatalogAudioVisibilitySQL + `
 				ORDER BY ` + bookListOrderBy(sortBy, sortDir) + limitSQL
 		queryArgs := append([]interface{}{userIDForScopedRows(current), shelfID}, ownerArgs...)
 		if limit > 0 {
 			queryArgs = append(queryArgs, limit, offset)
 		}
-		rows, err = appDB.Query(query, queryArgs...)
+		rows, err = appDB.QueryContext(r.Context(), query, queryArgs...)
 	}
 
 	if err != nil {

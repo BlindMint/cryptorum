@@ -763,7 +763,11 @@
 				await appActivity.refresh();
 				scanMessage = 'Scan started. Updating automatically...';
 				setTimeout(async () => {
+					invalidateFilterOptionsCache();
 					await fetchBooks(true);
+					if (showFilterPanel) {
+						await fetchFilterOptions(true);
+					}
 					scanMessage = '';
 					scanning = false;
 				}, 5000);
@@ -1219,7 +1223,11 @@
 			}
 
 			if (res.ok) {
+				invalidateFilterOptionsCache();
 				await fetchBooks(true);
+				if (showFilterPanel) {
+					await fetchFilterOptions(true);
+				}
 				deselectAll();
 			} else {
 				console.error('Failed to delete books');
@@ -2171,7 +2179,11 @@
 			filterParams={selectAllMode === 'filtered' ? getCurrentFilterParams() : null}
 			selectionCount={getSelectionCount()}
 			onClose={() => { showBulkMetadataEdit = false; bulkMetadataEditBookIds = []; }}
-			onSaved={() => fetchBooks(true)}
+			onSaved={() => {
+				invalidateFilterOptionsCache();
+				void fetchBooks(true);
+				if (showFilterPanel) void fetchFilterOptions(true);
+			}}
 		/>
 	{/if}
 
@@ -2181,7 +2193,11 @@
 			bookIds={bulkMetadataLookupBookIds}
 			initialJob={metadataLookupJob}
 			onClose={() => { showBulkMetadataReview = false; bulkMetadataLookupBookIds = []; metadataLookupJob = null; }}
-			onApplied={async () => fetchBooks(true)}
+			onApplied={async () => {
+				invalidateFilterOptionsCache();
+				await fetchBooks(true);
+				if (showFilterPanel) await fetchFilterOptions(true);
+			}}
 		/>
 	{/if}
 
