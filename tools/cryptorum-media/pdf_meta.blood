@@ -118,22 +118,22 @@ priv fn normalize_pdf_date(raw: str) -> str {
     } else {
         t
     }
-    if body.len() >= 8 && is_all_ascii_digits(body[0..8]) {
+    if body.len() >= 8 && is_all_ascii_digits_range(body, 0, 8) {
         let y: view str = body[0..4]
         let m: view str = body[4..6]
         let d: view str = body[6..8]
         return "$y-$m-$d"
     }
-    if body.len() >= 4 && is_all_ascii_digits(body[0..4]) {
+    if body.len() >= 4 && is_all_ascii_digits_range(body, 0, 4) {
         let y: view str = body[0..4]
         return y.to_owned()
     }
     body
 }
 
-priv fn is_all_ascii_digits(s: view str) -> bool {
-    if s.is_empty() { return false }
-    for i in 0..s.len() {
+priv fn is_all_ascii_digits_range(s: str, from: u64, to: u64) -> bool {
+    if to <= from || to > s.len() { return false }
+    for i in from..to {
         let b = s.byte(i)
         if b < '0' || b > '9' { return false }
     }

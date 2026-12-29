@@ -405,8 +405,8 @@ pub fn strip_html_to_text(input: str) -> str {
     let skip_tag: str = ""
     while i < n {
         if input.byte(i) == '<' {
-            // HTML comment
-            if i + 4 <= n && input[i..i + 4] == "<!--" {
+            // HTML comment (byte check avoids slicing mid-UTF-8 on short tags like `<p>—`)
+            if i + 4 <= n && input.byte(i + 1) == '!' && input.byte(i + 2) == '-' && input.byte(i + 3) == '-' {
                 let end = find_bytes_from(input, b"-->", i + 4)
                 if end < n {
                     i = end + 3

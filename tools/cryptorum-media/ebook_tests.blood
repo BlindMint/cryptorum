@@ -318,3 +318,12 @@ test "docx converts cleanly to epub and text" {
     let parsed = read_epub(epub, "Fallback")?
     assert doc_to_plain_text(parsed).contains("Analytical engine notes.")
 }
+
+test "strip_html_to_text handles multi-byte UTF-8 immediately after short HTML tags" {
+    // Regression test: `<p>—` has byte i+4 inside the 3-byte UTF-8 em-dash.
+    let html_in = "<p>—Dialogue started.</p><p>“Quoted” text<!-- comment --> and <i>é</i>.</p>"
+    let plain = strip_html_to_text(html_in)
+    assert plain.contains("—Dialogue started.")
+    assert plain.contains("“Quoted” text and é.")
+    assert !plain.contains("comment")
+}
