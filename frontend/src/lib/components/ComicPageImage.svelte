@@ -107,7 +107,7 @@
 <style>
 	.comic-image { position: relative; flex-shrink: 0; min-width: 0; }
 	img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; }
-	.image-status { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 12px; color: var(--color-surface-text); font-size: 14px; text-align: center; }
+	.image-status { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 12px; direction: ltr; color: var(--color-surface-text); font-size: 14px; text-align: center; }
 	.error { background: var(--color-surface-base); }
 	button { padding: 8px 12px; border-radius: 6px; cursor: pointer; }
 </style>

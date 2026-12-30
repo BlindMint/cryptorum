@@ -23,6 +23,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"cryptorum/internal/comicarchive"
 	"cryptorum/internal/mediatool"
 )
 
@@ -463,6 +464,9 @@ func getCbzManifest(filePath string) (*cbzManifest, error) {
 
 	reader, err := zip.OpenReader(filePath)
 	if err != nil {
+		if comicarchive.SniffFormat(filePath) == "rar" {
+			return getCbrManifest(filePath)
+		}
 		return nil, err
 	}
 	defer reader.Close()
@@ -1017,6 +1021,10 @@ func serveCbzPage(w http.ResponseWriter, r *http.Request, filePath string, pageN
 
 	reader, err := zip.OpenReader(filePath)
 	if err != nil {
+		if comicarchive.SniffFormat(filePath) == "rar" {
+			serveCbrPageWithRequest(w, r, filePath, pageNum)
+			return
+		}
 		errorResponse(w, http.StatusInternalServerError, "Failed to open CBZ")
 		return
 	}
@@ -1090,7 +1098,7 @@ func cbrArchiveCommandsForFile(filePath string) []archiveCommand {
 	case ".cbt", ".tar":
 		return []archiveCommand{bsdtarCmd, sevenZipCmd}
 	default:
-		return []archiveCommand{unrarCmd, sevenZipCmd, bsdtarCmd}
+		return []archiveCommand{unrarCmd, bsdtarCmd, sevenZipCmd}
 	}
 }
 
@@ -1146,6 +1154,24 @@ func getCbrManifest(filePath string) (*cbzManifest, error) {
 	cbrManifestCache.RUnlock()
 	if cached != nil && cached.size == size && cached.modTime == modTime {
 		return cached, nil
+	}
+
+	sniffed := comicarchive.SniffFormat(filePath)
+	if sniffed == "zip" {
+		if zipEntries, zipErr := comicarchive.ListZIP(filePath); zipErr == nil && len(zipEntries) > 0 {
+			if manifest := buildManifestFromComicEntries(size, modTime, zipEntries); manifest != nil {
+				cacheCbrManifest(filePath, manifest)
+				return manifest, nil
+			}
+		}
+	}
+	if sniffed == "rar" || strings.EqualFold(filepath.Ext(filePath), ".cbr") {
+		if rarEntries, rarErr := comicarchive.ListRAR(filePath); rarErr == nil && len(rarEntries) > 0 {
+			if manifest := buildManifestFromComicEntries(size, modTime, rarEntries); manifest != nil {
+				cacheCbrManifest(filePath, manifest)
+				return manifest, nil
+			}
+		}
 	}
 
 	if isBloodNativeComicArchive(filePath) {
@@ -1207,6 +1233,33 @@ func getCbrManifest(filePath string) (*cbzManifest, error) {
 		lastErr = fmt.Errorf("no supported CBR extraction tool found; install unrar, 7z, or bsdtar")
 	}
 	return nil, lastErr
+}
+
+func buildManifestFromComicEntries(size, modTime int64, rawEntries []comicarchive.Entry) *cbzManifest {
+	entries := make([]cbzManifestEntry, 0, len(rawEntries))
+	for _, entry := range rawEntries {
+		name := entry.Name
+		if name == "" || strings.HasSuffix(name, "/") || strings.HasSuffix(name, "\\") ||
+			strings.Contains(name, "__MACOSX/") || strings.Contains(name, "__MACOSX\\") {
+			continue
+		}
+		base := filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+		if strings.HasPrefix(base, ".") {
+			continue
+		}
+		contentType := cbzContentType(filepath.Ext(name))
+		if contentType == "" {
+			continue
+		}
+		entries = append(entries, cbzManifestEntry{Name: name, ContentType: contentType})
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return naturalCompare(entries[i].Name, entries[j].Name) < 0
+	})
+	return &cbzManifest{size: size, modTime: modTime, entries: entries}
 }
 
 func isBloodNativeComicArchive(filePath string) bool {
@@ -1286,6 +1339,28 @@ func serveCbrPageWithRequest(w http.ResponseWriter, r *http.Request, filePath st
 	parentCtx := context.Background()
 	if r != nil {
 		parentCtx = r.Context()
+	}
+
+	sniffed := comicarchive.SniffFormat(filePath)
+	if sniffed == "zip" {
+		if data, extractErr := comicarchive.ReadZIPEntry(filePath, entry.Name, maxCbrPageBytes); extractErr == nil && len(data) > 0 {
+			w.Header().Set("Content-Type", entry.ContentType)
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			_, _ = w.Write(data)
+			return
+		}
+	}
+	if sniffed == "rar" || strings.EqualFold(filepath.Ext(filePath), ".cbr") {
+		if data, extractErr := comicarchive.ReadRAREntry(filePath, entry.Name, maxCbrPageBytes); extractErr == nil && len(data) > 0 {
+			w.Header().Set("Content-Type", entry.ContentType)
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			_, _ = w.Write(data)
+			return
+		}
 	}
 
 	if isBloodNativeComicArchive(filePath) {

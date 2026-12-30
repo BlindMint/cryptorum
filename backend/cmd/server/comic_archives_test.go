@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -11,8 +13,70 @@ import (
 	"testing"
 )
 
+func encodeTestRarVint(v uint64) []byte {
+	var out []byte
+	for {
+		b := byte(v & 0x7f)
+		v >>= 7
+		if v != 0 {
+			b |= 0x80
+		}
+		out = append(out, b)
+		if v == 0 {
+			break
+		}
+	}
+	return out
+}
+
+func makeTestRar5Block(blockType uint64, flags uint64, dataSize uint64, body []byte) []byte {
+	var header bytes.Buffer
+	header.Write(encodeTestRarVint(blockType))
+	header.Write(encodeTestRarVint(flags))
+	if flags&0x0002 != 0 {
+		header.Write(encodeTestRarVint(dataSize))
+	}
+	header.Write(body)
+	headerBytes := header.Bytes()
+	sizeField := encodeTestRarVint(uint64(len(headerBytes)))
+	var crcInput bytes.Buffer
+	crcInput.Write(sizeField)
+	crcInput.Write(headerBytes)
+	var out bytes.Buffer
+	var crcBuf [4]byte
+	binary.LittleEndian.PutUint32(crcBuf[:], crc32.ChecksumIEEE(crcInput.Bytes()))
+	out.Write(crcBuf[:])
+	out.Write(sizeField)
+	out.Write(headerBytes)
+	return out.Bytes()
+}
+
+func buildTestRar5Pages(pages []string) []byte {
+	var archive bytes.Buffer
+	archive.Write([]byte{0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00})
+	archive.Write(makeTestRar5Block(1, 0, 0, encodeTestRarVint(0)))
+	for _, name := range pages {
+		payload := []byte(name)
+		var body bytes.Buffer
+		body.Write(encodeTestRarVint(0x0004))
+		body.Write(encodeTestRarVint(uint64(len(payload))))
+		body.Write(encodeTestRarVint(0))
+		var dataCRC [4]byte
+		binary.LittleEndian.PutUint32(dataCRC[:], crc32.ChecksumIEEE(payload))
+		body.Write(dataCRC[:])
+		body.Write(encodeTestRarVint(0))
+		body.Write(encodeTestRarVint(1))
+		body.Write(encodeTestRarVint(uint64(len(name))))
+		body.WriteString(name)
+		archive.Write(makeTestRar5Block(2, 0x0002, uint64(len(payload)), body.Bytes()))
+		archive.Write(payload)
+	}
+	archive.Write(makeTestRar5Block(5, 0, 0, encodeTestRarVint(0)))
+	return archive.Bytes()
+}
+
 func TestComicArchivePages(t *testing.T) {
-	for _, format := range []string{"cbz", "cbt", "cb7"} {
+	for _, format := range []string{"cbz", "cbr", "cbt", "cb7"} {
 		t.Run(format, func(t *testing.T) {
 			dir := t.TempDir()
 			archive := filepath.Join(dir, "comic."+format)
@@ -31,6 +95,8 @@ func TestComicArchivePages(t *testing.T) {
 				if err := w.Close(); err != nil {
 					t.Fatal(err)
 				}
+			case "cbr":
+				data.Write(buildTestRar5Pages(pages))
 			case "cbt":
 				w := tar.NewWriter(&data)
 				for _, name := range pages {

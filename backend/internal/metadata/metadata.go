@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"cryptorum/internal/comicarchive"
 	"cryptorum/internal/coverprefs"
 	"cryptorum/internal/filenameinfo"
 	"cryptorum/internal/mediatool"
@@ -865,8 +866,19 @@ func extractCBXMetadata(ctx context.Context, filePath string, options ExtractOpt
 	}
 
 	ext := strings.ToLower(filepath.Ext(filePath))
+	archiveKind := ext
+	switch comicarchive.SniffFormat(filePath) {
+	case "zip":
+		archiveKind = ".cbz"
+	case "rar":
+		archiveKind = ".cbr"
+	case "7z":
+		archiveKind = ".cb7"
+	case "tar":
+		archiveKind = ".cbt"
+	}
 
-	switch ext {
+	switch archiveKind {
 	case ".cbz":
 		// ZIP archive
 		reader, err := zip.OpenReader(filePath)
@@ -935,23 +947,26 @@ func extractCBXMetadata(ctx context.Context, filePath string, options ExtractOpt
 			}
 			break
 		}
-		entries, command, err := listExternalComicArchive(filePath, ext)
+		entries, command, err := listExternalComicArchive(filePath, archiveKind)
 		if err == nil {
 			imageEntries := comicImageEntries(entries)
 			metadata.PageCount = len(imageEntries)
-			comicInfo := extractExternalComicInfo(filePath, ext, command, entries)
+			comicInfo := extractExternalComicInfo(filePath, archiveKind, command, entries)
 			applyComicInfoMetadata(metadata, comicInfo)
-			metadata.CoverData = extractBestExternalComicCover(filePath, ext, command, imageEntries, comicInfo, options)
+			metadata.CoverData = extractBestExternalComicCover(filePath, archiveKind, command, imageEntries, comicInfo, options)
 		}
 
 	case ".cbr":
-		entries, command, err := listExternalComicArchive(filePath, ext)
+		if extractNativeRARComicMetadata(filePath, metadata, options) {
+			break
+		}
+		entries, command, err := listExternalComicArchive(filePath, archiveKind)
 		if err == nil {
 			imageEntries := comicImageEntries(entries)
 			metadata.PageCount = len(imageEntries)
-			comicInfo := extractExternalComicInfo(filePath, ext, command, entries)
+			comicInfo := extractExternalComicInfo(filePath, archiveKind, command, entries)
 			applyComicInfoMetadata(metadata, comicInfo)
-			metadata.CoverData = extractBestExternalComicCover(filePath, ext, command, imageEntries, comicInfo, options)
+			metadata.CoverData = extractBestExternalComicCover(filePath, archiveKind, command, imageEntries, comicInfo, options)
 		}
 	}
 
@@ -1140,42 +1155,100 @@ func listExternalComicArchive(filePath, ext string) ([]comicArchiveEntry, comicA
 	return nil, comicArchiveCommand{}, lastErr
 }
 
-func externalComicArchiveCommands(ext string) []comicArchiveCommand {
-	commands := []comicArchiveCommand{}
-	if ext == ".cbr" {
-		commands = append(commands, comicArchiveCommand{
-			name: "unrar",
-			listArgs: func(filePath string) []string {
-				return []string{"lb", "-c-", "--", filePath}
-			},
-			extractArgs: func(filePath string, entryName string) []string {
-				return []string{"p", "-inul", "-c-", "--", filePath, entryName}
-			},
-		})
+func extractNativeRARComicMetadata(filePath string, metadata *BookMetadata, options ExtractOptions) bool {
+	rarEntries, err := comicarchive.ListRAR(filePath)
+	if err != nil || len(rarEntries) == 0 {
+		return false
 	}
 
-	commands = append(commands,
-		comicArchiveCommand{
-			name: "7z",
-			listArgs: func(filePath string) []string {
-				return []string{"l", "-slt", "--", filePath}
-			},
-			extractArgs: func(filePath string, entryName string) []string {
-				return []string{"x", "-so", "-bd", "-y", "--", filePath, entryName}
-			},
-		},
-		comicArchiveCommand{
-			name: "bsdtar",
-			listArgs: func(filePath string) []string {
-				return []string{"-tf", filePath}
-			},
-			extractArgs: func(filePath string, entryName string) []string {
-				return []string{"-xOf", filePath, "--", entryName}
-			},
-		},
-	)
+	entries := make([]comicArchiveEntry, 0, len(rarEntries))
+	comicInfoEntry := ""
+	for _, entry := range rarEntries {
+		if entry.Name == "" || isIgnoredArchiveEntryName(entry.Name) {
+			continue
+		}
+		if isImageFile(entry.Name) {
+			entries = append(entries, comicArchiveEntry{Name: entry.Name})
+		} else if comicInfoEntry == "" && strings.EqualFold(archiveEntryBaseName(entry.Name), "ComicInfo.xml") {
+			comicInfoEntry = entry.Name
+		}
+	}
 
-	return commands
+	imageEntries := comicImageEntries(entries)
+	if len(imageEntries) == 0 {
+		return false
+	}
+	metadata.PageCount = len(imageEntries)
+
+	var comicInfo comicInfoXML
+	if comicInfoEntry != "" {
+		if data, readErr := comicarchive.ReadRAREntry(filePath, comicInfoEntry, 2<<20); readErr == nil {
+			if xml.Unmarshal(data, &comicInfo) == nil {
+				applyComicInfoMetadata(metadata, comicInfo)
+			}
+		}
+	}
+
+	candidates := selectExternalComicCoverCandidates(imageEntries, comicInfo)
+	const maxCandidatesToProbe = 5
+	if len(candidates) > maxCandidatesToProbe {
+		candidates = candidates[:maxCandidatesToProbe]
+	}
+
+	wantNames := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		wantNames = append(wantNames, candidate.entry.Name)
+	}
+	extracted, _ := comicarchive.ReadRAREntries(filePath, wantNames, maxCoverExtractBytes)
+	for _, candidate := range candidates {
+		data, ok := extracted[candidate.entry.Name]
+		if !ok || !isRenderableCoverData(data) {
+			continue
+		}
+		if candidate.firstPageFallback {
+			metadata.CoverData = cropComicSpreadFallbackCover(data, options.ComicSpreadFallbackSide)
+		} else {
+			metadata.CoverData = data
+		}
+		break
+	}
+
+	return true
+}
+
+func externalComicArchiveCommands(ext string) []comicArchiveCommand {
+	unrarCmd := comicArchiveCommand{
+		name: "unrar",
+		listArgs: func(filePath string) []string {
+			return []string{"lb", "-c-", "--", filePath}
+		},
+		extractArgs: func(filePath string, entryName string) []string {
+			return []string{"p", "-inul", "-c-", "--", filePath, entryName}
+		},
+	}
+	sevenZipCmd := comicArchiveCommand{
+		name: "7z",
+		listArgs: func(filePath string) []string {
+			return []string{"l", "-slt", "--", filePath}
+		},
+		extractArgs: func(filePath string, entryName string) []string {
+			return []string{"x", "-so", "-bd", "-y", "--", filePath, entryName}
+		},
+	}
+	bsdtarCmd := comicArchiveCommand{
+		name: "bsdtar",
+		listArgs: func(filePath string) []string {
+			return []string{"-tf", filePath}
+		},
+		extractArgs: func(filePath string, entryName string) []string {
+			return []string{"-xOf", filePath, "--", entryName}
+		},
+	}
+
+	if ext == ".cbr" {
+		return []comicArchiveCommand{unrarCmd, bsdtarCmd, sevenZipCmd}
+	}
+	return []comicArchiveCommand{sevenZipCmd, bsdtarCmd}
 }
 
 func parseExternalComicArchiveList(toolName, output string) []comicArchiveEntry {
@@ -1438,7 +1511,12 @@ func archiveCoverNamePriority(name string) int {
 	case "thumbnail", "thumb":
 		return 20
 	default:
-		if strings.Contains(base, "frontcover") || strings.Contains(base, "front_cover") {
+		if strings.Contains(base, "back") || strings.Contains(base, "rear") ||
+			strings.Contains(base, "inside") || strings.Contains(base, "inner") ||
+			strings.Contains(base, "variant") {
+			return 100
+		}
+		if strings.Contains(base, "frontcover") || strings.Contains(base, "front_cover") || strings.Contains(base, "front-cover") {
 			return 10
 		}
 		if strings.Contains(base, "cover") {
