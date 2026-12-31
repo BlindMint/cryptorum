@@ -1,14 +1,44 @@
 import { defaultSvgThemeColor, themeSvgMarkup, isPngIconDataUrl } from '$lib/utils/custom-icons';
+import { lenientSearchMatch } from '$lib/utils/search';
 import tablerNames from '$lib/icons/tabler-outline.json';
+import lucideNames from '$lib/icons/lucide-outline.json';
+import phosphorNames from '$lib/icons/phosphor-regular.json';
+import mingcuteNames from '$lib/icons/mingcute-line.json';
+import remixNames from '$lib/icons/remix-line.json';
+import iconoirNames from '$lib/icons/iconoir-outline.json';
+import heroiconsNames from '$lib/icons/heroicons-outline.json';
+import featherNames from '$lib/icons/feather-outline.json';
+import gameIconsNames from '$lib/icons/game-icons-solid.json';
 
-export type LibraryIconSource = 'prime' | 'svg' | 'tabler' | 'custom' | 'image';
+export type SpriteIconSource =
+	| 'tabler'
+	| 'lucide'
+	| 'phosphor'
+	| 'mingcute'
+	| 'remix'
+	| 'iconoir'
+	| 'heroicons'
+	| 'feather'
+	| 'game-icons';
+
+export type BuiltinIconSource = 'prime' | 'svg' | SpriteIconSource;
+export type LibraryIconSource = BuiltinIconSource | 'custom' | 'image';
 
 export interface LibraryIconDefinition {
-	source: Exclude<LibraryIconSource, 'custom' | 'image'>;
+	source: BuiltinIconSource;
 	name: string;
 	label: string;
 	svg: string;
 	value: string;
+}
+
+export interface SpriteIconPack {
+	id: SpriteIconSource;
+	label: string;
+	spriteUrl: string;
+	viewBox: string;
+	icons: LibraryIconDefinition[];
+	byName: Map<string, LibraryIconDefinition>;
 }
 
 export interface ParsedLibraryIcon {
@@ -61,13 +91,51 @@ const SVG_LIBRARY_SPECS: Array<[string, string, string]> = [
 	['chef-hat', 'Chef Hat', '<path d="M17 21a1 1 0 0 0 1-1v-5.35c0-.457.316-.844.727-1.041a4 4 0 0 0-2.134-7.589 5 5 0 0 0-9.186 0 4 4 0 0 0-2.134 7.588c.411.198.727.585.727 1.041V20a1 1 0 0 0 1 1Z"/><path d="M6 17h12"/>']
 ];
 
-function makeIconDefinition(source: Exclude<LibraryIconSource, 'custom' | 'image'>, name: string, label: string, svg: string): LibraryIconDefinition {
+function formatIconLabel(name: string): string {
+	return name
+		.split('-')
+		.map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+		.join(' ');
+}
+
+function makeIconDefinition(
+	source: 'prime' | 'svg',
+	name: string,
+	label: string,
+	svg: string
+): LibraryIconDefinition {
 	return {
 		source,
 		name,
 		label,
 		svg: svgFrame(svg),
 		value: `${source}|${name}`
+	};
+}
+
+function createSpritePack(spec: {
+	id: SpriteIconSource;
+	label: string;
+	spriteUrl: string;
+	viewBox: string;
+	svgAttrs?: string;
+	names: string[];
+}): SpriteIconPack {
+	const attrs = spec.svgAttrs ? ` ${spec.svgAttrs}` : '';
+	const icons: LibraryIconDefinition[] = spec.names.map((name) => ({
+		source: spec.id,
+		name,
+		label: formatIconLabel(name),
+		value: `${spec.id}|${name}`,
+		svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${spec.viewBox}"${attrs} aria-hidden="true"><use href="${spec.spriteUrl}#${name}"/></svg>`
+	}));
+	return {
+		id: spec.id,
+		label: spec.label,
+		spriteUrl: spec.spriteUrl,
+		viewBox: spec.viewBox,
+		icons,
+		byName: new Map(icons.map((icon) => [icon.name, icon]))
 	};
 }
 
@@ -79,14 +147,205 @@ export const SVG_LIBRARY_ICONS: LibraryIconDefinition[] = SVG_LIBRARY_SPECS.map(
 	makeIconDefinition('svg', name, label, svg)
 );
 
-export const TABLER_LIBRARY_ICONS: LibraryIconDefinition[] = tablerNames.map(name => ({
-	source: 'tabler',
-	name,
-	label: name.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' '),
-	value: `tabler|${name}`,
-	svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><use href="/icons/tabler/outline.svg#${name}"/></svg>`
-}));
-const tablerIconsByName = new Map(TABLER_LIBRARY_ICONS.map(icon => [icon.name, icon]));
+// Modular sprite pack registry. Removing a pack only requires deleting its entry here,
+// its catalog JSON in src/lib/icons/, and its folder in static/icons/.
+export const SPRITE_ICON_PACKS: readonly SpriteIconPack[] = [
+	createSpritePack({
+		id: 'tabler',
+		label: 'Tabler',
+		spriteUrl: '/icons/tabler/outline.svg',
+		viewBox: '0 0 24 24',
+		svgAttrs: 'fill="none" stroke="currentColor" stroke-width="2"',
+		names: tablerNames
+	}),
+	createSpritePack({
+		id: 'lucide',
+		label: 'Lucide',
+		spriteUrl: '/icons/lucide/outline.svg',
+		viewBox: '0 0 24 24',
+		names: lucideNames
+	}),
+	createSpritePack({
+		id: 'phosphor',
+		label: 'Phosphor',
+		spriteUrl: '/icons/phosphor/regular.svg',
+		viewBox: '0 0 256 256',
+		names: phosphorNames
+	}),
+	createSpritePack({
+		id: 'mingcute',
+		label: 'MingCute',
+		spriteUrl: '/icons/mingcute/line.svg',
+		viewBox: '0 0 24 24',
+		names: mingcuteNames
+	}),
+	createSpritePack({
+		id: 'remix',
+		label: 'Remix',
+		spriteUrl: '/icons/remix/line.svg',
+		viewBox: '0 0 24 24',
+		names: remixNames
+	}),
+	createSpritePack({
+		id: 'iconoir',
+		label: 'Iconoir',
+		spriteUrl: '/icons/iconoir/outline.svg',
+		viewBox: '0 0 24 24',
+		names: iconoirNames
+	}),
+	createSpritePack({
+		id: 'heroicons',
+		label: 'Heroicons',
+		spriteUrl: '/icons/heroicons/outline.svg',
+		viewBox: '0 0 24 24',
+		names: heroiconsNames
+	}),
+	createSpritePack({
+		id: 'feather',
+		label: 'Feather',
+		spriteUrl: '/icons/feather/outline.svg',
+		viewBox: '0 0 24 24',
+		names: featherNames
+	}),
+	createSpritePack({
+		id: 'game-icons',
+		label: 'Game Icons',
+		spriteUrl: '/icons/game-icons/solid.svg',
+		viewBox: '0 0 512 512',
+		names: gameIconsNames
+	})
+];
+
+const spritePacksById = new Map<SpriteIconSource, SpriteIconPack>(
+	SPRITE_ICON_PACKS.map((pack) => [pack.id, pack])
+);
+
+export const TABLER_LIBRARY_ICONS: LibraryIconDefinition[] =
+	spritePacksById.get('tabler')?.icons ?? [];
+
+export const ICON_PACK_LABELS: Record<BuiltinIconSource, string> = {
+	prime: 'Prime',
+	svg: 'SVG',
+	tabler: 'Tabler',
+	lucide: 'Lucide',
+	phosphor: 'Phosphor',
+	mingcute: 'MingCute',
+	remix: 'Remix',
+	iconoir: 'Iconoir',
+	heroicons: 'Heroicons',
+	feather: 'Feather',
+	'game-icons': 'Game Icons'
+};
+
+export const ALL_LIBRARY_ICONS: LibraryIconDefinition[] = [
+	...PRIME_LIBRARY_ICONS,
+	...SVG_LIBRARY_ICONS,
+	...SPRITE_ICON_PACKS.flatMap((pack) => pack.icons)
+];
+
+export function isSpriteIconSource(source: string): source is SpriteIconSource {
+	return spritePacksById.has(source as SpriteIconSource);
+}
+
+export function getIconsForSource(source: BuiltinIconSource): LibraryIconDefinition[] {
+	if (source === 'prime') return PRIME_LIBRARY_ICONS;
+	if (source === 'svg') return SVG_LIBRARY_ICONS;
+	return spritePacksById.get(source)?.icons ?? [];
+}
+
+interface IndexedIcon {
+	icon: LibraryIconDefinition;
+	nameLower: string;
+	labelLower: string;
+	haystack: string;
+}
+
+const iconIndexCache = new WeakMap<ReadonlyArray<LibraryIconDefinition>, IndexedIcon[]>();
+
+function getIndexedIcons(icons: ReadonlyArray<LibraryIconDefinition>): IndexedIcon[] {
+	let indexed = iconIndexCache.get(icons);
+	if (!indexed) {
+		indexed = icons.map((icon) => {
+			const nameLower = icon.name.toLowerCase();
+			const labelLower = icon.label.toLowerCase();
+			const packLower = ICON_PACK_LABELS[icon.source].toLowerCase();
+			return {
+				icon,
+				nameLower,
+				labelLower,
+				haystack: `${nameLower} ${labelLower} ${packLower}`
+			};
+		});
+		iconIndexCache.set(icons, indexed);
+	}
+	return indexed;
+}
+
+/**
+ * Fast, ranked search across icon catalogs (scales cleanly to 19,000+ icons).
+ * Exact matches rank first, then prefix matches, then substring/multi-token matches,
+ * with a fuzzy fallback for typos when direct matches are sparse.
+ */
+export function searchLibraryIcons(
+	icons: ReadonlyArray<LibraryIconDefinition>,
+	rawQuery: string
+): LibraryIconDefinition[] {
+	const trimmed = rawQuery.trim().toLowerCase();
+	if (!trimmed) return icons as LibraryIconDefinition[];
+
+	const tokens = trimmed.split(/[\s_-]+/).filter(Boolean);
+	const indexed = getIndexedIcons(icons);
+
+	const exact: LibraryIconDefinition[] = [];
+	const prefix: LibraryIconDefinition[] = [];
+	const contains: LibraryIconDefinition[] = [];
+	const unmatched: IndexedIcon[] = [];
+
+	for (let i = 0; i < indexed.length; i++) {
+		const entry = indexed[i];
+		const { nameLower, labelLower, haystack, icon } = entry;
+		if (nameLower === trimmed || labelLower === trimmed) {
+			exact.push(icon);
+			continue;
+		}
+		if (nameLower.startsWith(trimmed) || labelLower.startsWith(trimmed)) {
+			prefix.push(icon);
+			continue;
+		}
+		let allTokensMatch = true;
+		for (let t = 0; t < tokens.length; t++) {
+			if (!haystack.includes(tokens[t])) {
+				allTokensMatch = false;
+				break;
+			}
+		}
+		if (allTokensMatch) {
+			contains.push(icon);
+		} else {
+			unmatched.push(entry);
+		}
+	}
+
+	prefix.sort((a, b) => a.name.length - b.name.length);
+	contains.sort((a, b) => a.name.length - b.name.length);
+
+	const directCount = exact.length + prefix.length + contains.length;
+	if (directCount >= 40 || trimmed.length < 3) {
+		return [...exact, ...prefix, ...contains];
+	}
+
+	// Fuzzy fallback for typos when direct substring hits are sparse
+	const fuzzy: LibraryIconDefinition[] = [];
+	for (let i = 0; i < unmatched.length; i++) {
+		const entry = unmatched[i];
+		if (lenientSearchMatch(trimmed, `${entry.nameLower} ${entry.labelLower}`)) {
+			fuzzy.push(entry.icon);
+		}
+	}
+	fuzzy.sort((a, b) => a.name.length - b.name.length);
+
+	return [...exact, ...prefix, ...contains, ...fuzzy];
+}
 
 const ALLOWED_SVG_TAGS = new Set([
 	'svg', 'g', 'path', 'circle', 'ellipse', 'rect', 'line', 'polyline', 'polygon',
@@ -264,9 +523,18 @@ export function parseLibraryIcon(value: string | null | undefined): ParsedLibrar
 			const rawSvg = decodeURIComponent(customMatch[2]);
 			const useThemeColor = customMatch[3] ? customMatch[3] === 'theme' : defaultSvgThemeColor(rawSvg);
 			const safeSvg = sanitizeSvgMarkup(rawSvg);
-			return { source: 'custom', name, label: name, rawSvg, useThemeColor,
-				svg: useThemeColor ? themeSvgMarkup(safeSvg) : safeSvg, value: trimmed };
-		} catch { return null; }
+			return {
+				source: 'custom',
+				name,
+				label: name,
+				rawSvg,
+				useThemeColor,
+				svg: useThemeColor ? themeSvgMarkup(safeSvg) : safeSvg,
+				value: trimmed
+			};
+		} catch {
+			return null;
+		}
 	}
 	const imageMatch = /^image\|([^|]+)\|(.+)$/.exec(trimmed);
 	if (imageMatch) {
@@ -274,30 +542,38 @@ export function parseLibraryIcon(value: string | null | undefined): ParsedLibrar
 			const name = decodeURIComponent(imageMatch[1]);
 			const imageDataUrl = imageMatch[2];
 			if (!isPngIconDataUrl(imageDataUrl)) return null;
-			return { source: 'image', name, label: name, imageDataUrl, value: trimmed,
-				svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><image href="${imageDataUrl}" width="24" height="24" preserveAspectRatio="xMidYMid meet"/></svg>` };
-		} catch { return null; }
+			return {
+				source: 'image',
+				name,
+				label: name,
+				imageDataUrl,
+				value: trimmed,
+				svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><image href="${imageDataUrl}" width="24" height="24" preserveAspectRatio="xMidYMid meet"/></svg>`
+			};
+		} catch {
+			return null;
+		}
 	}
 
-	const normalized = /^([a-z]+)\|(.+)$/.exec(trimmed);
+	const normalized = /^([a-z0-9-]+)\|(.+)$/.exec(trimmed);
 	if (normalized) {
-		const source = normalized[1] as LibraryIconSource;
+		const source = normalized[1];
 		const name = normalized[2];
-		if (source === 'tabler') {
-			const icon = tablerIconsByName.get(name);
-			return icon ? { ...icon } : { source: 'tabler', name, label: name, svg: '', value: trimmed };
+		if (isSpriteIconSource(source)) {
+			const icon = spritePacksById.get(source)?.byName.get(name);
+			return icon ? { ...icon } : { source, name, label: name, svg: '', value: trimmed };
 		}
 		if (source === 'prime') {
-			const icon = PRIME_LIBRARY_ICONS.find(item => item.name === name);
+			const icon = PRIME_LIBRARY_ICONS.find((item) => item.name === name);
 			return icon ? { ...icon } : { source: 'prime', name, label: name, svg: '', value: trimmed };
 		}
 		if (source === 'svg') {
-			const icon = SVG_LIBRARY_ICONS.find(item => item.name === name);
+			const icon = SVG_LIBRARY_ICONS.find((item) => item.name === name);
 			return icon ? { ...icon } : { source: 'svg', name, label: name, svg: '', value: trimmed };
 		}
 	}
 
-	const prime = PRIME_LIBRARY_ICONS.find(item => item.name === trimmed);
+	const prime = PRIME_LIBRARY_ICONS.find((item) => item.name === trimmed);
 	if (prime) return { ...prime };
 
 	return {
@@ -314,5 +590,5 @@ export function iconButtonLabel(icon: string | null | undefined): string {
 	if (!parsed) return '';
 	if (parsed.source === 'custom') return `Custom SVG: ${parsed.name}`;
 	if (parsed.source === 'image') return `PNG: ${parsed.name}`;
-	return `${parsed.source === 'tabler' ? 'Tabler' : parsed.source === 'svg' ? 'SVG' : 'Prime'}: ${parsed.name}`;
+	return `${ICON_PACK_LABELS[parsed.source]}: ${parsed.name}`;
 }

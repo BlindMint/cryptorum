@@ -1,27 +1,111 @@
-import sprite from '../../../static/icons/tabler/outline.svg?raw';
+import tablerSprite from '../../../static/icons/tabler/outline.svg?raw';
+import lucideSprite from '../../../static/icons/lucide/outline.svg?raw';
+import phosphorSprite from '../../../static/icons/phosphor/regular.svg?raw';
+import mingcuteSprite from '../../../static/icons/mingcute/line.svg?raw';
+import remixSprite from '../../../static/icons/remix/line.svg?raw';
+import iconoirSprite from '../../../static/icons/iconoir/outline.svg?raw';
+import heroiconsSprite from '../../../static/icons/heroicons/outline.svg?raw';
+import featherSprite from '../../../static/icons/feather/outline.svg?raw';
+import gameIconsSprite from '../../../static/icons/game-icons/solid.svg?raw';
 import { describe, expect, it } from 'vitest';
-import { TABLER_LIBRARY_ICONS, parseLibraryIcon, iconButtonLabel, sanitizeSvgMarkup, serializeCustomLibraryIcon } from './library-icons';
+import {
+	ALL_LIBRARY_ICONS,
+	SPRITE_ICON_PACKS,
+	TABLER_LIBRARY_ICONS,
+	iconButtonLabel,
+	parseLibraryIcon,
+	sanitizeSvgMarkup,
+	searchLibraryIcons,
+	serializeCustomLibraryIcon,
+	type SpriteIconSource
+} from './library-icons';
 
-describe('Tabler library icons', () => {
-	it('matches the complete local outline sprite and preserves currentColor', () => {
-		const symbols = new Set([...sprite.matchAll(/<symbol id="([^"]+)"/g)].map(match => match[1]));
-		expect(TABLER_LIBRARY_ICONS.length).toBe(5233);
-		expect(symbols.size).toBe(TABLER_LIBRARY_ICONS.length);
-		for (const icon of TABLER_LIBRARY_ICONS) {
-			expect(symbols.has(icon.name)).toBe(true);
-			expect(icon.svg).toContain(`/icons/tabler/outline.svg#${icon.name}`);
+const SPRITES_BY_PACK: Record<SpriteIconSource, string> = {
+	tabler: tablerSprite,
+	lucide: lucideSprite,
+	phosphor: phosphorSprite,
+	mingcute: mingcuteSprite,
+	remix: remixSprite,
+	iconoir: iconoirSprite,
+	heroicons: heroiconsSprite,
+	feather: featherSprite,
+	'game-icons': gameIconsSprite
+};
+
+describe('Library icon packs', () => {
+	it('matches every local sprite symbol 1:1 and preserves currentColor', () => {
+		expect(SPRITE_ICON_PACKS.map((p) => p.id)).toEqual([
+			'tabler',
+			'lucide',
+			'phosphor',
+			'mingcute',
+			'remix',
+			'iconoir',
+			'heroicons',
+			'feather',
+			'game-icons'
+		]);
+
+		for (const pack of SPRITE_ICON_PACKS) {
+			const sprite = SPRITES_BY_PACK[pack.id];
+			const symbols = new Set([...sprite.matchAll(/<symbol id="([^"]+)"/g)].map((m) => m[1]));
+
+			expect(pack.icons.length).toBeGreaterThan(200);
+			expect(symbols.size).toBe(pack.icons.length);
+			for (const icon of pack.icons) {
+				expect(symbols.has(icon.name)).toBe(true);
+				expect(icon.svg).toContain(`${pack.spriteUrl}#${icon.name}`);
+			}
+			expect(sprite).toContain('currentColor');
+			expect(sprite).not.toMatch(/<script|javascript:/i);
 		}
-		expect(sprite).toContain('stroke="currentColor"');
+		expect(TABLER_LIBRARY_ICONS.length).toBe(5233);
 	});
 
-	it('restores compact saved values and describes their source', () => {
-		const icon = parseLibraryIcon('tabler|books');
-		expect(icon?.source).toBe('tabler');
-		expect(icon?.label).toBe('Books');
-		expect(icon?.svg).toContain('<use href="/icons/tabler/outline.svg#books"');
+	it('restores compact saved values across all packs including hyphenated IDs', () => {
+		const tabler = parseLibraryIcon('tabler|books');
+		expect(tabler?.source).toBe('tabler');
+		expect(tabler?.label).toBe('Books');
+		expect(tabler?.svg).toContain('<use href="/icons/tabler/outline.svg#books"');
 		expect(iconButtonLabel('tabler|books')).toBe('Tabler: books');
+
+		const lucide = parseLibraryIcon('lucide|swords');
+		expect(lucide?.source).toBe('lucide');
+		expect(lucide?.svg).toContain('<use href="/icons/lucide/outline.svg#swords"');
+		expect(iconButtonLabel('lucide|swords')).toBe('Lucide: swords');
+
+		const gameIcon = parseLibraryIcon('game-icons|dragon-head');
+		expect(gameIcon?.source).toBe('game-icons');
+		expect(gameIcon?.label).toBe('Dragon Head');
+		expect(gameIcon?.svg).toContain('viewBox="0 0 512 512"');
+		expect(gameIcon?.svg).toContain('<use href="/icons/game-icons/solid.svg#dragon-head"');
+		expect(iconButtonLabel('game-icons|dragon-head')).toBe('Game Icons: dragon-head');
+
+		const phosphor = parseLibraryIcon('phosphor|acorn');
+		expect(phosphor?.source).toBe('phosphor');
+		expect(phosphor?.svg).toContain('viewBox="0 0 256 256"');
+		expect(iconButtonLabel('phosphor|acorn')).toBe('Phosphor: acorn');
+
 		expect(parseLibraryIcon('tabler|unknown-or-removed')?.svg).toBe('');
+		expect(parseLibraryIcon('game-icons|unknown-or-removed')?.svg).toBe('');
 		expect(parseLibraryIcon('tabler|"><script>bad</script>')?.svg).toBe('');
+	});
+
+	it('ranks exact, prefix, substring, and typo matches across all packs', () => {
+		const bookMatches = searchLibraryIcons(ALL_LIBRARY_ICONS, 'book');
+		expect(bookMatches.length).toBeGreaterThan(20);
+		expect(bookMatches[0].name).toBe('book');
+		const firstEightSources = new Set(bookMatches.slice(0, 8).map((icon) => icon.source));
+		expect(firstEightSources.size).toBeGreaterThan(3);
+
+		// Multi-token search including pack name
+		const gameDragon = searchLibraryIcons(ALL_LIBRARY_ICONS, 'dragon game');
+		expect(gameDragon.length).toBeGreaterThan(0);
+		expect(gameDragon.every((icon) => icon.source === 'game-icons')).toBe(true);
+
+		// Typo fallback
+		const typoHits = searchLibraryIcons(ALL_LIBRARY_ICONS, 'drgaon');
+		expect(typoHits.some((icon) => icon.name.includes('dragon'))).toBe(true);
 	});
 
 	it('keeps legacy and custom icons working', () => {

@@ -17,7 +17,7 @@ const staticAssets = files.filter(
 		!asset.endsWith('.map') &&
 		!asset.endsWith('.md') &&
 		!asset.endsWith('/LICENSE') &&
-		!asset.startsWith('/icons/tabler/') &&
+		!/^\/icons\/[^/]+\//.test(asset) &&
 		!asset.startsWith('/fonts/')
 );
 

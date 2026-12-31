@@ -1,18 +1,23 @@
 <script lang="ts">
 	import {
+		ALL_LIBRARY_ICONS,
+		ICON_PACK_LABELS,
 		PRIME_LIBRARY_ICONS,
-		SVG_LIBRARY_ICONS,
-		TABLER_LIBRARY_ICONS,
+		SPRITE_ICON_PACKS,
+		getIconsForSource,
+		isSpriteIconSource,
 		parseLibraryIcon,
 		sanitizeSvgMarkup,
+		searchLibraryIcons,
 		serializeCustomLibraryIcon,
 		serializePngLibraryIcon,
+		type BuiltinIconSource,
+		type LibraryIconDefinition,
 		type ParsedLibraryIcon
 	} from '$lib/utils/library-icons';
 	import { defaultSvgThemeColor, themeSvgMarkup, readPngIcon } from '$lib/utils/custom-icons';
-	import { lenientSearchMatch } from '$lib/utils/search';
 
-	type IconTab = 'prime' | 'svg' | 'tabler';
+	type IconTab = 'all' | BuiltinIconSource;
 
 	interface Props {
 		open: boolean;
@@ -28,17 +33,35 @@
 		onClose
 	}: Props = $props();
 
-	let activeTab = $state<IconTab>('prime');
-	let primeSearch = $state('');
-	let svgSearch = $state('');
-	let tablerSearch = $state('');
-	let tablerPage = $state(0);
-	const TABLER_PAGE_SIZE = 88;
+	const PAGE_SIZE = 88;
+
+	let activeTab = $state<IconTab>('all');
+	let searchQuery = $state('');
+	let page = $state(0);
+
 	const selected = $derived(parseLibraryIcon(selectedIcon));
-	const filteredTablerIcons = $derived(TABLER_LIBRARY_ICONS.filter(icon => !tablerSearch.trim() || lenientSearchMatch(tablerSearch.trim(), `${icon.name} ${icon.label}`)));
-	const tablerPages = $derived(Math.max(1, Math.ceil(filteredTablerIcons.length / TABLER_PAGE_SIZE)));
-	const tablerCurrentPage = $derived(Math.min(tablerPage, tablerPages - 1));
-	const visibleTablerIcons = $derived(filteredTablerIcons.slice(tablerCurrentPage * TABLER_PAGE_SIZE, (tablerCurrentPage + 1) * TABLER_PAGE_SIZE));
+
+	const activeSourceIcons = $derived.by((): LibraryIconDefinition[] => {
+		if (activeTab === 'all') return ALL_LIBRARY_ICONS;
+		return getIconsForSource(activeTab);
+	});
+
+	const filteredIcons = $derived(searchLibraryIcons(activeSourceIcons, searchQuery));
+	const totalPages = $derived(Math.max(1, Math.ceil(filteredIcons.length / PAGE_SIZE)));
+	const currentPage = $derived(Math.min(page, totalPages - 1));
+	const visibleIcons = $derived(
+		filteredIcons.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
+	);
+
+	const searchPlaceholder = $derived.by(() => {
+		if (activeTab === 'all') {
+			return `Search all ${ALL_LIBRARY_ICONS.length.toLocaleString()} icons across every library`;
+		}
+		if (activeTab === 'prime') return 'Search Prime Icons';
+		if (activeTab === 'svg') return 'Search SVG Library';
+		return `Search ${ICON_PACK_LABELS[activeTab]} icons`;
+	});
+
 	let showCustomEditor = $state(false);
 	let customName = $state('');
 	let customSvg = $state('');
@@ -48,21 +71,29 @@
 	let pngLoading = $state(false);
 	let pngError = $state('');
 	let pngLoadToken = 0;
+
 	const effectiveThemeColor = $derived(customUseThemeColor ?? defaultSvgThemeColor(customSvg));
-	const customPreview = $derived(customFormat === 'png'
-		? customPng ? parseLibraryIcon(serializePngLibraryIcon(customName || 'PNG', customPng))?.svg ?? '' : ''
-		: effectiveThemeColor ? themeSvgMarkup(sanitizeSvgMarkup(customSvg)) : sanitizeSvgMarkup(customSvg));
+	const customPreview = $derived(
+		customFormat === 'png'
+			? customPng
+				? (parseLibraryIcon(serializePngLibraryIcon(customName || 'PNG', customPng))?.svg ?? '')
+				: ''
+			: effectiveThemeColor
+				? themeSvgMarkup(sanitizeSvgMarkup(customSvg))
+				: sanitizeSvgMarkup(customSvg)
+	);
 
 	function populateCustomEditor(current: ParsedLibraryIcon | null) {
 		pngLoadToken++;
 		pngLoading = false;
 		pngError = '';
 		customName = current?.source === 'custom' || current?.source === 'image' ? current.name : '';
-		customSvg = current?.source === 'custom' ? current.rawSvg ?? current.svg : '';
-		customUseThemeColor = current?.source === 'custom' ? current.useThemeColor ?? null : null;
+		customSvg = current?.source === 'custom' ? (current.rawSvg ?? current.svg) : '';
+		customUseThemeColor = current?.source === 'custom' ? (current.useThemeColor ?? null) : null;
 		customFormat = current?.source === 'image' ? 'png' : 'svg';
 		customPng = current?.imageDataUrl ?? '';
 	}
+
 	async function uploadPng(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
 		const file = input.files?.[0];
@@ -76,11 +107,18 @@
 			customPng = dataUrl;
 			if (!customName.trim()) customName = file.name.replace(/\.png$/i, '');
 		} catch (error) {
-			if (token === pngLoadToken) pngError = error instanceof Error ? error.message : 'Could not load this PNG.';
+			if (token === pngLoadToken) {
+				pngError = error instanceof Error ? error.message : 'Could not load this PNG.';
+			}
 		} finally {
 			if (token === pngLoadToken) pngLoading = false;
 			input.value = '';
 		}
+	}
+
+	function selectTab(tab: IconTab) {
+		activeTab = tab;
+		page = 0;
 	}
 
 	function closePicker() {
@@ -94,22 +132,6 @@
 
 	function isSelected(value: string): boolean {
 		return selected?.value === value;
-	}
-
-	function filteredPrimeIcons() {
-		if (!primeSearch.trim()) return PRIME_LIBRARY_ICONS;
-		const query = primeSearch.trim();
-		return PRIME_LIBRARY_ICONS.filter(icon =>
-			lenientSearchMatch(query, `${icon.name} ${icon.label}`)
-		);
-	}
-
-	function filteredSvgIcons() {
-		if (!svgSearch.trim()) return SVG_LIBRARY_ICONS;
-		const query = svgSearch.trim();
-		return SVG_LIBRARY_ICONS.filter(icon =>
-			lenientSearchMatch(query, `${icon.name} ${icon.label}`)
-		);
 	}
 
 	function addCustomIcon() {
@@ -132,15 +154,21 @@
 	$effect(() => {
 		if (!open) return;
 		const current = parseLibraryIcon(selectedIcon);
-		if (current?.source === 'tabler') {
-			activeTab = 'tabler';
-			const index = TABLER_LIBRARY_ICONS.findIndex(icon => icon.value === current.value);
-			tablerSearch = '';
-			tablerPage = Math.max(0, Math.floor(index / TABLER_PAGE_SIZE));
+		searchQuery = '';
+		if (current && isSpriteIconSource(current.source)) {
+			activeTab = current.source;
+			const packIcons = getIconsForSource(current.source);
+			const index = packIcons.findIndex((icon) => icon.value === current.value);
+			page = Math.max(0, Math.floor(index / PAGE_SIZE));
 		} else if (current?.source === 'svg' || current?.source === 'custom' || current?.source === 'image') {
 			activeTab = 'svg';
-		} else {
+			page = 0;
+		} else if (current?.source === 'prime' && current.svg) {
 			activeTab = 'prime';
+			page = 0;
+		} else {
+			activeTab = 'all';
+			page = 0;
 		}
 		showCustomEditor = current?.source === 'custom' || current?.source === 'image';
 		populateCustomEditor(current);
@@ -153,7 +181,9 @@
 		role="dialog"
 		aria-modal="true"
 		tabindex="0"
-		onkeydown={(e) => { if (e.key === 'Escape') closePicker(); }}
+		onkeydown={(e) => {
+			if (e.key === 'Escape') closePicker();
+		}}
 	>
 		<button
 			type="button"
@@ -167,13 +197,13 @@
 				<div class="flex items-center gap-3">
 					<div class="flex h-10 w-10 items-center justify-center rounded-md bg-[var(--color-primary-500)]/20 text-[var(--color-primary-400)]">
 						<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-							<path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.573-1.066z"/>
-							<path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"/>
+							<path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.573-1.066z" />
+							<path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" />
 						</svg>
 					</div>
 					<div>
 						<h2 class="text-lg font-semibold text-[var(--color-surface-text)]">Choose an icon</h2>
-						<p class="text-sm text-[var(--color-surface-text-muted)]">Pick from the built-in sets or add your own SVG or PNG</p>
+						<p class="text-sm text-[var(--color-surface-text-muted)]">Search across all icon sets, browse individual libraries, or add your own SVG or PNG</p>
 					</div>
 				</div>
 
@@ -192,108 +222,105 @@
 
 			<div class="flex min-h-0 flex-1 flex-col overflow-hidden">
 				<div class="border-b border-[var(--color-surface-border)] px-4 sm:px-6">
-					<div class="flex gap-2 overflow-x-auto">
+					<div class="flex gap-1 overflow-x-auto" role="tablist" aria-label="Icon libraries">
 						<button
 							type="button"
-							onclick={() => activeTab = 'prime'}
-							class="library-icon-tab inline-flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors {activeTab === 'prime' ? 'active text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
+							role="tab"
+							aria-selected={activeTab === 'all'}
+							onclick={() => selectTab('all')}
+							class="library-icon-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3.5 py-3 text-sm font-medium transition-colors {activeTab === 'all' ? 'active text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
 						>
 							<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-								<path d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+								<circle cx="11" cy="11" r="7"></circle>
+								<path d="m20 20-3.5-3.5"></path>
 							</svg>
-							Prime Icons
+							All
 						</button>
 						<button
 							type="button"
-							onclick={() => activeTab = 'svg'}
-							class="library-icon-tab inline-flex items-center gap-2 px-4 py-3 text-sm font-medium transition-colors {activeTab === 'svg' ? 'active text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
+							role="tab"
+							aria-selected={activeTab === 'prime'}
+							onclick={() => selectTab('prime')}
+							class="library-icon-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3.5 py-3 text-sm font-medium transition-colors {activeTab === 'prime' ? 'active text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
 						>
-							<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-								<path d="M4 4h16v16H4z"></path>
-								<path d="M8 4v16"></path>
-								<path d="M4 8h16"></path>
-							</svg>
+							Prime
+							<span class="text-[11px] opacity-65">{PRIME_LIBRARY_ICONS.length}</span>
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={activeTab === 'svg'}
+							onclick={() => selectTab('svg')}
+							class="library-icon-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3.5 py-3 text-sm font-medium transition-colors {activeTab === 'svg' ? 'active text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
+						>
 							SVG & PNG
 						</button>
-						<button type="button" onclick={() => activeTab = 'tabler'} aria-pressed={activeTab === 'tabler'}
-							class="library-icon-tab inline-flex shrink-0 items-center gap-2 px-4 py-3 text-sm font-medium transition-colors {activeTab === 'tabler' ? 'active text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}">Tabler</button>
+						{#each SPRITE_ICON_PACKS as pack (pack.id)}
+							<button
+								type="button"
+								role="tab"
+								aria-selected={activeTab === pack.id}
+								onclick={() => selectTab(pack.id)}
+								class="library-icon-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3.5 py-3 text-sm font-medium transition-colors {activeTab === pack.id ? 'active text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
+							>
+								{pack.label}
+								<span class="text-[11px] opacity-65">{pack.icons.length.toLocaleString()}</span>
+							</button>
+						{/each}
 					</div>
 				</div>
 
 				<div class="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
-					{#if activeTab === 'prime'}
-						<div class="space-y-4">
-							<div class="relative max-w-xl">
+					<div class="space-y-4">
+						<div class="flex flex-wrap items-center justify-between gap-3">
+							<div class="relative min-w-[240px] flex-1 max-w-xl">
 								<svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-surface-text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 									<circle cx="11" cy="11" r="7"></circle>
 									<path d="m20 20-3.5-3.5"></path>
 								</svg>
 								<input
-									type="text"
-									bind:value={primeSearch}
-									placeholder="Search Prime Icons"
+									type="search"
+									bind:value={searchQuery}
+									oninput={() => (page = 0)}
+									aria-label={searchPlaceholder}
+									placeholder={searchPlaceholder}
 									class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] py-2 pl-10 pr-3 text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
 								/>
 							</div>
 
-							<div class="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-3">
-								{#each filteredPrimeIcons() as icon}
-									<button
-										type="button"
-										onclick={() => chooseIcon(icon.value)}
-										class="flex min-h-[92px] flex-col items-center justify-center gap-2 rounded-lg border p-3 text-center transition-colors {isSelected(icon.value) ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10 text-[var(--color-primary-400)]' : 'border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-overlay)]'}"
-										title={icon.label}
-									>
-										<div class="library-icon-picker-svg flex h-8 w-8 items-center justify-center">
-											{@html icon.svg}
+							{#if filteredIcons.length > PAGE_SIZE || activeTab === 'all' || isSpriteIconSource(activeTab)}
+								<div class="flex flex-wrap items-center gap-3 text-sm text-[var(--color-surface-text-muted)]">
+									<span aria-live="polite">
+										{filteredIcons.length.toLocaleString()} {filteredIcons.length === 1 ? 'icon' : 'icons'}
+										{#if totalPages > 1}
+											· Page {currentPage + 1} of {totalPages}
+										{/if}
+									</span>
+									{#if totalPages > 1}
+										<div class="flex gap-2">
+											<button
+												type="button"
+												disabled={currentPage === 0}
+												onclick={() => (page = currentPage - 1)}
+												class="rounded-md border border-[var(--color-surface-border)] px-3 py-1.5 text-sm hover:bg-[var(--color-surface-base)] disabled:opacity-40"
+											>
+												Previous
+											</button>
+											<button
+												type="button"
+												disabled={currentPage >= totalPages - 1}
+												onclick={() => (page = currentPage + 1)}
+												class="rounded-md border border-[var(--color-surface-border)] px-3 py-1.5 text-sm hover:bg-[var(--color-surface-base)] disabled:opacity-40"
+											>
+												Next
+											</button>
 										</div>
-										<div class="text-[11px] leading-tight">{icon.label}</div>
-									</button>
-								{/each}
-							</div>
-						</div>
-					{:else if activeTab === 'tabler'}
-						<div class="space-y-4">
-							<input type="search" bind:value={tablerSearch} oninput={() => tablerPage = 0}
-								aria-label="Search Tabler icons" placeholder="Search Tabler icons"
-								class="w-full max-w-xl rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]" />
-							<div class="flex flex-wrap items-center justify-between gap-3 text-sm text-[var(--color-surface-text-muted)]">
-								<span aria-live="polite">{filteredTablerIcons.length} icons · Page {tablerCurrentPage + 1} of {tablerPages}</span>
-								<div class="flex gap-2">
-									<button type="button" disabled={tablerCurrentPage === 0} onclick={() => tablerPage = tablerCurrentPage - 1}
-										class="rounded-md border border-[var(--color-surface-border)] px-3 py-2 hover:bg-[var(--color-surface-base)] disabled:opacity-40">Previous</button>
-									<button type="button" disabled={tablerCurrentPage >= tablerPages - 1} onclick={() => tablerPage = tablerCurrentPage + 1}
-										class="rounded-md border border-[var(--color-surface-border)] px-3 py-2 hover:bg-[var(--color-surface-base)] disabled:opacity-40">Next</button>
+									{/if}
 								</div>
-							</div>
-							<div class="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-3">
-								{#each visibleTablerIcons as icon (icon.name)}
-									<button type="button" onclick={() => chooseIcon(icon.value)} aria-pressed={isSelected(icon.value)}
-										class="flex min-h-[92px] flex-col items-center justify-center gap-2 rounded-lg border p-3 text-center transition-colors {isSelected(icon.value) ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10 text-[var(--color-primary-400)]' : 'border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-overlay)]'}"
-										title={icon.label}>
-										<div class="library-icon-picker-svg flex h-8 w-8 items-center justify-center">{@html icon.svg}</div>
-										<div class="text-[11px] leading-tight">{icon.label}</div>
-									</button>
-								{:else}
-									<p class="col-span-full text-sm text-[var(--color-surface-text-muted)]">No matching icons.</p>
-								{/each}
-							</div>
+							{/if}
 						</div>
-					{:else}
-						<div class="space-y-4">
-							<div class="relative max-w-xl">
-								<svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-surface-text-muted)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									<circle cx="11" cy="11" r="7"></circle>
-									<path d="m20 20-3.5-3.5"></path>
-								</svg>
-								<input
-									type="text"
-									bind:value={svgSearch}
-									placeholder="Search SVG Library"
-									class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] py-2 pl-10 pr-3 text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-								/>
-							</div>
 
+						{#if activeTab === 'svg'}
 							<div class="flex flex-wrap items-center gap-2">
 								<button
 									type="button"
@@ -314,8 +341,8 @@
 							{#if showCustomEditor}
 								<div class="space-y-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-4">
 									<div class="flex gap-2" role="group" aria-label="Custom icon format">
-										<button type="button" aria-pressed={customFormat === 'svg'} onclick={() => customFormat = 'svg'} class="format-choice">SVG</button>
-										<button type="button" aria-pressed={customFormat === 'png'} onclick={() => customFormat = 'png'} class="format-choice">PNG</button>
+										<button type="button" aria-pressed={customFormat === 'svg'} onclick={() => (customFormat = 'svg')} class="format-choice">SVG</button>
+										<button type="button" aria-pressed={customFormat === 'png'} onclick={() => (customFormat = 'png')} class="format-choice">PNG</button>
 									</div>
 									<div class="grid gap-4 sm:grid-cols-2">
 										<div>
@@ -330,27 +357,36 @@
 										</div>
 										<div>
 											{#if customFormat === 'svg'}
-											<label class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]" for="custom-icon-svg">SVG markup</label>
-											<textarea
-												id="custom-icon-svg"
-												bind:value={customSvg}
-												rows="6"
-												placeholder="<svg ...>...</svg>"
-												class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-3 py-2 font-mono text-xs text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-											></textarea>
-											<label class="mt-3 flex items-center gap-2 text-sm text-[var(--color-surface-text)]">
-												<input type="checkbox" checked={effectiveThemeColor} onchange={(event) => customUseThemeColor = event.currentTarget.checked} />
-												Use theme color
-											</label>
-											<p class="mt-1 text-xs text-[var(--color-surface-text-muted)]">Matches the icon color to your theme. Transparent areas stay transparent.</p>
-										{:else}
-											<label class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]" for="custom-icon-png">PNG image</label>
-											<input id="custom-icon-png" type="file" accept="image/png,.png" onchange={uploadPng}
-												class="w-full text-sm text-[var(--color-surface-text)]" />
-											<p class="mt-2 text-xs text-[var(--color-surface-text-muted)]">PNG colors and transparency are preserved. Transparent backgrounds work best.</p>
-											{#if pngLoading}<p role="status" class="mt-2 text-xs text-[var(--color-surface-text-muted)]">Preparing image…</p>{/if}
-											{#if pngError}<p role="alert" class="mt-2 text-xs text-red-400">{pngError}</p>{/if}
-										{/if}
+												<label class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]" for="custom-icon-svg">SVG markup</label>
+												<textarea
+													id="custom-icon-svg"
+													bind:value={customSvg}
+													rows="6"
+													placeholder="<svg ...>...</svg>"
+													class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-3 py-2 font-mono text-xs text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
+												></textarea>
+												<label class="mt-3 flex items-center gap-2 text-sm text-[var(--color-surface-text)]">
+													<input
+														type="checkbox"
+														checked={effectiveThemeColor}
+														onchange={(event) => (customUseThemeColor = event.currentTarget.checked)}
+													/>
+													Use theme color
+												</label>
+												<p class="mt-1 text-xs text-[var(--color-surface-text-muted)]">Matches the icon color to your theme. Transparent areas stay transparent.</p>
+											{:else}
+												<label class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]" for="custom-icon-png">PNG image</label>
+												<input
+													id="custom-icon-png"
+													type="file"
+													accept="image/png,.png"
+													onchange={uploadPng}
+													class="w-full text-sm text-[var(--color-surface-text)]"
+												/>
+												<p class="mt-2 text-xs text-[var(--color-surface-text-muted)]">PNG colors and transparency are preserved. Transparent backgrounds work best.</p>
+												{#if pngLoading}<p role="status" class="mt-2 text-xs text-[var(--color-surface-text-muted)]">Preparing image…</p>{/if}
+												{#if pngError}<p role="alert" class="mt-2 text-xs text-red-400">{pngError}</p>{/if}
+											{/if}
 										</div>
 									</div>
 
@@ -369,7 +405,7 @@
 										</button>
 										<button
 											type="button"
-											onclick={() => showCustomEditor = false}
+											onclick={() => (showCustomEditor = false)}
 											class="inline-flex items-center gap-2 rounded-md border border-[var(--color-surface-border)] px-3 py-2 text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
 										>
 											Close
@@ -392,24 +428,56 @@
 									{/if}
 								</div>
 							{/if}
+						{/if}
 
-							<div class="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-3">
-								{#each filteredSvgIcons() as icon}
-									<button
-										type="button"
-										onclick={() => chooseIcon(icon.value)}
-										class="flex min-h-[92px] flex-col items-center justify-center gap-2 rounded-lg border p-3 text-center transition-colors {isSelected(icon.value) ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10 text-[var(--color-primary-400)]' : 'border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-overlay)]'}"
-										title={icon.label}
-									>
-										<div class="library-icon-picker-svg flex h-8 w-8 items-center justify-center">
-											{@html icon.svg}
-										</div>
-										<div class="text-[11px] leading-tight">{icon.label}</div>
-									</button>
-								{/each}
-							</div>
+						<div class="grid grid-cols-[repeat(auto-fill,minmax(92px,1fr))] gap-3">
+							{#each visibleIcons as icon (icon.value)}
+								<button
+									type="button"
+									onclick={() => chooseIcon(icon.value)}
+									aria-pressed={isSelected(icon.value)}
+									class="flex min-h-[96px] flex-col items-center justify-center gap-1.5 rounded-lg border p-2.5 text-center transition-colors {isSelected(icon.value) ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10 text-[var(--color-primary-400)]' : 'border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-overlay)]'}"
+									title={activeTab === 'all' ? `${icon.label} (${ICON_PACK_LABELS[icon.source]})` : icon.label}
+								>
+									<div class="library-icon-picker-svg flex h-8 w-8 shrink-0 items-center justify-center">
+										{@html icon.svg}
+									</div>
+									<div class="line-clamp-2 w-full text-[11px] leading-tight">{icon.label}</div>
+									{#if activeTab === 'all'}
+										<span class="max-w-full truncate rounded bg-[var(--color-surface-overlay)] px-1.5 py-0.5 text-[9px] font-medium leading-none text-[var(--color-surface-text-muted)]">
+											{ICON_PACK_LABELS[icon.source]}
+										</span>
+									{/if}
+								</button>
+							{:else}
+								<p class="col-span-full py-6 text-center text-sm text-[var(--color-surface-text-muted)]">No matching icons.</p>
+							{/each}
 						</div>
-					{/if}
+
+						{#if totalPages > 1}
+							<div class="flex items-center justify-end gap-2 pt-2">
+								<button
+									type="button"
+									disabled={currentPage === 0}
+									onclick={() => (page = currentPage - 1)}
+									class="rounded-md border border-[var(--color-surface-border)] px-3 py-1.5 text-sm text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] disabled:opacity-40"
+								>
+									Previous
+								</button>
+								<span class="text-xs text-[var(--color-surface-text-muted)]">
+									Page {currentPage + 1} of {totalPages}
+								</span>
+								<button
+									type="button"
+									disabled={currentPage >= totalPages - 1}
+									onclick={() => (page = currentPage + 1)}
+									class="rounded-md border border-[var(--color-surface-border)] px-3 py-1.5 text-sm text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] disabled:opacity-40"
+								>
+									Next
+								</button>
+							</div>
+						{/if}
+					</div>
 				</div>
 			</div>
 		</div>
@@ -417,9 +485,21 @@
 {/if}
 
 <style>
-	.format-choice { border: 1px solid var(--color-surface-border); border-radius: 6px; padding: 6px 14px; font-size: 14px; color: var(--color-surface-text); }
-	.format-choice[aria-pressed="true"] { border-color: var(--color-primary-500); background: color-mix(in srgb, var(--color-primary-500) 12%, transparent); }
-	.format-choice:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: 2px; }
+	.format-choice {
+		border: 1px solid var(--color-surface-border);
+		border-radius: 6px;
+		padding: 6px 14px;
+		font-size: 14px;
+		color: var(--color-surface-text);
+	}
+	.format-choice[aria-pressed='true'] {
+		border-color: var(--color-primary-500);
+		background: color-mix(in srgb, var(--color-primary-500) 12%, transparent);
+	}
+	.format-choice:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: 2px;
+	}
 	:global(.library-icon-picker-svg svg) {
 		display: block;
 		width: 100%;
@@ -434,8 +514,8 @@
 	.library-icon-tab::after {
 		content: '';
 		position: absolute;
-		left: 1rem;
-		right: 1rem;
+		left: 0.75rem;
+		right: 0.75rem;
 		bottom: 0;
 		height: 2px;
 		border-radius: 999px;
