@@ -771,12 +771,89 @@ func DeleteReadingSessionHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// GetReadingHistoryHandler gets reading history
+// GetReadingHistoryHandler gets reading history with optional search, reader_type, days, and pagination filters.
 func GetReadingHistoryHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
-	// Get sessions from last 30 days
-	since := time.Now().AddDate(0, 0, -30).Unix()
+	query := r.URL.Query()
 
+	daysParam := strings.TrimSpace(strings.ToLower(query.Get("days")))
+	var since int64
+	if daysParam == "" {
+		since = time.Now().AddDate(0, 0, -30).Unix()
+	} else if daysParam != "all" && daysParam != "0" {
+		if days, err := strconv.Atoi(daysParam); err == nil && days > 0 {
+			if days > 3650 {
+				days = 3650
+			}
+			since = time.Now().AddDate(0, 0, -days).Unix()
+		} else {
+			since = time.Now().AddDate(0, 0, -30).Unix()
+		}
+	}
+
+	limit := 50
+	if rawLimit := strings.TrimSpace(query.Get("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil {
+			if parsed < 1 {
+				parsed = 1
+			} else if parsed > 200 {
+				parsed = 200
+			}
+			limit = parsed
+		}
+	}
+	offset := 0
+	if rawOffset := strings.TrimSpace(query.Get("offset")); rawOffset != "" {
+		if parsed, err := strconv.Atoi(rawOffset); err == nil && parsed > 0 {
+			offset = parsed
+		}
+	}
+
+	whereParts := []string{
+		"rs.owner_user_id = ?",
+		bookCatalogAudioVisibilitySQL,
+	}
+	whereArgs := []interface{}{current.ID}
+	if since > 0 {
+		whereParts = append(whereParts, "rs.started_at > ?")
+		whereArgs = append(whereArgs, since)
+	}
+
+	if q := strings.TrimSpace(query.Get("q")); q != "" {
+		whereParts = append(whereParts, "LOWER(COALESCE(bm.title, '')) LIKE ?")
+		whereArgs = append(whereArgs, "%"+strings.ToLower(q)+"%")
+	}
+
+	switch strings.TrimSpace(strings.ToLower(query.Get("reader_type"))) {
+	case "epub", "normal":
+		whereParts = append(whereParts, "LOWER(COALESCE(rs.reader_type, 'normal')) IN ('epub', 'normal')")
+	case "cbx", "comic":
+		whereParts = append(whereParts, "LOWER(COALESCE(rs.reader_type, '')) IN ('cbx', 'comic')")
+	case "pdf", "speed", "audio":
+		whereParts = append(whereParts, "LOWER(COALESCE(rs.reader_type, '')) = ?")
+		whereArgs = append(whereArgs, strings.TrimSpace(strings.ToLower(query.Get("reader_type"))))
+	}
+
+	whereSQL := strings.Join(whereParts, " AND ")
+	paginated := query.Get("paginated") == "1" || strings.EqualFold(query.Get("paginated"), "true")
+
+	var total int
+	if paginated {
+		countSQL := `
+			SELECT COUNT(*)
+			FROM reading_session rs
+			JOIN book b ON rs.book_id = b.id
+			JOIN library l ON b.library_id = l.id
+			LEFT JOIN book_metadata bm ON b.id = bm.book_id
+			WHERE ` + whereSQL
+		if err := appDB.QueryRow(countSQL, whereArgs...).Scan(&total); err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to count reading history")
+			return
+		}
+	}
+
+	selectArgs := append([]interface{}{current.ID}, whereArgs...)
+	selectArgs = append(selectArgs, limit, offset)
 	rows, err := appDB.Query(`
 		SELECT rs.id, rs.book_id, rs.started_at, rs.ended_at,
 		       COALESCE(rs.reader_type, 'normal') as reader_type,
@@ -789,11 +866,11 @@ func GetReadingHistoryHandler(w http.ResponseWriter, r *http.Request) {
 		JOIN book b ON rs.book_id = b.id
 		JOIN library l ON b.library_id = l.id
 		LEFT JOIN book_metadata bm ON b.id = bm.book_id
-			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-			WHERE rs.started_at > ? AND rs.owner_user_id = ? AND `+bookCatalogAudioVisibilitySQL+`
-			ORDER BY rs.started_at DESC
-			LIMIT 50
-		`, current.ID, since, current.ID)
+		LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
+		WHERE `+whereSQL+`
+		ORDER BY rs.started_at DESC
+		LIMIT ? OFFSET ?
+	`, selectArgs...)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to get reading history")
 		return
@@ -846,6 +923,17 @@ func GetReadingHistoryHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		history = append(history, h)
+	}
+
+	if paginated {
+		jsonResponse(w, http.StatusOK, map[string]interface{}{
+			"items":    history,
+			"total":    total,
+			"limit":    limit,
+			"offset":   offset,
+			"has_more": offset+len(history) < total,
+		})
+		return
 	}
 
 	jsonResponse(w, http.StatusOK, history)

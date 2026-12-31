@@ -68,6 +68,10 @@
 		}
 	}
 
+	let isHistoryRoute = $derived($page.url.pathname === '/history' || $page.url.pathname.startsWith('/history/'));
+	let isStatsRoute = $derived($page.url.pathname === '/stats' || $page.url.pathname.startsWith('/stats/'));
+	let isSettingsRoute = $derived($page.url.pathname === '/settings' || $page.url.pathname.startsWith('/settings/'));
+
 	function toggleDesktopSidebar() {
 		desktopSidebarCollapsed.update((collapsed) => !collapsed);
 	}
@@ -141,8 +145,9 @@
 
 			<a
 				href="/history"
-				class="rounded-md p-2 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
+				class="rounded-md p-2 transition-colors {isHistoryRoute ? 'bg-[var(--color-primary-500)]/15 text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]'}"
 				title="Reading History"
+				aria-current={isHistoryRoute ? 'page' : undefined}
 			>
 				<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
@@ -151,8 +156,9 @@
 
 			<a
 				href="/stats"
-				class="rounded-md p-2 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
+				class="rounded-md p-2 transition-colors {isStatsRoute ? 'bg-[var(--color-primary-500)]/15 text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]'}"
 				title="Statistics"
+				aria-current={isStatsRoute ? 'page' : undefined}
 			>
 				<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path>
@@ -161,8 +167,9 @@
 
 			<a
 				href="/settings"
-				class="rounded-md p-2 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
+				class="rounded-md p-2 transition-colors {isSettingsRoute ? 'bg-[var(--color-primary-500)]/15 text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]'}"
 				title="Settings"
+				aria-current={isSettingsRoute ? 'page' : undefined}
 			>
 				<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path>
@@ -198,8 +205,12 @@
 			<div class="grid gap-2 p-3">
 				<button type="button" class="mobile-action-row w-full" onclick={openMobileTheme}>
 					<span class="flex items-center gap-2.5">
-						<svg class="h-4 w-4 text-[var(--color-surface-text-muted)]" viewBox="0 -960 960 960" fill="currentColor">
-							<path d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-83 32.5-156t88-127Q256-817 330-848.5T488-880q80 0 151 27.5t124.5 76q53.5 48.5 85 115T880-518q0 115-70 176.5T640-280h-74q-9 0-12.5 5t-3.5 11q0 12 15 34.5t15 51.5q0 50-27.5 74T480-80Zm0-400Zm-177 23q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17Zm120-160q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17Zm200 0q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17Zm120 160q17-17 17-43t-17-43q-17-17-43-17t-43 17q-17 17-17 43t17 43q17 17 43 17t43-17ZM480-160q9 0 14.5-5t5.5-13q0-14-15-33t-15-57q0-42 29-67t71-25h70q66 0 113-38.5T800-518q0-121-92.5-201.5T488-800q-136 0-232 93t-96 227q0 133 93.5 226.5T480-160Z"/>
+						<svg class="h-4 w-4 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M12 3a9 9 0 00-9 9c0 4.97 4.03 9 9 9 1.1 0 2-.9 2-2 0-.5-.2-.96-.5-1.31a1.97 1.97 0 011.5-3.27h1.5A4.5 4.5 0 0021 10.5C21 6.36 16.97 3 12 3z" />
+							<circle cx="7.5" cy="11.5" r="1" fill="currentColor" stroke="none" />
+							<circle cx="10.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
+							<circle cx="15" cy="7.5" r="1" fill="currentColor" stroke="none" />
+							<circle cx="17" cy="11" r="1" fill="currentColor" stroke="none" />
 						</svg>
 						<span class="text-sm font-medium text-[var(--color-surface-text)]">Theme</span>
 					</span>
@@ -207,9 +218,9 @@
 				<a
 					href="/history"
 					onclick={closeAllMobilePanels}
-					class="mobile-action-link flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-[var(--color-surface-text)] transition-all"
+					class="mobile-action-link flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-all {isHistoryRoute ? '!border-[var(--color-primary-500)]/60 !bg-[var(--color-primary-500)]/15 text-[var(--color-primary-300)] font-medium' : 'text-[var(--color-surface-text)]'}"
 				>
-					<svg class="h-4 w-4 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<svg class="h-4 w-4 {isHistoryRoute ? 'text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)]'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
 					</svg>
 					<span>Reading History</span>
@@ -217,9 +228,9 @@
 				<a
 					href="/stats"
 					onclick={closeAllMobilePanels}
-					class="mobile-action-link flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-[var(--color-surface-text)] transition-all"
+					class="mobile-action-link flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-all {isStatsRoute ? '!border-[var(--color-primary-500)]/60 !bg-[var(--color-primary-500)]/15 text-[var(--color-primary-300)] font-medium' : 'text-[var(--color-surface-text)]'}"
 				>
-					<svg class="h-4 w-4 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<svg class="h-4 w-4 {isStatsRoute ? 'text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)]'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path>
 					</svg>
 					<span>Statistics</span>
@@ -227,9 +238,9 @@
 				<a
 					href="/settings"
 					onclick={closeAllMobilePanels}
-					class="mobile-action-link flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-[var(--color-surface-text)] transition-all"
+					class="mobile-action-link flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm transition-all {isSettingsRoute ? '!border-[var(--color-primary-500)]/60 !bg-[var(--color-primary-500)]/15 text-[var(--color-primary-300)] font-medium' : 'text-[var(--color-surface-text)]'}"
 				>
-					<svg class="h-4 w-4 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<svg class="h-4 w-4 {isSettingsRoute ? 'text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)]'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path>
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
 					</svg>

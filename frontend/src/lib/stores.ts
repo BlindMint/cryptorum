@@ -216,33 +216,91 @@ function createShowProgressChipOnCoverStore() {
 
 export const showProgressChipOnCover = createShowProgressChipOnCoverStore();
 
+let latestNotificationVisualIndicator = true;
+let notificationPrefsUpdatedAt = 0;
+let notificationPrefsHydrating = false;
+let notificationPrefsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function readNotificationPrefsUpdatedAt(): number {
+	if (!browser) return 0;
+	const raw = Number(localStorage.getItem('notificationPreferencesUpdatedAt') || '0');
+	return Number.isFinite(raw) ? raw : 0;
+}
+
+function writeNotificationPrefsUpdatedAt(ts: number) {
+	notificationPrefsUpdatedAt = ts;
+	if (browser) {
+		localStorage.setItem('notificationPreferencesUpdatedAt', String(ts));
+	}
+}
+
+function scheduleNotificationPrefsBackendSave() {
+	if (!browser || notificationPrefsHydrating) return;
+	writeNotificationPrefsUpdatedAt(Date.now());
+	if (notificationPrefsSaveTimer) clearTimeout(notificationPrefsSaveTimer);
+	notificationPrefsSaveTimer = setTimeout(() => {
+		notificationPrefsSaveTimer = null;
+		void persistNotificationPreferencesToBackend();
+	}, 300);
+}
+
+async function persistNotificationPreferencesToBackend(): Promise<void> {
+	if (!browser) return;
+	try {
+		await fetch('/api/settings/notifications', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			credentials: 'same-origin',
+			body: JSON.stringify({
+				preferences: {
+					visualIndicator: latestNotificationVisualIndicator,
+					events: latestNotificationEventPreferences,
+					updatedAt: notificationPrefsUpdatedAt
+				}
+			})
+		});
+	} catch (error) {
+		console.warn('Failed to persist notification preferences:', error);
+	}
+}
+
 function createNotificationVisualIndicatorStore() {
 	const defaultValue = true;
 	const { subscribe, set, update } = writable<boolean>(defaultValue);
 
+	function apply(value: boolean, sync = true) {
+		latestNotificationVisualIndicator = value;
+		if (browser) {
+			localStorage.setItem('notificationVisualIndicator', JSON.stringify(value));
+		}
+		set(value);
+		if (sync) scheduleNotificationPrefsBackendSave();
+	}
+
 	return {
 		subscribe,
-		set: (value: boolean) => {
-			if (browser) {
-				localStorage.setItem('notificationVisualIndicator', JSON.stringify(value));
-			}
-			set(value);
-		},
+		set: (value: boolean) => apply(value, true),
+		hydrate: (value: boolean) => apply(value, false),
 		update: (fn: (value: boolean) => boolean) => {
 			update(value => {
 				const newValue = fn(value);
+				latestNotificationVisualIndicator = newValue;
 				if (browser) {
 					localStorage.setItem('notificationVisualIndicator', JSON.stringify(newValue));
 				}
+				scheduleNotificationPrefsBackendSave();
 				return newValue;
 			});
 		},
 		init: () => {
 			if (browser) {
+				notificationPrefsUpdatedAt = readNotificationPrefsUpdatedAt();
 				const stored = localStorage.getItem('notificationVisualIndicator');
 				if (stored !== null) {
 					try {
-						set(Boolean(JSON.parse(stored)));
+						const parsed = Boolean(JSON.parse(stored));
+						latestNotificationVisualIndicator = parsed;
+						set(parsed);
 					} catch {
 						// Ignore corrupted localStorage value.
 					}
@@ -280,23 +338,36 @@ function createNotificationEventPreferencesStore() {
 	return {
 		subscribe,
 		set: (value: NotificationEventPreferences) => {
+			latestNotificationEventPreferences = value;
+			persist(value);
+			set(value);
+			scheduleNotificationPrefsBackendSave();
+		},
+		hydrate: (value: NotificationEventPreferences) => {
+			latestNotificationEventPreferences = value;
 			persist(value);
 			set(value);
 		},
 		setKey: (key: keyof NotificationEventPreferences, value: boolean) => {
 			update((current) => {
 				const next = { ...current, [key]: value };
+				latestNotificationEventPreferences = next;
 				persist(next);
+				scheduleNotificationPrefsBackendSave();
 				return next;
 			});
 		},
 		init: () => {
 			if (!browser) return;
+			notificationPrefsUpdatedAt = readNotificationPrefsUpdatedAt();
 			const stored = localStorage.getItem('notificationEventPreferences');
 			if (!stored) return;
 			try {
-				set({ ...defaultNotificationEventPreferences, ...JSON.parse(stored) });
+				const parsed = { ...defaultNotificationEventPreferences, ...JSON.parse(stored) };
+				latestNotificationEventPreferences = parsed;
+				set(parsed);
 			} catch {
+				latestNotificationEventPreferences = defaultNotificationEventPreferences;
 				set(defaultNotificationEventPreferences);
 			}
 		}
@@ -309,6 +380,48 @@ let latestNotificationEventPreferences = defaultNotificationEventPreferences;
 notificationEventPreferences.subscribe((value) => {
 	latestNotificationEventPreferences = value;
 });
+
+export async function syncNotificationPreferencesWithBackend(): Promise<void> {
+	if (!browser) return;
+	notificationVisualIndicator.init();
+	notificationEventPreferences.init();
+	const hasLocalOverride =
+		localStorage.getItem('notificationVisualIndicator') !== null ||
+		localStorage.getItem('notificationEventPreferences') !== null;
+	try {
+		const res = await fetch('/api/settings/notifications', { cache: 'no-store', credentials: 'same-origin' });
+		if (!res.ok) return;
+		const data = await res.json();
+		const remote = data?.preferences;
+		if (remote && typeof remote === 'object') {
+			const remoteUpdated = typeof remote.updatedAt === 'number' ? remote.updatedAt : 0;
+			if (remoteUpdated >= notificationPrefsUpdatedAt) {
+				notificationPrefsHydrating = true;
+				try {
+					if (typeof remote.visualIndicator === 'boolean') {
+						notificationVisualIndicator.hydrate(remote.visualIndicator);
+					}
+					if (remote.events && typeof remote.events === 'object') {
+						notificationEventPreferences.hydrate({
+							...defaultNotificationEventPreferences,
+							...remote.events
+						});
+					}
+					writeNotificationPrefsUpdatedAt(remoteUpdated);
+				} finally {
+					notificationPrefsHydrating = false;
+				}
+			} else {
+				void persistNotificationPreferencesToBackend();
+			}
+		} else if (hasLocalOverride || notificationPrefsUpdatedAt > 0) {
+			writeNotificationPrefsUpdatedAt(notificationPrefsUpdatedAt || Date.now());
+			void persistNotificationPreferencesToBackend();
+		}
+	} catch (error) {
+		console.warn('Failed to sync notification preferences:', error);
+	}
+}
 
 function createReviewedMetadataLookupJobsStore() {
 	const { subscribe, set, update } = writable<Set<number>>(new Set());

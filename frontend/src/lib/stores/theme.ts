@@ -35,6 +35,7 @@ export interface AppearanceSettings {
 
 export interface FullTheme extends Theme {
   appearance: AppearanceSettings;
+  updatedAt?: number;
 }
 
 export const DEFAULT_THEME_PRIMARY = 'orange';
@@ -54,6 +55,24 @@ export const surfaceColors = [
 	'red-surface', 'orange-surface', 'yellow-surface', 'green-surface', 'teal-surface', 'blue-surface', 'indigo-surface', 'purple-surface', 'pink-surface',
 	'lighter', 'light'
 ];
+
+export const PRIMARY_SWATCH_HEX: Record<string, string> = {
+	red: '#ef4444', orange: '#f97316', yellow: '#eab308', green: '#22c55e',
+	teal: '#14b8a6', blue: '#3b82f6', indigo: '#6366f1', purple: '#a855f7', pink: '#ec4899', rose: '#f43f5e',
+	'red-400': '#f87171', 'orange-400': '#fb923c', 'yellow-400': '#facc15', 'green-400': '#4ade80',
+	'teal-400': '#2dd4bf', 'blue-400': '#60a5fa', 'indigo-400': '#818cf8', 'purple-400': '#c084fc', 'pink-400': '#f9a8d4', 'rose-400': '#fb7185',
+	'red-600': '#dc2626', 'orange-600': '#ea580c', 'yellow-600': '#ca8a04', 'green-600': '#16a34a',
+	'teal-600': '#0f766e', 'blue-600': '#2563eb', 'indigo-600': '#4f46e5', 'purple-600': '#9333ea', 'pink-600': '#db2777', 'rose-600': '#e11d48',
+	'red-800': '#991b1b', 'orange-800': '#9a3412', 'yellow-800': '#a16207', 'green-800': '#166534',
+	'teal-800': '#134e4a', 'blue-800': '#1e40af', 'indigo-800': '#3730a3', 'purple-800': '#6b21a8', 'pink-800': '#9d174d', 'rose-800': '#9f1239'
+};
+
+export const SURFACE_SWATCH_HEX: Record<string, string> = {
+	dark: '#0f172a', darker: '#020617', light: '#f8fafc', lighter: '#ffffff',
+	slate: '#0f172a', gray: '#111827', zinc: '#09090b', neutral: '#171717', stone: '#1c1917',
+	'red-surface': '#0f0a0a', 'orange-surface': '#0f0d07', 'yellow-surface': '#0f0f06', 'green-surface': '#0a0f0a',
+	'teal-surface': '#0a0f0f', 'blue-surface': '#0a0d0f', 'indigo-surface': '#0d0a0f', 'purple-surface': '#0f0a0f', 'pink-surface': '#0f0a0d'
+};
 
 export const themes: Theme[] = [
 	{ primary: DEFAULT_THEME_PRIMARY, surface: DEFAULT_THEME_SURFACE }
@@ -79,11 +98,32 @@ export function createDefaultTheme(): FullTheme {
 	return {
 		primary: DEFAULT_THEME_PRIMARY,
 		surface: DEFAULT_THEME_SURFACE,
-		appearance: createDefaultAppearance()
+		appearance: createDefaultAppearance(),
+		updatedAt: 0
+	};
+}
+
+function normalizeFullTheme(raw: any): FullTheme {
+	const base = createDefaultTheme();
+	if (!raw || typeof raw !== 'object') return base;
+	return {
+		primary: typeof raw.primary === 'string' && raw.primary ? raw.primary : base.primary,
+		surface: typeof raw.surface === 'string' && raw.surface ? raw.surface : base.surface,
+		updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
+		appearance: {
+			...base.appearance,
+			...(raw.appearance && typeof raw.appearance === 'object' ? raw.appearance : {}),
+			backgroundImages: Array.isArray(raw.appearance?.backgroundImages) ? raw.appearance.backgroundImages : [],
+			customThemes: Array.isArray(raw.appearance?.customThemes) ? raw.appearance.customThemes : [],
+			selectedCustomThemeId:
+				raw.appearance?.selectedCustomThemeId === undefined ? null : raw.appearance.selectedCustomThemeId,
+			bgImageDisplay: raw.appearance?.bgImageDisplay || base.appearance.bgImageDisplay
+		}
 	};
 }
 
 const defaultTheme: FullTheme = createDefaultTheme();
+let hasLocalSavedTheme = false;
 
 // Load from localStorage if available
 let initialTheme = defaultTheme;
@@ -91,35 +131,121 @@ if (typeof localStorage !== 'undefined') {
 	const saved = localStorage.getItem('cryptorum-theme');
 	if (saved) {
 		try {
-			const parsed = JSON.parse(saved);
-			initialTheme = { ...defaultTheme, ...parsed };
-			if (!initialTheme.appearance) {
-				initialTheme.appearance = defaultTheme.appearance;
-			}
-			// Ensure new appearance properties exist
-			if (!initialTheme.appearance.customThemes) {
-				initialTheme.appearance.customThemes = defaultTheme.appearance.customThemes;
-			}
-			if (initialTheme.appearance.selectedCustomThemeId === undefined) {
-				initialTheme.appearance.selectedCustomThemeId = defaultTheme.appearance.selectedCustomThemeId;
-			}
-			if (!initialTheme.appearance.bgImageDisplay) {
-				initialTheme.appearance.bgImageDisplay = defaultTheme.appearance.bgImageDisplay;
-			}
+			initialTheme = normalizeFullTheme(JSON.parse(saved));
+			hasLocalSavedTheme = true;
 		} catch (e) {
 			console.warn('Invalid theme in localStorage, using default');
 		}
 	}
 }
 
-export const currentTheme = writable<FullTheme>(initialTheme);
+const themeStore = writable<FullTheme>(initialTheme);
+let themeSyncHydrating = false;
+let themeSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let latestThemeValue: FullTheme = initialTheme;
 
-// Save to localStorage when theme changes
-currentTheme.subscribe((theme) => {
+function saveThemeLocal(theme: FullTheme) {
 	if (typeof localStorage !== 'undefined') {
-		localStorage.setItem('cryptorum-theme', JSON.stringify(theme));
+		try {
+			localStorage.setItem('cryptorum-theme', JSON.stringify(theme));
+		} catch {
+			// Ignore quota errors (e.g. very large custom background images)
+		}
 	}
-	// Update CSS variables
+}
+
+async function persistThemeToBackend(theme: FullTheme): Promise<void> {
+	if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+	try {
+		await fetch('/api/settings/theme', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			credentials: 'same-origin',
+			body: JSON.stringify({ theme })
+		});
+	} catch (error) {
+		console.warn('Failed to persist theme settings:', error);
+	}
+}
+
+function scheduleThemeBackendSave(theme: FullTheme) {
+	if (themeSyncHydrating || typeof window === 'undefined') return;
+	if (themeSaveTimer) clearTimeout(themeSaveTimer);
+	themeSaveTimer = setTimeout(() => {
+		themeSaveTimer = null;
+		void persistThemeToBackend(theme);
+	}, 400);
+}
+
+export const currentTheme = {
+	subscribe: themeStore.subscribe,
+	set: (value: FullTheme) => {
+		const next = normalizeFullTheme({
+			...value,
+			updatedAt: themeSyncHydrating ? (value.updatedAt ?? 0) : Date.now()
+		});
+		latestThemeValue = next;
+		themeStore.set(next);
+		scheduleThemeBackendSave(next);
+	},
+	update: (fn: (value: FullTheme) => FullTheme) => {
+		themeStore.update((current) => {
+			const updated = fn(current);
+			const next = normalizeFullTheme({
+				...updated,
+				updatedAt: themeSyncHydrating ? (updated.updatedAt ?? 0) : Date.now()
+			});
+			latestThemeValue = next;
+			scheduleThemeBackendSave(next);
+			return next;
+		});
+	}
+};
+
+export async function syncThemeWithBackend(): Promise<void> {
+	if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+	try {
+		const res = await fetch('/api/settings/theme', { cache: 'no-store', credentials: 'same-origin' });
+		if (!res.ok) return;
+		const data = await res.json();
+		if (data?.theme) {
+			const remote = normalizeFullTheme(data.theme);
+			const localUpdated = latestThemeValue.updatedAt ?? 0;
+			const remoteUpdated = remote.updatedAt ?? 0;
+			if (remoteUpdated >= localUpdated) {
+				themeSyncHydrating = true;
+				try {
+					latestThemeValue = remote;
+					themeStore.set(remote);
+				} finally {
+					themeSyncHydrating = false;
+				}
+			} else {
+				void persistThemeToBackend(latestThemeValue);
+			}
+		} else if (hasLocalSavedTheme || (latestThemeValue.updatedAt ?? 0) > 0) {
+			const migrated = normalizeFullTheme({
+				...latestThemeValue,
+				updatedAt: latestThemeValue.updatedAt || Date.now()
+			});
+			themeSyncHydrating = true;
+			try {
+				latestThemeValue = migrated;
+				themeStore.set(migrated);
+			} finally {
+				themeSyncHydrating = false;
+			}
+			void persistThemeToBackend(migrated);
+		}
+	} catch (error) {
+		console.warn('Failed to sync theme settings:', error);
+	}
+}
+
+// Save to localStorage and update CSS variables when theme changes
+themeStore.subscribe((theme) => {
+	latestThemeValue = theme;
+	saveThemeLocal(theme);
 	updateThemeColors(theme);
 });
 

@@ -1,40 +1,25 @@
 <script lang="ts">
-	import ComicReadingOptions from '$lib/components/ComicReadingOptions.svelte';
 	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { afterNavigate, replaceState } from '$app/navigation';
-	import { readerSettings, defaultComicInteraction, epubThemes, fontFamilies, fontWeightOptions, cbxFitModes, cbxScrollModes, skipIntervalOptions, type ReaderSettings } from '$lib/stores/readerSettings';
-	import { currentTheme, primaryColors, surfaceColors, addCustomTheme, updateCustomTheme, removeCustomTheme, resetPrimaryToDefault, resetSurfaceToDefault, generateId, updateGlowEnabled, updateGlowAutoMode, updateGlowColor, updateGlowIntensity, updateBgImageEnabled, updateBgImageTransparency, updateBgImageDisplay, updateSelectedBgImage, addBackgroundImage, removeBackgroundImage, DEFAULT_THEME_PRIMARY, DEFAULT_THEME_SURFACE } from '$lib/stores/theme';
+	import { readerSettings } from '$lib/stores/readerSettings';
 	import { appActivity } from '$lib/stores';
-	import type { BackgroundImageDisplay } from '$lib/stores/theme';
-import ThemePreviewSwatch from '$lib/components/ThemePreviewSwatch.svelte';
-import SystemPanel from './SystemPanel.svelte';
-import JobsPanel from './JobsPanel.svelte';
-import OpdsPanel from './OpdsPanel.svelte';
-import RemovedBooksPanel from './RemovedBooksPanel.svelte';
-import LibraryModal from '$lib/components/LibraryModal.svelte';
-import { confirmBulkAction } from '$lib/utils/bulk-confirm';
-import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } from '$lib/utils/library-icons';
-	
+	import AppearancePanel from './AppearancePanel.svelte';
+	import ReaderPanel from './ReaderPanel.svelte';
+	import SystemPanel from './SystemPanel.svelte';
+	import JobsPanel from './JobsPanel.svelte';
+	import OpdsPanel from './OpdsPanel.svelte';
+	import RemovedBooksPanel from './RemovedBooksPanel.svelte';
+	import LibraryModal from '$lib/components/LibraryModal.svelte';
+	import { confirmBulkAction } from '$lib/utils/bulk-confirm';
+	import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } from '$lib/utils/library-icons';
+
 	let settings = $state<any>({
 		libraries: [],
 		metadata: {
 			providers: [],
 			auto_fetch_on_import: false
 		}
-	});
-	let localReaderSettings = $state<ReaderSettings>({
-		keepScreenOnWhileReading: true,
-		keepScreenOnWhileAppOpen: false,
-		readerTheme: 'catppuccin',
-		showCurrentSection: true,
-		showReaderClock: false,
-		settingsUpdatedAt: 0,
-		epub: { fontFamily: 'serif', fontSize: 18, fontWeight: 400, fontStyle: 'normal' as const, lineHeight: 1.6, letterSpacing: 0, paragraphSpacing: 0, paragraphIndent: 0, justify: true, hyphenate: false, hyphenationLanguage: 'en', maxColumnCount: 1, gap: 5, theme: 'catppuccin', isDark: true, flow: 'paginated' as const, maxInlineSize: 680, maxBlockSize: 1440, margin: 5, continuousMaxWidth: 720, brightness: 100, contrast: 100, pageAnimation: 'slide' as const, autoAdvance: false, autoAdvanceTimer: 0, fullscreenLock: false, useStandardFullscreen: false, autoHideControls: true, customCss: '', showTextLayer: true, originalLayout: false, continuousMode: true, showImages: true, imageSize: 'fit-width' as const, imageGrayscale: false },
-		pdf: { openingFitMode: 'fit-page', autoHideControls: true, viewMode: 'dark' as const, useStandardFullscreen: false },
-		cbx: { ...defaultComicInteraction, openingFitMode: 'fit-page', pageSpread: 'off' as const, pageLayout: 'single' as const, fitMode: 'fit-page' as const, scrollMode: 'paginated' as const, backgroundColor: '#111111', readingDirection: 'ltr' as const, stripMaxWidthPercent: 100, mangaMode: false, panelViewEnabled: false, spreadHandling: 'auto' as const, pageTransitionSound: false, showNavigationArrowsDesktop: true, showNavigationArrowsMobile: false, autoHideControls: true, useStandardFullscreen: false, vibrance: 100, saturation: 100 },
-		audio: { playbackSpeed: 1.0, musicPlaybackSpeed: 1.0, volume: 1, muted: false, skipForward: 15, skipBackward: 15, autoAdvance: true, confirmQueueDuplicates: true, autoHideControls: true, gaplessPlayback: true, sleepTimer: 'off' as const, sleepTimerCustom: 30, theme: 'cover-focused' as const, waveformStyle: 'line' as const, backgroundStyle: 'cover-blur' as const, voiceBoost: false, equalizerLow: 50, equalizerMid: 50, equalizerHigh: 50 },
-		speedReader: { wpm: 300, wordSize: 48, fontFamily: 'serif', fontWeight: 400, focalPoint: 0.38, centerWord: false, accentEnabled: true, accentColor: '#ef4444', accentOpacity: 1.0, focusIndicator: 'lines' as const, focusIndicatorDistance: 20, horizontalBars: true, horizontalBarsColor: '#666666', horizontalBarsOpacity: 1.0, verticalIndicator: 'off' as const, sentencePause: 350, autoSentencePause: true, keepScreenOn: true, theme: 'catppuccin', letterSpacing: 0, focusIndicatorLength: 20, showWordCount: false }
 	});
 	let loading = $state(true);
 	let scanning = $state(false);
@@ -47,7 +32,7 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 	let activeTab = $state<'general' | 'reader' | 'appearance' | 'opds' | 'jobs' | 'system'>('general');
 	let settingsTabContainer: HTMLDivElement | null = $state(null);
 	let settingsTabIndicatorStyle = $state('opacity: 0; transform: translateX(0); width: 0;');
-	let settingsSaved = $state(false);
+
 	const globalComicSpreadFallbackOptions = [
 		{ id: 'right', name: 'Right side' },
 		{ id: 'left', name: 'Left side' },
@@ -86,225 +71,6 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 	);
 	let libraryProtectionIsMixed = $derived(
 		protectedLibraryCount > 0 && protectedLibraryCount < (settings.libraries?.length || 0)
-	);
-
-	let themeState = $state<{ primary: string; surface: string; appearance: { glowEnabled: boolean; glowAutoMode: boolean; glowColor: string; glowIntensity: number; bgImageEnabled: boolean; bgImageTransparency: number; bgImageDisplay: BackgroundImageDisplay; backgroundImages: string[]; selectedBgImageIndex: number; customThemes: any[]; selectedCustomThemeId: string | null } }>({ primary: DEFAULT_THEME_PRIMARY, surface: DEFAULT_THEME_SURFACE, appearance: { glowEnabled: true, glowAutoMode: true, glowColor: '#f97316', glowIntensity: 10, bgImageEnabled: false, bgImageTransparency: 50, bgImageDisplay: 'fill', backgroundImages: [], selectedBgImageIndex: 0, customThemes: [], selectedCustomThemeId: null } });
-	const bgImageDisplayOptions: Array<{ id: BackgroundImageDisplay; label: string; description: string }> = [
-		{ id: 'fill', label: 'Fill', description: 'Cover the whole screen' },
-		{ id: 'fit', label: 'Fit', description: 'Show the whole image' },
-		{ id: 'center', label: 'Center', description: 'Natural size, centered' },
-		{ id: 'stretch', label: 'Stretch', description: 'Stretch to viewport' },
-		{ id: 'tile', label: 'Tile', description: 'Repeat the image' }
-	];
-	let showCustomThemeEditor = $state(false);
-	let editingCustomTheme = $state<any>(null);
-	let customThemeName = $state('');
-	let customThemeFg = $state('#ffffff');
-	let customThemeFgHexInput = $state('#ffffff');
-	let customThemeFgRgb = $state('rgb(255, 255, 255)');
-	let customThemeBg = $state('#111111');
-	let customThemeBgHexInput = $state('#111111');
-	let customThemeBgRgb = $state('rgb(17, 17, 17)');
-
-	function normalizeHexColor(value: string): string | null {
-		const trimmed = value.trim();
-		const match = /^#?([a-f\d]{3}|[a-f\d]{6})$/i.exec(trimmed);
-		if (!match) return null;
-		let hex = match[1];
-		if (hex.length === 3) {
-			hex = hex.split('').map(char => char + char).join('');
-		}
-		return `#${hex.toLowerCase()}`;
-	}
-
-	function clampColorChannel(value: number): number {
-		return Math.max(0, Math.min(255, Math.round(value)));
-	}
-
-	function hexToRgbComponents(hex: string): { r: number; g: number; b: number } | null {
-		const normalized = normalizeHexColor(hex);
-		if (!normalized) return null;
-		const parts = normalized.slice(1).match(/.{2}/g);
-		if (!parts || parts.length !== 3) return null;
-		return {
-			r: parseInt(parts[0], 16),
-			g: parseInt(parts[1], 16),
-			b: parseInt(parts[2], 16)
-		};
-	}
-
-	function rgbComponentsToHex(r: number, g: number, b: number): string {
-		return `#${[r, g, b].map(value => clampColorChannel(value).toString(16).padStart(2, '0')).join('')}`;
-	}
-
-	function rgbStringToHex(value: string): string | null {
-		const trimmed = value.trim();
-		const match = trimmed.match(/^rgb\s*\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*\)$/i)
-			?? trimmed.match(/^(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})$/);
-		if (!match) return null;
-		const r = Number(match[1]);
-		const g = Number(match[2]);
-		const b = Number(match[3]);
-		if ([r, g, b].some(value => Number.isNaN(value) || value < 0 || value > 255)) return null;
-		return rgbComponentsToHex(r, g, b);
-	}
-
-	function rgbComponentsToString(hex: string): string {
-		const rgb = hexToRgbComponents(hex);
-		if (!rgb) return 'rgb(0, 0, 0)';
-		return `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`;
-	}
-
-	function parseColorInput(value: string): string | null {
-		return normalizeHexColor(value) ?? rgbStringToHex(value);
-	}
-
-	function resolvePreviewColor(value: string, fallback: string): string {
-		return parseColorInput(value) ?? fallback;
-	}
-
-	function isValidThemeColor(value: string): boolean {
-		return parseColorInput(value) !== null;
-	}
-
-	function setForegroundColorFromHex(value: string) {
-		customThemeFgHexInput = value;
-		const normalized = normalizeHexColor(value);
-		if (normalized) {
-			customThemeFg = normalized;
-			customThemeFgHexInput = normalized;
-			customThemeFgRgb = rgbComponentsToString(normalized);
-		}
-	}
-
-	function setForegroundColorFromRgb(value: string) {
-		customThemeFgRgb = value;
-		const normalized = rgbStringToHex(value);
-		if (normalized) {
-			customThemeFg = normalized;
-			customThemeFgHexInput = normalized;
-			customThemeFgRgb = rgbComponentsToString(normalized);
-		}
-	}
-
-	function setBackgroundColorFromHex(value: string) {
-		customThemeBgHexInput = value;
-		const normalized = normalizeHexColor(value);
-		if (normalized) {
-			customThemeBg = normalized;
-			customThemeBgHexInput = normalized;
-			customThemeBgRgb = rgbComponentsToString(normalized);
-		}
-	}
-
-	function setBackgroundColorFromRgb(value: string) {
-		customThemeBgRgb = value;
-		const normalized = rgbStringToHex(value);
-		if (normalized) {
-			customThemeBg = normalized;
-			customThemeBgHexInput = normalized;
-			customThemeBgRgb = rgbComponentsToString(normalized);
-		}
-	}
-
-	let showRemoveBgModal = $state(false);
-	let bgToRemove = $state<number | null>(null);
-
-	$effect(() => {
-		return readerSettings.subscribe(s => {
-			localReaderSettings = JSON.parse(JSON.stringify(s));
-		});
-	});
-
-	$effect(() => {
-		return currentTheme.subscribe(t => {
-			themeState = { ...t };
-		});
-	});
-
-	function handleFileUpload(event: Event) {
-		const input = event.target as HTMLInputElement;
-		if (input.files && input.files[0]) {
-			const file = input.files[0];
-			const reader = new FileReader();
-			reader.onload = (e) => {
-				if (e.target?.result) {
-					addBackgroundImage(e.target.result as string);
-				}
-			};
-			reader.readAsDataURL(file);
-		}
-	}
-
-	function confirmRemoveBg(index: number) {
-		bgToRemove = index;
-		showRemoveBgModal = true;
-	}
-
-	function doRemoveBg() {
-		if (bgToRemove !== null) {
-			removeBackgroundImage(bgToRemove);
-			bgToRemove = null;
-		}
-		showRemoveBgModal = false;
-	}
-
-	function openAddCustomTheme() {
-		editingCustomTheme = null;
-		customThemeName = '';
-		customThemeFg = '#ffffff';
-		customThemeFgHexInput = '#ffffff';
-		customThemeFgRgb = 'rgb(255, 255, 255)';
-		customThemeBg = '#111111';
-		customThemeBgHexInput = '#111111';
-		customThemeBgRgb = 'rgb(17, 17, 17)';
-		showCustomThemeEditor = true;
-	}
-
-	function openEditCustomTheme(theme: any) {
-		editingCustomTheme = theme;
-		customThemeName = theme.name;
-		customThemeFg = theme.foreground;
-		customThemeFgHexInput = theme.foreground;
-		customThemeFgRgb = rgbComponentsToString(theme.foreground);
-		customThemeBg = theme.background;
-		customThemeBgHexInput = theme.background;
-		customThemeBgRgb = rgbComponentsToString(theme.background);
-		showCustomThemeEditor = true;
-	}
-
-	function saveCustomTheme() {
-		if (!customThemeName.trim()) return;
-		const foreground = parseColorInput(customThemeFg);
-		const background = parseColorInput(customThemeBg);
-		if (!foreground || !background) return;
-		if (editingCustomTheme) {
-			updateCustomTheme(editingCustomTheme.id, {
-				name: customThemeName.trim(),
-				foreground,
-				background
-			});
-		} else {
-			addCustomTheme({
-				id: generateId(),
-				name: customThemeName.trim(),
-				foreground,
-				background
-			});
-		}
-		showCustomThemeEditor = false;
-	}
-
-	function deleteCustomTheme(themeId: string) {
-		removeCustomTheme(themeId);
-	}
-
-	let canSaveCustomTheme = $derived(
-		customThemeName.trim().length > 0 &&
-		isValidThemeColor(customThemeFgHexInput) &&
-		isValidThemeColor(customThemeFgRgb) &&
-		isValidThemeColor(customThemeBgHexInput) &&
-		isValidThemeColor(customThemeBgRgb)
 	);
 
 	async function openLibraryModal(library: any = null) {
@@ -396,55 +162,6 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 		}
 	}
 
-	function updateReaderClock(enabled: boolean) {
-		const draft = { ...localReaderSettings, showReaderClock: enabled };
-		readerSettings.update(current => ({ ...current, showReaderClock: enabled }));
-		// Updating the shared clock must not discard other unsaved form fields.
-		localReaderSettings = draft;
-	}
-
-	async function saveReaderSettings() {
-		readerSettings.set(localReaderSettings);
-		const success = await readerSettings.saveToBackend();
-		if (success) {
-			settingsSaved = true;
-			setTimeout(() => settingsSaved = false, 2000);
-		}
-	}
-
-	function updateEpubSetting(key: string, value: any) {
-		localReaderSettings.epub = { ...localReaderSettings.epub, [key]: value };
-	}
-
-	function updateReaderThemeSetting(theme: string) {
-		localReaderSettings = {
-			...localReaderSettings,
-			readerTheme: theme,
-			epub: { ...localReaderSettings.epub, theme },
-			speedReader: { ...localReaderSettings.speedReader, theme }
-		};
-	}
-
-	function updateReaderWakeSetting(key: 'keepScreenOnWhileReading' | 'keepScreenOnWhileAppOpen', value: boolean) {
-		localReaderSettings = { ...localReaderSettings, [key]: value };
-	}
-
-	function updatePdfSetting(key: string, value: any) {
-		localReaderSettings.pdf = { ...localReaderSettings.pdf, [key]: value };
-	}
-
-	function updateCbxSetting(key: string, value: any) {
-		localReaderSettings.cbx = { ...localReaderSettings.cbx, [key]: value, ...(key === 'fitMode' && value === 'fit-width' ? { stripMaxWidthPercent: 100 } : {}), ...(key === 'stripMaxWidthPercent' ? { fitMode: 'fit-width' as const } : {}), mangaMode: false };
-	}
-
-	function updateAudioSetting(key: string, value: any) {
-		localReaderSettings.audio = { ...localReaderSettings.audio, [key]: value };
-	}
-
-	function updateSpeedReaderSetting(key: string, value: any) {
-		localReaderSettings.speedReader = { ...localReaderSettings.speedReader, [key]: value };
-	}
-
 	function updateBookCoverSetting(key: string, value: any) {
 		bookCoverSettings = { ...bookCoverSettings, [key]: value };
 	}
@@ -464,7 +181,7 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 				savedBookCoverSettingsSnapshot = JSON.stringify(data);
 				settings = { ...settings, book_covers: data };
 				coverSettingsSaved = true;
-				setTimeout(() => coverSettingsSaved = false, 2000);
+				setTimeout(() => (coverSettingsSaved = false), 2000);
 			}
 		} catch (e) {
 			console.error('Failed to save book cover settings:', e);
@@ -509,7 +226,7 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 			appActivity.failPendingJob(pendingJob, 'Unable to queue cover regeneration.');
 		} finally {
 			coverRegenerating = false;
-			setTimeout(() => coverActionMessage = '', 4000);
+			setTimeout(() => (coverActionMessage = ''), 4000);
 		}
 	}
 
@@ -552,7 +269,7 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 			appActivity.failPendingJob(pendingJob, 'Unable to queue cover regeneration.');
 		} finally {
 			coverRegenerating = false;
-			setTimeout(() => coverActionMessage = '', 4000);
+			setTimeout(() => (coverActionMessage = ''), 4000);
 		}
 	}
 
@@ -809,7 +526,7 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 			globalMetadataProtectionCheckbox.indeterminate = libraryProtectionIsMixed;
 		}
 	});
-	
+
 	onMount(async () => {
 		syncSettingsTabFromUrl();
 		settingsMainEl = document.querySelector('main');
@@ -848,38 +565,42 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 </svelte:head>
 
 <div class="flex min-h-full flex-col gap-5 pb-[calc(1rem+env(safe-area-inset-bottom))]">
- 	<div class="flex items-center justify-between">
- 		<div>
- 			<h1 class="text-[1.375rem] font-bold text-[var(--color-surface-text)]">Settings</h1>
- 			<p class="text-[var(--color-surface-text-muted)] mt-1">Manage your library and application settings</p>
- 		</div>
- 	</div>
+	<div class="flex items-center justify-between">
+		<div>
+			<h1 class="text-[1.375rem] font-bold text-[var(--color-surface-text)]">Settings</h1>
+			<p class="mt-1 text-[var(--color-surface-text-muted)]">Manage your library and application settings</p>
+		</div>
+	</div>
 
-  	<!-- Tabs -->
-  	<div bind:this={settingsTabContainer} class="settings-tab-scroll relative flex space-x-1 overflow-x-auto overflow-y-hidden border-b border-[var(--color-surface-border)]" onscroll={updateSettingsTabIndicator}>
+	<!-- Tabs -->
+	<div bind:this={settingsTabContainer} class="settings-tab-scroll relative flex space-x-1 overflow-x-auto overflow-y-hidden border-b border-[var(--color-surface-border)]" onscroll={updateSettingsTabIndicator}>
 		<div class="settings-tab-indicator" style={settingsTabIndicatorStyle}></div>
-  		<button
-  			onclick={() => setActiveTab('general')}
-			data-tab-active={activeTab === 'general'}
-  			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'general' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-  		>
-  			Libraries
-  		</button>
-  		<button
-  			onclick={() => setActiveTab('appearance')}
-			data-tab-active={activeTab === 'appearance'}
-  			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'appearance' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-  		>
-  			Appearance
-  		</button>
-  		<button
-  			onclick={() => setActiveTab('reader')}
-			data-tab-active={activeTab === 'reader'}
-  			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'reader' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-  		>
-  			Reader
-  		</button>
 		<button
+			type="button"
+			onclick={() => setActiveTab('general')}
+			data-tab-active={activeTab === 'general'}
+			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'general' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
+		>
+			Libraries
+		</button>
+		<button
+			type="button"
+			onclick={() => setActiveTab('appearance')}
+			data-tab-active={activeTab === 'appearance'}
+			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'appearance' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
+		>
+			Appearance
+		</button>
+		<button
+			type="button"
+			onclick={() => setActiveTab('reader')}
+			data-tab-active={activeTab === 'reader'}
+			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'reader' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
+		>
+			Reader
+		</button>
+		<button
+			type="button"
 			onclick={() => setActiveTab('opds')}
 			data-tab-active={activeTab === 'opds'}
 			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'opds' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
@@ -887,6 +608,7 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 			OPDS
 		</button>
 		<button
+			type="button"
 			onclick={() => setActiveTab('jobs')}
 			data-tab-active={activeTab === 'jobs'}
 			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'jobs' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
@@ -894,1429 +616,384 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 			Activity
 		</button>
 		<button
+			type="button"
 			onclick={() => setActiveTab('system')}
 			data-tab-active={activeTab === 'system'}
 			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'system' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
 		>
 			System
 		</button>
-  	</div>
+	</div>
 
 	<div class="flex min-h-[24rem] flex-1 flex-col">
-	{#if loading}
-		<div class="flex flex-1 items-center justify-center">
-			<div class="animate-spin rounded-full h-12 w-12 border-b-2 border-[var(--color-primary-500)]"></div>
-		</div>
-	{:else if activeTab === 'appearance'}
-		<div class="space-y-6">
-			<!-- Colors Section -->
-			<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
-				<div class="flex items-center gap-3 border-b border-[var(--color-surface-border)] px-5 py-3.5">
-					<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-500)]/20">
-						<svg class="h-5 w-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01"></path>
-						</svg>
-					</div>
-					<div class="min-w-0 space-y-0.5">
-						<h3 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Colors</h3>
-						<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Choose the primary and surface colors used throughout the app.</p>
-					</div>
-				</div>
-				<div class="p-5">
-				<!-- Primary Color -->
-				<div class="mb-6">
-					<div class="mb-3 flex items-center justify-between">
-						<div class="text-sm font-medium text-[var(--color-surface-text-muted)]">Primary Color</div>
-						<button
-							type="button"
-							onclick={resetPrimaryToDefault}
-							class="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
-							title="Reset to default colors"
-							aria-label="Reset primary color to default"
-						>
-								<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 12a8 8 0 1 1-2.343-5.657"></path>
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 4v4h-4"></path>
-								</svg>
-						</button>
-					</div>
-					<div class="flex flex-wrap gap-2">
-						{#each primaryColors as color}
-							<button
-								onclick={() => currentTheme.set({ ...themeState, primary: color })}
-								class="w-8 h-8 rounded-full border-2 transition-all hover:scale-110 {themeState.primary === color ? 'border-white ring-2 ring-[var(--color-primary-500)]' : 'border-[var(--color-surface-border)]'}"
-								style="background-color: {(() => {
-									const colorMap: Record<string, string> = {
-										'red': '#ef4444', 'orange': '#f97316', 'yellow': '#eab308', 'green': '#22c55e',
-										'teal': '#14b8a6', 'blue': '#3b82f6', 'indigo': '#6366f1', 'purple': '#a855f7', 'pink': '#ec4899', 'rose': '#f43f5e',
-										'red-400': '#f87171', 'orange-400': '#fb923c', 'yellow-400': '#facc15', 'green-400': '#4ade80', 'teal-400': '#2dd4bf', 'blue-400': '#60a5fa', 'indigo-400': '#818cf8', 'purple-400': '#c084fc', 'pink-400': '#f9a8d4', 'rose-400': '#fb7185',
-										'red-600': '#dc2626', 'orange-600': '#ea580c', 'yellow-600': '#ca8a04', 'green-600': '#16a34a', 'teal-600': '#0f766e', 'blue-600': '#2563eb', 'indigo-600': '#4f46e5', 'purple-600': '#9333ea', 'pink-600': '#db2777', 'rose-600': '#e11d48',
-										'red-800': '#991b1b', 'orange-800': '#9a3412', 'yellow-800': '#a16207', 'green-800': '#166534', 'teal-800': '#134e4a', 'blue-800': '#1e40af', 'indigo-800': '#3730a3', 'purple-800': '#6b21a8', 'pink-800': '#9d174d', 'rose-800': '#9f1239'
-									};
-									return colorMap[color] || '#888';
-								})()}"
-								title={color}
-							></button>
-						{/each}
-					</div>
-				</div>
-
-				<!-- Surface Color -->
-				<div>
-					<div class="mb-3 flex items-center justify-between">
-						<div class="text-sm font-medium text-[var(--color-surface-text-muted)]">Surface Color</div>
-						<button
-							type="button"
-							onclick={resetSurfaceToDefault}
-							class="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
-							title="Reset to default colors"
-							aria-label="Reset surface color to default"
-						>
-								<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 12a8 8 0 1 1-2.343-5.657"></path>
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 4v4h-4"></path>
-								</svg>
-						</button>
-					</div>
-					<div class="flex flex-wrap gap-2">
-						{#each surfaceColors as color}
-							<button
-								onclick={() => currentTheme.set({ ...themeState, surface: color })}
-								class="w-10 h-10 rounded-lg border-2 transition-all hover:scale-105 {themeState.surface === color ? 'border-white ring-2 ring-[var(--color-primary-500)]' : 'border-[var(--color-surface-border)]'}"
-								style="background-color: {(() => {
-									const colorMap: Record<string, string> = {
-										'dark': '#0f172a', 'darker': '#020617', 'light': '#f8fafc', 'lighter': '#ffffff',
-										'slate': '#0f172a', 'gray': '#111827', 'zinc': '#09090b', 'neutral': '#171717', 'stone': '#1c1917',
-										'red-surface': '#0f0a0a', 'orange-surface': '#0f0d07', 'yellow-surface': '#0f0f06', 'green-surface': '#0a0f0a',
-										'teal-surface': '#0a0f0f', 'blue-surface': '#0a0d0f', 'indigo-surface': '#0d0a0f', 'purple-surface': '#0f0a0f', 'pink-surface': '#0f0a0d'
-									};
-									return colorMap[color] || '#888';
-								})()}"
-								title={color}
-							></button>
-						{/each}
-					</div>
-				</div>
-				</div>
+		{#if loading}
+			<div class="flex flex-1 items-center justify-center">
+				<div class="h-12 w-12 animate-spin rounded-full border-b-2 border-[var(--color-primary-500)]"></div>
 			</div>
-
-			<!-- Glow Section -->
-			<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
-				<div class="flex items-center justify-between gap-4 border-b border-[var(--color-surface-border)] px-5 py-3.5">
-					<div class="flex min-w-0 items-center gap-3">
-						<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-500)]/20">
-							<svg class="h-5 w-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364-.707.707M6.343 17.657l-.707.707m12.728 0-.707-.707M6.343 6.343l-.707-.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+		{:else if activeTab === 'appearance'}
+			<AppearancePanel />
+		{:else if activeTab === 'reader'}
+			<ReaderPanel />
+		{:else if activeTab === 'general'}
+			<div class="space-y-6">
+				<!-- Libraries -->
+				<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
+					<div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-surface-border)] px-5 py-3.5">
+						<div class="flex items-center space-x-3">
+							<div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-500)]/20">
+								<svg class="h-5 w-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 14v3m4-3v3m4-3v3M3 21h18M3 10h18M3 7l9-4 9 4M4 10h16v11H4V10z"></path>
+								</svg>
+							</div>
+							<div class="min-w-0 space-y-0.5">
+								<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Libraries</h2>
+								<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">
+									Configure library folders and scanning
+									<span class="mx-1.5 opacity-50">&middot;</span>
+									<a href="/settings?tab=system#scheduled-tasks" onclick={async (event) => { event.preventDefault(); setActiveTab('system'); await tick(); document.getElementById('scheduled-tasks')?.scrollIntoView({ block: 'start' }); }} class="text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)] hover:underline">Automatic scans</a>
+								</p>
+							</div>
 						</div>
-						<div class="min-w-0 space-y-0.5">
-							<h3 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Top Glow</h3>
-							<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Add a subtle accent glow across the top of the app.</p>
-						</div>
-					</div>
-					<input
-						type="checkbox"
-						checked={themeState.appearance.glowEnabled}
-						onchange={(event) => updateGlowEnabled(event.currentTarget.checked)}
-						class="settings-switch"
-						aria-label={themeState.appearance.glowEnabled ? 'Disable top glow' : 'Enable top glow'}
-						title={themeState.appearance.glowEnabled ? 'Disable top glow' : 'Enable top glow'}
-					>
-				</div>
-				<div class="p-5">
-				<!-- Auto Mode Toggle -->
-				<label for="glowAutoMode" class="mb-4 settings-toggle-row settings-toggle-row-description {themeState.appearance.glowEnabled ? '' : 'opacity-50'}">
-					<span>
-						<span class="block text-sm font-medium text-[var(--color-surface-text)]">Automatic</span>
-						<span class="mt-0.5 block text-xs leading-5 text-[var(--color-surface-text-muted)]">Match the glow to the primary color.</span>
-					</span>
-					<input type="checkbox" id="glowAutoMode" checked={themeState.appearance.glowAutoMode} disabled={!themeState.appearance.glowEnabled} onchange={(e) => updateGlowAutoMode(e.currentTarget.checked)} class="settings-switch">
-				</label>
-
-				<!-- Glow Color (disabled when auto) -->
-				<div class="mb-4 {themeState.appearance.glowEnabled ? '' : 'opacity-50'}">
-					<div class="text-sm font-medium text-[var(--color-surface-text-muted)] mb-2">Custom Glow Color</div>
-					<div class="flex items-center space-x-3">
-						<input
-							type="color"
-							value={themeState.appearance.glowColor}
-							oninput={(e) => updateGlowColor(e.currentTarget.value)}
-							disabled={!themeState.appearance.glowEnabled || themeState.appearance.glowAutoMode}
-							class="w-10 h-10 rounded-lg cursor-pointer border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] disabled:opacity-50 disabled:cursor-not-allowed"
-						>
-						<input
-							type="text"
-							value={themeState.appearance.glowColor}
-							oninput={(e) => updateGlowColor(e.currentTarget.value)}
-							disabled={!themeState.appearance.glowEnabled || themeState.appearance.glowAutoMode}
-							class="flex-1 px-3 py-2 rounded-lg bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] disabled:opacity-50 disabled:cursor-not-allowed"
-							placeholder="#22c55e"
-						>
-					</div>
-				</div>
-
-				<!-- Glow Intensity -->
-				<div class="{themeState.appearance.glowEnabled ? '' : 'opacity-50 pointer-events-none'}">
-					<div class="flex items-center justify-between mb-2">
-						<div class="text-sm font-medium text-[var(--color-surface-text-muted)]">Intensity</div>
-						<div class="text-sm text-[var(--color-surface-text)]">{themeState.appearance.glowIntensity}%</div>
-					</div>
-					<input
-						type="range"
-						min="0"
-						max="100"
-						value={themeState.appearance.glowIntensity}
-						oninput={(e) => updateGlowIntensity(parseInt(e.currentTarget.value))}
-						class="w-full h-2 rounded-lg appearance-none cursor-pointer"
-					>
-				</div>
-				</div>
-			</div>
-
-			<!-- Background Images Section -->
-			<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
-				<div class="flex items-center justify-between gap-4 border-b border-[var(--color-surface-border)] px-5 py-3.5">
-					<div class="flex min-w-0 items-center gap-3">
-						<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-500)]/20">
-							<svg class="h-5 w-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2 1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
-						</div>
-						<div class="min-w-0 space-y-0.5">
-							<h3 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Background Image</h3>
-							<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Display a custom image behind the app interface.</p>
-						</div>
-					</div>
-					<input
-						type="checkbox"
-						checked={themeState.appearance.bgImageEnabled}
-						onchange={(event) => updateBgImageEnabled(event.currentTarget.checked)}
-						class="settings-switch"
-						aria-label={themeState.appearance.bgImageEnabled ? 'Disable background image' : 'Enable background image'}
-						title={themeState.appearance.bgImageEnabled ? 'Disable background image' : 'Enable background image'}
-					>
-				</div>
-				<div class="p-5">
-				<div class="mb-4 {themeState.appearance.bgImageEnabled ? '' : 'opacity-50 pointer-events-none'}">
-					<div class="text-sm font-medium text-[var(--color-surface-text-muted)] mb-2">Display</div>
-					<div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
-						{#each bgImageDisplayOptions as option}
+						<div class="flex w-full items-center gap-2 sm:w-auto">
 							<button
 								type="button"
-								onclick={() => updateBgImageDisplay(option.id)}
-								class="rounded-lg border px-3 py-2 text-left transition-colors {themeState.appearance.bgImageDisplay === option.id ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10 text-[var(--color-surface-text)]' : 'border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:border-[var(--color-surface-500)] hover:bg-[var(--color-surface-overlay)]'}"
-								title={option.description}
+								onclick={triggerScan}
+								class="inline-flex h-9 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 text-sm font-medium text-[var(--color-surface-text-muted)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] disabled:cursor-not-allowed disabled:opacity-70 sm:flex-none"
+								title={scanActive ? 'View activity' : 'Scan all libraries'}
 							>
-								<span class="block text-sm font-medium">{option.label}</span>
-								<span class="block text-xs text-[var(--color-surface-text-muted)]">{option.description}</span>
-							</button>
-						{/each}
-					</div>
-				</div>
-
-				<!-- Transparency Slider -->
-				<div class="mb-4 {themeState.appearance.bgImageEnabled ? '' : 'opacity-50 pointer-events-none'}">
-					<div class="flex items-center justify-between mb-2">
-						<div class="text-sm font-medium text-[var(--color-surface-text-muted)]">Transparency</div>
-						<div class="text-sm text-[var(--color-surface-text)]">{themeState.appearance.bgImageTransparency}%</div>
-					</div>
-					<input
-						type="range"
-						min="0"
-						max="100"
-						value={themeState.appearance.bgImageTransparency}
-						oninput={(e) => updateBgImageTransparency(parseInt(e.currentTarget.value))}
-						class="w-full h-2 rounded-lg appearance-none cursor-pointer"
-					>
-					<div class="flex justify-between text-xs text-[var(--color-surface-text-muted)] mt-1">
-						<span>0% (Hidden)</span>
-						<span>100% (Fully visible)</span>
-					</div>
-				</div>
-				
-				<div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3 {themeState.appearance.bgImageEnabled ? '' : 'opacity-50 pointer-events-none'}">
-					<!-- Placeholder images (user will add actual images) -->
-					<div class="aspect-video bg-[var(--color-surface-base)] rounded-lg border-2 border-dashed border-[var(--color-surface-border)] flex items-center justify-center text-[var(--color-surface-text-muted)]">
-						<span class="text-xs">Soon</span>
-					</div>
-					<div class="aspect-video bg-[var(--color-surface-base)] rounded-lg border-2 border-dashed border-[var(--color-surface-border)] flex items-center justify-center text-[var(--color-surface-text-muted)]">
-						<span class="text-xs">Soon</span>
-					</div>
-					<div class="aspect-video bg-[var(--color-surface-base)] rounded-lg border-2 border-dashed border-[var(--color-surface-border)] flex items-center justify-center text-[var(--color-surface-text-muted)]">
-						<span class="text-xs">Soon</span>
-					</div>
-
-					<!-- Custom background images from user -->
-					{#each themeState.appearance.backgroundImages as img, index}
-						{@const bgIndex = index}
-						{@const isSelected = themeState.appearance.selectedBgImageIndex === bgIndex}
-						<div class="relative aspect-video bg-[var(--color-surface-base)] rounded-lg overflow-hidden group cursor-pointer transition-all duration-200 {isSelected ? 'ring-2 ring-[var(--color-primary-500)]' : 'hover:ring-2 hover:ring-[var(--color-surface-500)] hover:scale-105'}">
-							<img src={img} alt="Background {index + 1}" class="w-full h-full object-cover pointer-events-none">
-							<!-- Selected indicator -->
-							{#if isSelected}
-								<div class="absolute bottom-1 left-1 right-1 bg-[var(--color-primary-500)] text-white text-xs py-0.5 px-2 rounded text-center">
-									Selected
-								</div>
-							{/if}
-							<!-- Remove button (visible on hover) -->
-							<div
-								role="button"
-								tabindex="0"
-								onclick={(e) => { e.stopPropagation(); bgToRemove = bgIndex; showRemoveBgModal = true; }}
-								onkeydown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); bgToRemove = bgIndex; showRemoveBgModal = true; } }}
-								class="absolute top-1 right-1 z-10 w-6 h-6 bg-red-500 hover:bg-red-600 rounded-full flex items-center justify-center cursor-pointer opacity-0 group-hover:opacity-100 transition-opacity"
-								title="Remove background"
-							>
-								<svg class="w-4 h-4 text-white pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+								<svg class="h-4 w-4 {scanActive ? 'animate-scan-spin text-[var(--color-primary-400)]' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
 								</svg>
-							</div>
-							<!-- Click to select (overlay for easier clicking) -->
-							<div
-								role="button"
-								tabindex="0"
-								onclick={() => updateSelectedBgImage(bgIndex)}
-								onkeydown={(e) => { if (e.key === 'Enter') updateSelectedBgImage(bgIndex); }}
-								class="absolute inset-0 z-[5] cursor-pointer"
-								title="Select background"
-							></div>
+								<span>{scanActive ? 'View Activity' : 'Scan All'}</span>
+							</button>
+							<button
+								type="button"
+								onclick={() => openLibraryModal()}
+								class="accent-action inline-flex h-9 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 text-sm font-medium transition-colors sm:flex-none"
+							>
+								<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
+								</svg>
+								<span>Add Library</span>
+							</button>
 						</div>
-					{/each}
-
-					<!-- Add new background button -->
-					<label class="aspect-video bg-[var(--color-surface-base)] rounded-lg border-2 border-dashed border-[var(--color-surface-border)] flex items-center justify-center cursor-pointer hover:border-[var(--color-primary-500)] transition-colors">
-						<svg class="w-8 h-8 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
-						</svg>
-						<input type="file" accept="image/*" onchange={handleFileUpload} class="hidden">
-					</label>
-				</div>
-				</div>
-			</div>
-		</div>
-	{:else if activeTab === 'reader'}
-		<div class="space-y-6">
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="flex items-center gap-3 border-b border-[var(--color-surface-border)] px-5 py-3.5">
-					<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-500)]/20">
-						<svg class="h-5 w-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"></path></svg>
 					</div>
-					<div class="min-w-0 space-y-0.5">
-						<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Screen Wake</h2>
-						<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Control when Cryptorum prevents the display from sleeping.</p>
-					</div>
-				</div>
-				<div class="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-					<label for="keep-screen-reading" class="flex items-center justify-between gap-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-4">
-						<span>
-							<span class="block text-sm font-medium text-[var(--color-surface-text)]">Keep screen on while reading</span>
-							<span class="mt-0.5 block text-xs leading-5 text-[var(--color-surface-text-muted)]">Applies to EPUB, PDF, comics, audio, and speed reader.</span>
-						</span>
-						<input id="keep-screen-reading" type="checkbox" checked={localReaderSettings.keepScreenOnWhileReading} onchange={(e) => updateReaderWakeSetting('keepScreenOnWhileReading', e.currentTarget.checked)} class="settings-switch">
-					</label>
-					<label for="keep-screen-app" class="flex items-center justify-between gap-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-4">
-						<span>
-							<span class="block text-sm font-medium text-[var(--color-surface-text)]">Keep screen on while app is open</span>
-							<span class="mt-0.5 block text-xs leading-5 text-[var(--color-surface-text-muted)]">Applies across library, settings, search, book details, and readers.</span>
-						</span>
-						<input id="keep-screen-app" type="checkbox" checked={localReaderSettings.keepScreenOnWhileAppOpen} onchange={(e) => updateReaderWakeSetting('keepScreenOnWhileAppOpen', e.currentTarget.checked)} class="settings-switch">
-					</label>
-				</div>
-			</div>
-
-			<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
-				<label for="show-reader-clock" class="settings-toggle-row">
-					<span><span class="text-sm font-medium text-[var(--color-surface-text)]">Show Clock in Readers</span><span class="mt-1 block text-xs text-[var(--color-surface-text-muted)]">Saved automatically for all readers.</span></span>
-					<input type="checkbox" id="show-reader-clock" checked={localReaderSettings.showReaderClock ?? false} onchange={(e) => updateReaderClock(e.currentTarget.checked)} class="settings-switch">
-				</label>
-			</div>
-
-			<!-- EPUB Reader Settings -->
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)] flex items-center space-x-3">
-					<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center">
-						<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
-						</svg>
-					</div>
-					<div>
-						<h2 class="text-lg font-semibold text-[var(--color-surface-text)]">eBook Reader</h2>
-						<p class="mt-0.5 text-sm leading-5 text-[var(--color-surface-text-muted)]">Settings for EPUB, FB2, MOBI, AZW3 formats</p>
-					</div>
-				</div>
-				
-				<div class="p-5 space-y-5">
-					<!-- Appearance -->
-					<div class="settings-subsection">
-						<h3 class="text-sm font-semibold text-[var(--color-surface-text)] mb-4 flex items-center">
-							<svg class="w-4 h-4 mr-2 text-[var(--color-surface-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01"></path>
-							</svg>
-							Theme
-						</h3>
-						<div class="min-w-0">
-							<!-- Theme -->
-							<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Theme</div>
-								<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-									{#each epubThemes as theme}
-										<button
-											onclick={() => updateReaderThemeSetting(theme.id)}
-											class="flex flex-col items-center p-2 rounded-lg border-2 transition-all {localReaderSettings.readerTheme === theme.id ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] hover:border-[var(--color-surface-500)]'}"
-										>
-											<ThemePreviewSwatch background={theme.bg} foreground={theme.text} sizeClass="h-8 w-8 mb-1" />
-											<span class="text-xs text-[var(--color-surface-text)]">{theme.name}</span>
-											<span class="text-[10px] text-[var(--color-surface-text-muted)] font-mono">{theme.bg} / {theme.text}</span>
-										</button>
-									{/each}
-									{#if themeState.appearance.customThemes?.length}
-										{#each themeState.appearance.customThemes as theme}
-											<div class="relative group">
-												<button
-													onclick={() => updateReaderThemeSetting(theme.id)}
-													class="w-full flex flex-col items-center p-2 rounded-lg border-2 transition-all {localReaderSettings.readerTheme === theme.id ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] hover:border-[var(--color-surface-500)]'}"
-												>
-													<ThemePreviewSwatch background={theme.background} foreground={theme.foreground} sizeClass="h-8 w-8 mb-1" />
-													<span class="text-xs text-[var(--color-surface-text)] truncate w-full">{theme.name}</span>
-													<span class="text-[10px] text-[var(--color-surface-text-muted)] font-mono truncate w-full">{theme.background} / {theme.foreground}</span>
-												</button>
-												<div class="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-													<button
-														onclick={(e) => { e.stopPropagation(); openEditCustomTheme(theme); }}
-														class="p-1 rounded bg-[var(--color-surface-700)] hover:bg-[var(--color-surface-600)] text-[var(--color-surface-text-muted)]"
-														title="Edit custom theme"
-													>
-														<svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-															<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>
-														</svg>
-													</button>
-													<button
-														onclick={(e) => { e.stopPropagation(); deleteCustomTheme(theme.id); }}
-														class="p-1 rounded bg-red-500/20 hover:bg-red-500/40 text-red-400"
-														title="Delete custom theme"
-													>
-														<svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-															<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-														</svg>
-													</button>
-												</div>
-											</div>
-										{/each}
+					<div class="space-y-4 p-5">
+						<label class="flex items-center justify-between gap-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-4 py-3 transition-colors hover:border-[var(--color-primary-500)]/60">
+							<span class="min-w-0">
+								<span class="flex flex-wrap items-center gap-2">
+									<span class="text-sm font-medium text-[var(--color-surface-text)]">Protect existing metadata in all libraries</span>
+									{#if settings.libraries?.length}
+										<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-primary-400)]">
+											{protectedLibraryCount}/{settings.libraries.length} protected
+										</span>
 									{/if}
-									<button
-										onclick={openAddCustomTheme}
-										class="flex flex-col items-center justify-center p-2 rounded-lg border-2 border-dashed border-[var(--color-surface-border)] hover:border-[var(--color-primary-500)] transition-all"
-									>
-										<div class="w-8 h-8 rounded-full mb-1 border border-[var(--color-surface-border)] flex items-center justify-center">
-											<svg class="w-4 h-4 text-[var(--color-surface-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
-											</svg>
-										</div>
-										<span class="text-xs text-[var(--color-surface-text)]">Custom</span>
-									</button>
-								</div>
-							</div>
-						</div>
-					</div>
-
-					<!-- Typography -->
-					<div class="settings-subsection">
-						<h3 class="text-sm font-semibold text-[var(--color-surface-text)] mb-4 flex items-center">
-							<svg class="w-4 h-4 mr-2 text-[var(--color-surface-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
-							</svg>
-							Typography
-						</h3>
-						<div class="settings-field-grid">
-							<!-- Font Family -->
-							<div class="min-w-0">
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Font Family</div>
-								<div class="flex flex-wrap gap-2">
-									{#each fontFamilies as font}
-										<button
-											onclick={() => updateEpubSetting('fontFamily', font.id)}
-											class="px-3 py-2 rounded-lg border-2 transition-all text-sm text-[var(--color-surface-text)] {localReaderSettings.epub.fontFamily === font.id ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] hover:border-[var(--color-surface-500)]'}"
-											style="font-family: {font.family}"
-										>
-											{font.name}
-										</button>
-									{/each}
-									<button
-										onclick={() => {}}
-										class="px-3 py-2 rounded-lg border-2 border-dashed border-[var(--color-surface-border)] hover:border-[var(--color-primary-500)] transition-all text-sm flex items-center gap-1 text-[var(--color-surface-text)]"
-									>
-										<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-											<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
-										</svg>
-										Custom
-									</button>
-								</div>
-							</div>
-
-							<!-- Font Weight -->
-							<div class="min-w-0">
-								<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Font Thickness</div>
-								<div class="flex flex-wrap gap-2">
-									{#each fontWeightOptions as option}
-										<button
-											onclick={() => updateEpubSetting('fontWeight', option.value)}
-											class="px-3 py-2 rounded-lg border-2 transition-all text-sm text-[var(--color-surface-text)] {localReaderSettings.epub.fontWeight === option.value ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] hover:border-[var(--color-surface-500)]'}"
-											style="font-weight: {option.value};"
-										>
-											{option.label}
-										</button>
-									{/each}
-								</div>
-							</div>
-
-							<!-- Font Size -->
-							<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Font Size</div>
-								<div class="flex items-center space-x-2">
-									<button
-										onclick={() => updateEpubSetting('fontSize', Math.max(10, localReaderSettings.epub.fontSize - 1))}
-										class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-									>−</button>
-									<span class="text-[var(--color-surface-text)] w-12 text-center">{localReaderSettings.epub.fontSize}px</span>
-									<button
-										onclick={() => updateEpubSetting('fontSize', Math.min(32, localReaderSettings.epub.fontSize + 1))}
-										class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-									>+</button>
-								</div>
-							</div>
-
-							<!-- Line Height -->
-							<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Line Height</div>
-								<div class="flex items-center space-x-2">
-									<button
-										onclick={() => updateEpubSetting('lineHeight', Math.max(1.0, localReaderSettings.epub.lineHeight - 0.1))}
-										class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-									>−</button>
-									<span class="text-[var(--color-surface-text)] w-12 text-center">{localReaderSettings.epub.lineHeight.toFixed(1)}</span>
-									<button
-										onclick={() => updateEpubSetting('lineHeight', Math.min(3.0, localReaderSettings.epub.lineHeight + 0.1))}
-										class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-									>+</button>
-								</div>
-							</div>
-
-							<!-- Text Justification -->
-							<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Text Alignment</div>
-								<div class="inline-flex flex-wrap gap-1">
-									<button
-										onclick={() => updateEpubSetting('justify', false)}
-										aria-pressed={localReaderSettings.epub.justify === false} class="settings-choice"
-									>
-										Left
-									</button>
-									<button
-										onclick={() => updateEpubSetting('justify', true)}
-										aria-pressed={localReaderSettings.epub.justify === true} class="settings-choice"
-									>
-										Justified
-									</button>
-								</div>
-							</div>
-
-						</div>
-						<label for="hyphenate" class="mt-4 settings-toggle-row">
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">Enable Hyphenation</span>
-							<input type="checkbox" id="hyphenate" checked={localReaderSettings.epub.hyphenate} onchange={(e) => updateEpubSetting('hyphenate', e.currentTarget.checked)} class="settings-switch">
-						</label>
-					</div>
-
-					<!-- Layout -->
-					<div class="settings-subsection">
-						<h3 class="text-sm font-semibold text-[var(--color-surface-text)] mb-4 flex items-center">
-							<svg class="w-4 h-4 mr-2 text-[var(--color-surface-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 13a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zM16 13a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z"></path>
-							</svg>
-							Page Layout
-						</h3>
-						<div class="settings-field-grid">
-							<!-- Flow -->
-							<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Flow</div>
-								<div class="inline-flex flex-wrap gap-1">
-									<button
-										onclick={() => updateEpubSetting('flow', 'paginated')}
-										aria-pressed={localReaderSettings.epub.flow === 'paginated'} class="settings-choice"
-									>
-										Paginated
-									</button>
-									<button
-										onclick={() => updateEpubSetting('flow', 'scrolled')}
-										aria-pressed={localReaderSettings.epub.flow === 'scrolled'} class="settings-choice"
-									>
-										Scrolled
-									</button>
-								</div>
-							</div>
-
-							<!-- Column Gap -->
-							<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Column Gap: {localReaderSettings.epub.gap}%</div>
-								<input
-									type="range"
-									min="0"
-									max="20"
-									value={localReaderSettings.epub.gap}
-									oninput={(e) => updateEpubSetting('gap', parseInt(e.currentTarget.value))}
-									class="w-full h-2 bg-[var(--color-surface-700)] rounded-lg appearance-none cursor-pointer"
-								>
-							</div>
-
-							<!-- Max Width -->
-							<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Max Width: {localReaderSettings.epub.maxInlineSize}px</div>
-								<input
-									type="range"
-									min="400"
-									max="1200"
-									step="20"
-									value={localReaderSettings.epub.maxInlineSize}
-									oninput={(e) => updateEpubSetting('maxInlineSize', parseInt(e.currentTarget.value))}
-									class="w-full h-2 bg-[var(--color-surface-700)] rounded-lg appearance-none cursor-pointer"
-								>
-							</div>
-
-							<!-- Max Height -->
-							<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Max Height: {localReaderSettings.epub.maxBlockSize}px</div>
-								<input
-									type="range"
-									min="400"
-									max="2000"
-									step="40"
-									value={localReaderSettings.epub.maxBlockSize}
-									oninput={(e) => updateEpubSetting('maxBlockSize', parseInt(e.currentTarget.value))}
-									class="w-full h-2 bg-[var(--color-surface-700)] rounded-lg appearance-none cursor-pointer"
-								>
-							</div>
-						</div>
-					</div>
-
-					<div class="settings-subsection">
-						<h3 class="mb-4 text-sm font-semibold text-[var(--color-surface-text)]">Reading Controls</h3>
-						<label for="show-current-section" class="settings-toggle-row">
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">Show Current Section</span>
-							<input type="checkbox" id="show-current-section" checked={localReaderSettings.showCurrentSection} onchange={(e) => localReaderSettings = { ...localReaderSettings, showCurrentSection: e.currentTarget.checked }} class="settings-switch">
-						</label>
-						<label for="epub-auto-hide-controls" class="settings-toggle-row">
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">Auto-hide Controls</span>
-							<input type="checkbox" id="epub-auto-hide-controls" checked={localReaderSettings.epub.autoHideControls} onchange={(e) => updateEpubSetting('autoHideControls', e.currentTarget.checked)} class="settings-switch">
-						</label>
-					</div>
-				</div>
-			</div>
-
-			<!-- PDF Reader Settings -->
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)] flex items-center space-x-3">
-					<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center">
-						<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
-						</svg>
-					</div>
-					<div>
-						<h2 class="text-lg font-semibold text-[var(--color-surface-text)]">PDF Reader</h2>
-						<p class="mt-0.5 text-sm leading-5 text-[var(--color-surface-text-muted)]">Settings for PDF documents</p>
-					</div>
-				</div>
-				
-				<div class="p-5 space-y-5">
-					<div class="settings-subsection">
-						<h3 class="text-sm font-semibold text-[var(--color-surface-text)] mb-4">Display</h3>
-						<div class="settings-field-grid">
-							<div>
-								<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Theme</div>
-								<select
-									value={localReaderSettings.pdf.viewMode}
-									onchange={(e) => updatePdfSetting('viewMode', e.currentTarget.value)}
-									class="w-full px-3 py-2 bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] rounded-lg text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-								>
-									<option value="light">Light</option>
-									<option value="dark">Dark</option>
-									<option value="inverted">Extra Dark (Inverted)</option>
-									<option value="sepia">Sepia</option>
-								</select>
-							</div>
-
-							<div>
-								<label for="pdf-global-opening-size" class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Opening size</label>
-								<select id="pdf-global-opening-size" value={localReaderSettings.pdf.openingFitMode}
-									onchange={(e) => updatePdfSetting('openingFitMode', e.currentTarget.value)}
-									class="w-full px-3 py-2 bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] rounded-lg text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]">
-									<option value="fit-page">Fit page</option><option value="fit-width">Fit width</option>
-								</select>
-							</div>
-
-							<label for="pdfAutoHideControls" class="settings-toggle-row">
-								<span class="text-sm font-medium text-[var(--color-surface-text)]">Auto-hide Controls</span>
-								<input type="checkbox" id="pdfAutoHideControls" checked={localReaderSettings.pdf.autoHideControls} onchange={(e) => updatePdfSetting('autoHideControls', e.currentTarget.checked)} class="settings-switch">
-							</label>
-
-							<label for="pdfStandardFullscreen" class="settings-toggle-row">
-								<span class="text-sm font-medium text-[var(--color-surface-text)]">Use Standard Fullscreen</span>
-								<input type="checkbox" id="pdfStandardFullscreen" checked={localReaderSettings.pdf.useStandardFullscreen} onchange={(e) => updatePdfSetting('useStandardFullscreen', e.currentTarget.checked)} class="settings-switch">
-							</label>
-						</div>
-					</div>
-				</div>
-			</div>
-
-			<!-- Comic Reader Settings -->
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)] flex items-center space-x-3">
-					<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center">
-						<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
-						</svg>
-					</div>
-					<div>
-						<h2 class="text-lg font-semibold text-[var(--color-surface-text)]">Comic Book Reader</h2>
-						<p class="mt-0.5 text-sm leading-5 text-[var(--color-surface-text-muted)]">Global defaults for CBZ, CBR, CB7 and CBT. Comics with saved reading settings keep their own choices.</p>
-					</div>
-				</div>
-				
-				<div class="p-5 space-y-5">
-					<!-- Display Settings -->
-					<div class="settings-subsection">
-						<h3 class="text-sm font-semibold text-[var(--color-surface-text)] mb-4">Display</h3>
-						<div class="settings-field-grid">
-							{#if localReaderSettings.cbx.scrollMode === 'paginated'}
-							<!-- Page Spread -->
-							<div>
-								<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Page Spread</div>
-								<ChoiceChips label="Page spread" value={localReaderSettings.cbx.pageSpread} options={[{ id: 'off', name: 'Off' }, { id: 'even', name: 'Even' }, { id: 'odd', name: 'Odd' }]} onchange={(value) => updateCbxSetting('pageSpread', value)} />
-							</div>
-
-							{/if}
-
-							<!-- Fit Mode -->
-							<div>
-								<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Page size</div>
-								<ChoiceChips label="Page size" value={localReaderSettings.cbx.fitMode} options={cbxFitModes.filter(mode => mode.id !== 'automatic')} onchange={(value) => updateCbxSetting('fitMode', value)} />
-							</div>
-
-							<!-- Scroll Mode -->
-							<div>
-								<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Scroll Mode</div>
-								<ChoiceChips label="Scroll mode" value={localReaderSettings.cbx.scrollMode} options={cbxScrollModes} onchange={(value) => updateCbxSetting('scrollMode', value)} />
-							</div>
-
-							<!-- Reading Direction -->
-							<div>
-								<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Reading Direction</div>
-								<ChoiceChips label="Reading direction" value={localReaderSettings.cbx.readingDirection} options={[{ id: 'ltr', name: 'Left to right' }, { id: 'rtl', name: 'Right to left' }]} onchange={(value) => updateCbxSetting('readingDirection', value)} />
-							</div>
-
-							<!-- Background Color -->
-							<div>
-								<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Background Color</div>
-								<div class="flex items-center space-x-2">
-									<input
-										type="color"
-										value={localReaderSettings.cbx.backgroundColor}
-										oninput={(e) => updateCbxSetting('backgroundColor', e.currentTarget.value)}
-										class="w-10 h-10 rounded cursor-pointer"
-									>
-									<span class="text-sm text-[var(--color-surface-text)] font-mono">{localReaderSettings.cbx.backgroundColor}</span>
-								</div>
-							</div>
-						</div>
-					</div>
-
-					<div class="settings-subsection">
-						<h3 class="mb-4 text-sm font-semibold text-[var(--color-surface-text)]">Image Adjustments</h3>
-						<div class="settings-field-grid">
-							<!-- Vibrance -->
-							<div>
-								<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Brightness: {localReaderSettings.cbx.vibrance}%</div>
-								<input
-									type="range"
-									min="0"
-									max="200"
-									value={localReaderSettings.cbx.vibrance}
-									oninput={(e) => updateCbxSetting('vibrance', parseInt(e.currentTarget.value))}
-									class="w-full h-2 bg-[var(--color-surface-700)] rounded-lg appearance-none cursor-pointer"
-								>
-							</div>
-
-							<!-- Saturation -->
-							<div>
-								<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Saturation: {localReaderSettings.cbx.saturation}%</div>
-								<input
-									type="range"
-									min="0"
-									max="200"
-									value={localReaderSettings.cbx.saturation}
-									oninput={(e) => updateCbxSetting('saturation', parseInt(e.currentTarget.value))}
-									class="w-full h-2 bg-[var(--color-surface-700)] rounded-lg appearance-none cursor-pointer"
-								>
-							</div>
-						</div>
-					</div>
-
-					{#if localReaderSettings.cbx.scrollMode === 'long-strip' || localReaderSettings.cbx.scrollMode === 'infinite'}
-						<!-- Strip Max Width -->
-						<div class="max-w-xs">
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">
-								Strip Max Width: {localReaderSettings.cbx.stripMaxWidthPercent}%
-							</div>
+								</span>
+								<span class="mt-0.5 block max-w-3xl text-xs leading-5 text-[var(--color-surface-text-muted)]">
+									Prevent scans, refreshes, provider lookups, and cover regeneration from replacing existing values. User-edited fields stay protected individually when off.
+								</span>
+							</span>
 							<input
-								type="range"
-								min="50"
-								max="100"
-								value={localReaderSettings.cbx.stripMaxWidthPercent}
-								oninput={(e) => updateCbxSetting('stripMaxWidthPercent', parseInt(e.currentTarget.value))}
-								class="w-full h-2 bg-[var(--color-surface-700)] rounded-lg appearance-none cursor-pointer"
-							>
-							<div class="flex justify-between text-xs text-[var(--color-surface-text-muted)] mt-1">
-								<span>50%</span>
-								<span>100%</span>
-							</div>
-						</div>
-					{/if}
-
-					<ComicReadingOptions settings={localReaderSettings.cbx} onchange={updateCbxSetting} />
-					<label class="settings-toggle-row">
-						<span class="text-sm font-medium text-[var(--color-surface-text)]">Show page arrows on desktop</span>
-						<input type="checkbox" checked={localReaderSettings.cbx.showNavigationArrowsDesktop} onchange={(e) => updateCbxSetting('showNavigationArrowsDesktop', e.currentTarget.checked)} class="settings-switch">
-					</label>
-					<label class="settings-toggle-row">
-						<span class="text-sm font-medium text-[var(--color-surface-text)]">Show page arrows on mobile</span>
-						<input type="checkbox" checked={localReaderSettings.cbx.showNavigationArrowsMobile} onchange={(e) => updateCbxSetting('showNavigationArrowsMobile', e.currentTarget.checked)} class="settings-switch">
-					</label>
-					<p class="text-xs text-[var(--color-surface-text-muted)]">Applies to all comics. Mobile uses screens up to 768px wide.</p>
-					<label for="cbx-auto-hide-controls" class="settings-toggle-row">
-						<span class="text-sm font-medium text-[var(--color-surface-text)]">Auto-hide Controls</span>
-						<input type="checkbox" id="cbx-auto-hide-controls" checked={localReaderSettings.cbx.autoHideControls} onchange={(e) => updateCbxSetting('autoHideControls', e.currentTarget.checked)} class="settings-switch">
-					</label>
-				</div>
-			</div>
-
-			<!-- Speed Reader Settings -->
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)] flex items-center space-x-3">
-					<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center">
-						<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
-						</svg>
-					</div>
-					<div>
-						<h2 class="text-lg font-semibold text-[var(--color-surface-text)]">Speed Reader</h2>
-						<p class="mt-0.5 text-sm leading-5 text-[var(--color-surface-text-muted)]">RSVP speed reading settings</p>
-					</div>
-				</div>
-				
-				<div class="p-5 space-y-5">
-					<div class="settings-subsection">
-						<h3 class="mb-4 text-sm font-semibold text-[var(--color-surface-text)]">Reading Pace</h3>
-						<div class="settings-field-grid">
-						<!-- WPM -->
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Words Per Minute</div>
-							<div class="flex items-center space-x-2">
-								<button
-									onclick={() => updateSpeedReaderSetting('wpm', Math.max(100, localReaderSettings.speedReader.wpm - 25))}
-									class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-								>−</button>
-								<span class="text-[var(--color-surface-text)] w-16 text-center font-mono">{localReaderSettings.speedReader.wpm}</span>
-								<button
-									onclick={() => updateSpeedReaderSetting('wpm', Math.min(1200, localReaderSettings.speedReader.wpm + 25))}
-									class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-								>+</button>
-							</div>
-						</div>
-
-						<!-- Sentence Pause -->
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Sentence Pause</div>
-							<div class="flex items-center space-x-2">
-								<button
-									onclick={() => updateSpeedReaderSetting('sentencePause', Math.max(100, localReaderSettings.speedReader.sentencePause - 50))}
-									class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-								>−</button>
-								<span class="text-[var(--color-surface-text)] w-16 text-center">{localReaderSettings.speedReader.sentencePause}ms</span>
-								<button
-									onclick={() => updateSpeedReaderSetting('sentencePause', Math.min(500, localReaderSettings.speedReader.sentencePause + 50))}
-									class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-								>+</button>
-							</div>
-						</div>
-						</div>
-					</div>
-
-					<div class="settings-subsection">
-						<h3 class="mb-4 text-sm font-semibold text-[var(--color-surface-text)]">Typography</h3>
-						<div class="settings-field-grid">
-						<!-- Word Size -->
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Word Size</div>
-							<div class="flex items-center space-x-2">
-								<button
-									onclick={() => updateSpeedReaderSetting('wordSize', Math.max(24, localReaderSettings.speedReader.wordSize - 4))}
-									class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-								>−</button>
-								<span class="text-[var(--color-surface-text)] w-12 text-center">{localReaderSettings.speedReader.wordSize}px</span>
-								<button
-									onclick={() => updateSpeedReaderSetting('wordSize', Math.min(72, localReaderSettings.speedReader.wordSize + 4))}
-									class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-								>+</button>
-							</div>
-						</div>
-
-						<!-- Font Thickness -->
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Font Thickness</div>
-							<select
-								value={localReaderSettings.speedReader.fontWeight}
-								onchange={(e) => updateSpeedReaderSetting('fontWeight', parseInt(e.currentTarget.value))}
-								class="w-full px-3 py-2 bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] rounded-lg text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-							>
-								{#each fontWeightOptions as option}
-									<option value={option.value}>{option.label}</option>
-								{/each}
-							</select>
-						</div>
-
-						</div>
-					</div>
-
-					<div class="settings-subsection">
-						<h3 class="mb-4 text-sm font-semibold text-[var(--color-surface-text)]">Focus Cues</h3>
-						<div class="settings-field-grid">
-						<!-- Focal Point -->
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Focal Point</div>
-							<div class="flex items-center space-x-2">
-								<button
-									onclick={() => updateSpeedReaderSetting('focalPoint', Math.max(0.2, localReaderSettings.speedReader.focalPoint - 0.02))}
-									class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-								>−</button>
-								<span class="text-[var(--color-surface-text)] w-12 text-center">{(localReaderSettings.speedReader.focalPoint * 100).toFixed(0)}%</span>
-								<button
-									onclick={() => updateSpeedReaderSetting('focalPoint', Math.min(0.6, localReaderSettings.speedReader.focalPoint + 0.02))}
-									class="w-8 h-8 rounded bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] flex items-center justify-center"
-								>+</button>
-							</div>
-						</div>
-
-						<!-- Focus Indicator -->
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Focus Indicator</div>
-							<select 
-								value={localReaderSettings.speedReader.focusIndicator} 
-								onchange={(e) => updateSpeedReaderSetting('focusIndicator', e.currentTarget.value)}
-								class="w-full px-3 py-2 bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] rounded-lg text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-							>
-								<option value="off">Off</option>
-								<option value="lines">Lines</option>
-								<option value="arrows">Arrows</option>
-							</select>
-						</div>
-
-						<!-- Accent Color -->
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Accent Color</div>
-							<div class="flex items-center space-x-3">
-								<input
-									type="color"
-									value={localReaderSettings.speedReader.accentColor}
-									onchange={(e) => updateSpeedReaderSetting('accentColor', e.currentTarget.value)}
-									class="w-10 h-10 rounded cursor-pointer"
-								>
-								<span class="text-sm text-[var(--color-surface-text)] font-mono">{localReaderSettings.speedReader.accentColor}</span>
-							</div>
-						</div>
-
-						<!-- Accent Enabled -->
-						<label for="accent-enabled" class="settings-toggle-row">
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">Enable Accent Character</span>
-							<input type="checkbox" id="accent-enabled" checked={localReaderSettings.speedReader.accentEnabled} onchange={(e) => updateSpeedReaderSetting('accentEnabled', e.currentTarget.checked)} class="settings-switch">
+								bind:this={globalMetadataProtectionCheckbox}
+								type="checkbox"
+								checked={allLibrariesProtected}
+								disabled={globalMetadataProtectionSaving || !settings.libraries?.length}
+								onchange={updateAllLibraryMetadataProtection}
+								aria-label="Protect existing metadata in all libraries"
+								class="settings-switch"
+							/>
 						</label>
-
-						<!-- Horizontal Bars -->
-						<label for="horizontal-bars" class="settings-toggle-row">
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">Show Horizontal Focus Lines</span>
-							<input type="checkbox" id="horizontal-bars" checked={localReaderSettings.speedReader.horizontalBars} onchange={(e) => updateSpeedReaderSetting('horizontalBars', e.currentTarget.checked)} class="settings-switch">
-						</label>
-						</div>
-					</div>
-				</div>
-			</div>
-
-			<!-- Audio Reader Settings -->
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)] flex items-center space-x-3">
-					<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center">
-						<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"></path>
-						</svg>
-					</div>
-					<div>
-						<h2 class="text-lg font-semibold text-[var(--color-surface-text)]">Audio</h2>
-						<p class="mt-0.5 text-sm leading-5 text-[var(--color-surface-text-muted)]">Playback, queue, and audio reader settings</p>
-					</div>
-				</div>
-				
-				<div class="p-5">
-					<div class="settings-subsection">
-						<h3 class="mb-4 text-sm font-semibold text-[var(--color-surface-text)]">Playback and Controls</h3>
-						<div class="settings-field-grid">
-						<!-- Playback Speed -->
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Spoken Audio Speed</div>
-							<select
-								value={String(Number(localReaderSettings.audio.playbackSpeed) || 1)}
-								onchange={(e) => updateAudioSetting('playbackSpeed', parseFloat(e.currentTarget.value))}
-								class="w-full px-3 py-2 bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] rounded-lg text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-							>
-								<option value="0.5">0.5x</option>
-								<option value="0.75">0.75x</option>
-								<option value="1">1.0x (Normal)</option>
-								<option value="1.25">1.25x</option>
-								<option value="1.5">1.5x</option>
-								<option value="1.75">1.75x</option>
-								<option value="2">2.0x</option>
-								<option value="2.5">2.5x</option>
-								<option value="3">3.0x</option>
-							</select>
-						</div>
-
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Music Speed</div>
-							<select value={String(Number(localReaderSettings.audio.musicPlaybackSpeed) || 1)} onchange={(e) => updateAudioSetting('musicPlaybackSpeed', parseFloat(e.currentTarget.value))} class="w-full px-3 py-2 bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] rounded-lg text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]">
-								<option value="0.75">0.75x</option><option value="1">1.0x (Normal)</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2.0x</option>
-							</select>
-						</div>
-
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Skip Backward</div>
-							<select value={String(localReaderSettings.audio.skipBackward)} onchange={(e) => updateAudioSetting('skipBackward', Number(e.currentTarget.value))} class="w-full px-3 py-2 bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] rounded-lg text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]">
-								{#each skipIntervalOptions as option}<option value={option.value}>{option.label}</option>{/each}
-							</select>
-						</div>
-
-						<div>
-							<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Skip Forward</div>
-							<select value={String(localReaderSettings.audio.skipForward)} onchange={(e) => updateAudioSetting('skipForward', Number(e.currentTarget.value))} class="w-full px-3 py-2 bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] rounded-lg text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]">
-								{#each skipIntervalOptions as option}<option value={option.value}>{option.label}</option>{/each}
-							</select>
-						</div>
-
-						<label for="auto-advance" class="settings-toggle-row">
-							<span>
-								<span class="block text-sm font-medium text-[var(--color-surface-text)]">Continue Through Queue</span>
-								<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Start the next queued track when the current track ends.</span>
-							</span>
-							<input type="checkbox" id="auto-advance" checked={localReaderSettings.audio.autoAdvance} onchange={(e) => updateAudioSetting('autoAdvance', e.currentTarget.checked)} class="settings-switch">
-						</label>
-
-						<label for="confirm-queue-duplicates" class="settings-toggle-row settings-toggle-row-description">
-							<span>
-								<span class="block text-sm font-medium text-[var(--color-surface-text)]">Ask Before Adding Queue Duplicates</span>
-								<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Confirm before adding another copy of an audio file that is already queued.</span>
-							</span>
-							<input type="checkbox" id="confirm-queue-duplicates" checked={localReaderSettings.audio.confirmQueueDuplicates} onchange={(e) => updateAudioSetting('confirmQueueDuplicates', e.currentTarget.checked)} class="settings-switch">
-						</label>
-						</div>
-					</div>
-				</div>
-			</div>
-
-			<!-- Save Button -->
-			<div class="flex justify-end pt-4">
-				<button
-					onclick={saveReaderSettings}
-					class="accent-action flex items-center space-x-2 rounded-lg px-6 py-2.5 font-medium transition-colors"
-				>
-					{#if settingsSaved}
-						<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-						</svg>
-						<span>Saved</span>
-					{:else}
-						<span>Save Reader Settings</span>
-					{/if}
-				</button>
-			</div>
-		</div>
-
-	{:else if activeTab === 'general'}
-		<div class="space-y-6">
-			<!-- Libraries -->
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-surface-border)] px-5 py-3.5">
-					<div class="flex items-center space-x-3">
-						<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center flex-shrink-0">
-							<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 14v3m4-3v3m4-3v3M3 21h18M3 10h18M3 7l9-4 9 4M4 10h16v11H4V10z"></path>
-							</svg>
-						</div>
-						<div class="min-w-0 space-y-0.5">
-							<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Libraries</h2>
-							<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">
-								Configure library folders and scanning
-								<span class="mx-1.5 opacity-50">&middot;</span>
-								<a href="/settings?tab=system#scheduled-tasks" onclick={async (event) => { event.preventDefault(); setActiveTab('system'); await tick(); document.getElementById('scheduled-tasks')?.scrollIntoView({ block: 'start' }); }} class="text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)] hover:underline">Automatic scans</a>
-							</p>
-						</div>
-					</div>
-					<div class="flex w-full items-center gap-2 sm:w-auto">
-						<button
-							type="button"
-							onclick={triggerScan}
-							class="inline-flex h-9 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 text-sm font-medium text-[var(--color-surface-text-muted)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] disabled:cursor-not-allowed disabled:opacity-70 sm:flex-none"
-							title={scanActive ? 'View activity' : 'Scan all libraries'}
-						>
-							<svg class="h-4 w-4 {scanActive ? 'animate-scan-spin text-[var(--color-primary-400)]' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-							</svg>
-							<span>{scanActive ? 'View Activity' : 'Scan All'}</span>
-						</button>
-						<button
-							type="button"
-							onclick={() => openLibraryModal()}
-							class="accent-action inline-flex h-9 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 text-sm font-medium transition-colors sm:flex-none"
-						>
-							<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
-							</svg>
-							<span>Add Library</span>
-						</button>
-					</div>
-				</div>
-				<div class="p-5 space-y-4">
-					<label class="flex items-center justify-between gap-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-4 py-3 transition-colors hover:border-[var(--color-primary-500)]/60">
-						<span class="min-w-0">
-							<span class="flex flex-wrap items-center gap-2">
-								<span class="text-sm font-medium text-[var(--color-surface-text)]">Protect existing metadata in all libraries</span>
-								{#if settings.libraries?.length}
-									<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-primary-400)]">
-										{protectedLibraryCount}/{settings.libraries.length} protected
-									</span>
-								{/if}
-							</span>
-							<span class="mt-0.5 block max-w-3xl text-xs leading-5 text-[var(--color-surface-text-muted)]">
-								Prevent scans, refreshes, provider lookups, and cover regeneration from replacing existing values. User-edited fields stay protected individually when off.
-							</span>
-						</span>
-						<input
-							bind:this={globalMetadataProtectionCheckbox}
-							type="checkbox"
-							checked={allLibrariesProtected}
-							disabled={globalMetadataProtectionSaving || !settings.libraries?.length}
-							onchange={updateAllLibraryMetadataProtection}
-							aria-label="Protect existing metadata in all libraries"
-							class="settings-switch"
-						/>
-					</label>
-					{#if globalMetadataProtectionMessage}
-						<p class="text-xs text-[var(--color-surface-text-muted)]">{globalMetadataProtectionMessage}</p>
-					{/if}
-					{#if settings.libraries && settings.libraries.length > 0}
-						<div class="divide-y divide-[var(--color-surface-border)] overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]">
-							{#each settings.libraries as lib (lib.id)}
-								{@const parsedIcon = parseLibraryIcon(lib.icon || (lib.media_scope === 'audio' ? DEFAULT_AUDIO_LIBRARY_ICON : DEFAULT_LIBRARY_ICON))}
-								{@const cleanPaths = (lib.paths || []).filter((p: string) => p.trim())}
-								{@const itemCount = lib.book_count ?? 0}
-								<div class="flex flex-col gap-2.5 px-4 py-3 transition-colors sm:flex-row sm:items-center sm:justify-between {isLibraryScanActive(lib) ? 'bg-[var(--color-primary-500)]/5' : 'hover:bg-[var(--color-surface-overlay)]/60'}">
-									<div class="flex min-w-0 flex-1 items-start gap-3">
-										<div class="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] text-[var(--color-primary-400)]">
-											{#if isLibraryScanActive(lib)}
-												<svg class="h-4 w-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-												</svg>
-											{:else if parsedIcon?.svg}
-												<div class="settings-library-icon h-4 w-4">
-													{@html parsedIcon.svg}
-												</div>
-											{:else}
-												<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
-												</svg>
-											{/if}
-										</div>
-										<div class="min-w-0 flex-1">
-											<div class="flex flex-wrap items-center gap-1.5">
-												<h3 class="truncate text-sm font-semibold text-[var(--color-surface-text)]">{lib.name}</h3>
-												<span class="rounded-full bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--color-surface-text-muted)]">
-													{itemCount.toLocaleString()} {lib.media_scope === 'audio' ? (itemCount === 1 ? 'item' : 'items') : (itemCount === 1 ? 'book' : 'books')}
-												</span>
-												{#if lib.media_scope === 'audio'}
-													<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Audio</span>
-												{/if}
-												{#if lib.metadata_protection_enabled}
-													<span class="rounded-full border border-[var(--color-primary-500)]/30 bg-[var(--color-primary-500)]/10 px-1.5 py-0.5 text-[11px] text-[var(--color-primary-400)]">Protected</span>
-												{/if}
-												{#if lib.exclude_from_suggestions}
-													<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Hidden</span>
-												{/if}
-												{#if isLibraryScanRunning(lib)}
-													<span class="passive-status-indicator">Scanning</span>
-												{:else if isLibraryScanQueued(lib)}
-													<span class="rounded-full bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-surface-text-muted)]">Queued</span>
+						{#if globalMetadataProtectionMessage}
+							<p class="text-xs text-[var(--color-surface-text-muted)]">{globalMetadataProtectionMessage}</p>
+						{/if}
+						{#if settings.libraries && settings.libraries.length > 0}
+							<div class="divide-y divide-[var(--color-surface-border)] overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]">
+								{#each settings.libraries as lib (lib.id)}
+									{@const parsedIcon = parseLibraryIcon(lib.icon || (lib.media_scope === 'audio' ? DEFAULT_AUDIO_LIBRARY_ICON : DEFAULT_LIBRARY_ICON))}
+									{@const cleanPaths = (lib.paths || []).filter((p: string) => p.trim())}
+									{@const itemCount = lib.book_count ?? 0}
+									<div class="flex flex-col gap-2.5 px-4 py-3 transition-colors sm:flex-row sm:items-center sm:justify-between {isLibraryScanActive(lib) ? 'bg-[var(--color-primary-500)]/5' : 'hover:bg-[var(--color-surface-overlay)]/60'}">
+										<div class="flex min-w-0 flex-1 items-start gap-3">
+											<div class="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] text-[var(--color-primary-400)]">
+												{#if isLibraryScanActive(lib)}
+													<svg class="h-4 w-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+													</svg>
+												{:else if parsedIcon?.svg}
+													<div class="settings-library-icon h-4 w-4">
+														{@html parsedIcon.svg}
+													</div>
+												{:else}
+													<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+													</svg>
 												{/if}
 											</div>
-											{#if cleanPaths.length > 0}
-												<div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--color-surface-text-muted)]">
-													{#each cleanPaths as path}
-														<span class="inline-flex min-w-0 max-w-full items-center gap-1">
-															<svg class="h-3.5 w-3.5 flex-shrink-0 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-																<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
-															</svg>
-															<span class="truncate font-mono">{path}</span>
-														</span>
-													{/each}
+											<div class="min-w-0 flex-1">
+												<div class="flex flex-wrap items-center gap-1.5">
+													<h3 class="truncate text-sm font-semibold text-[var(--color-surface-text)]">{lib.name}</h3>
+													<span class="rounded-full bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--color-surface-text-muted)]">
+														{itemCount.toLocaleString()} {lib.media_scope === 'audio' ? (itemCount === 1 ? 'item' : 'items') : (itemCount === 1 ? 'book' : 'books')}
+													</span>
+													{#if lib.media_scope === 'audio'}
+														<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Audio</span>
+													{/if}
+													{#if lib.metadata_protection_enabled}
+														<span class="rounded-full border border-[var(--color-primary-500)]/30 bg-[var(--color-primary-500)]/10 px-1.5 py-0.5 text-[11px] text-[var(--color-primary-400)]">Protected</span>
+													{/if}
+													{#if lib.exclude_from_suggestions}
+														<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Hidden</span>
+													{/if}
+													{#if isLibraryScanRunning(lib)}
+														<span class="passive-status-indicator">Scanning</span>
+													{:else if isLibraryScanQueued(lib)}
+														<span class="rounded-full bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-surface-text-muted)]">Queued</span>
+													{/if}
 												</div>
-											{/if}
+												{#if cleanPaths.length > 0}
+													<div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--color-surface-text-muted)]">
+														{#each cleanPaths as path}
+															<span class="inline-flex min-w-0 max-w-full items-center gap-1">
+																<svg class="h-3.5 w-3.5 flex-shrink-0 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+																	<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
+																</svg>
+																<span class="truncate font-mono">{path}</span>
+															</span>
+														{/each}
+													</div>
+												{/if}
+											</div>
 										</div>
-									</div>
-									<div class="flex items-center justify-end gap-1 sm:flex-shrink-0">
-										<button
-											type="button"
-											onclick={() => scanLibrary(lib)}
-											disabled={isLibraryScanActive(lib)}
-											class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-primary-400)] disabled:cursor-not-allowed disabled:opacity-60"
-											title="Scan Library"
-											aria-label="Scan {lib.name}"
-										>
-											<svg class="w-4 h-4 {isLibraryScanActive(lib) ? 'animate-scan-spin text-[var(--color-primary-400)]' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-											</svg>
-										</button>
-										<button
-											type="button"
-											onclick={() => openLibraryModal(lib)}
-											class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
-											title="Edit Library"
-											aria-label="Edit {lib.name}"
-										>
-											<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
-											</svg>
-										</button>
-										<button
-											type="button"
-											onclick={() => deleteLibrary(lib)}
-											disabled={deletingLibraryId === lib.id}
-											class="rounded-md p-1.5 text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:opacity-50"
-											title="Delete Library"
-											aria-label="Delete {lib.name}"
-										>
-											{#if deletingLibraryId === lib.id}
-												<svg class="w-4 h-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+										<div class="flex items-center justify-end gap-1 sm:flex-shrink-0">
+											<button
+												type="button"
+												onclick={() => scanLibrary(lib)}
+												disabled={isLibraryScanActive(lib)}
+												class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-primary-400)] disabled:cursor-not-allowed disabled:opacity-60"
+												title="Scan Library"
+												aria-label="Scan {lib.name}"
+											>
+												<svg class="h-4 w-4 {isLibraryScanActive(lib) ? 'animate-scan-spin text-[var(--color-primary-400)]' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
 												</svg>
-											{:else}
-												<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+											</button>
+											<button
+												type="button"
+												onclick={() => openLibraryModal(lib)}
+												class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
+												title="Edit Library"
+												aria-label="Edit {lib.name}"
+											>
+												<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
 												</svg>
-											{/if}
-										</button>
+											</button>
+											<button
+												type="button"
+												onclick={() => deleteLibrary(lib)}
+												disabled={deletingLibraryId === lib.id}
+												class="rounded-md p-1.5 text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:opacity-50"
+												title="Delete Library"
+												aria-label="Delete {lib.name}"
+											>
+												{#if deletingLibraryId === lib.id}
+													<svg class="h-4 w-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+													</svg>
+												{:else}
+													<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+													</svg>
+												{/if}
+											</button>
+										</div>
 									</div>
-								</div>
-							{/each}
-						</div>
-					{:else}
-						<div class="rounded-lg border border-dashed border-[var(--color-surface-border)] py-8 text-center">
-							<svg class="w-10 h-10 text-[var(--color-primary-400)] mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
-							</svg>
-							<p class="text-sm text-[var(--color-surface-text-muted)]">No libraries configured</p>
-						</div>
-					{/if}
-				</div>
-			</div>
-
-			<!-- Removed Books (Re-Import Prevention) -->
-			<RemovedBooksPanel
-				libraries={settings.libraries ?? []}
-				onScanLibraries={triggerScan}
-			/>
-
-			<!-- Book Covers -->
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-surface-border)] px-5 py-3.5">
-					<div class="flex items-center space-x-3">
-						<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center flex-shrink-0">
-							<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 20l9-5-9-5-9 5 9 5zm0-10l9-5-9-5-9 5 9 5z"></path>
-							</svg>
-						</div>
-						<div class="min-w-0 space-y-0.5">
-							<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Book Covers</h2>
-							<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Configure cover framing and regenerate stored thumbnails</p>
-						</div>
-					</div>
-				</div>
-				<div class="p-5 space-y-4">
-					<label class="settings-toggle-row settings-toggle-row-description">
-						<span>
-							<span class="block text-sm font-medium text-[var(--color-surface-text)]">Preserve Full Cover Art</span>
-							<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Fit the entire cover into a filled frame without trimming edges.</span>
-						</span>
-						<input
-							type="checkbox"
-							checked={bookCoverSettings.preserve_full_cover}
-							onchange={(e) => updateBookCoverSetting('preserve_full_cover', e.currentTarget.checked)}
-							class="settings-switch"
-						>
-					</label>
-
-					<div class="flex flex-col gap-3 border-t border-[var(--color-surface-border)] pt-4 sm:flex-row sm:items-center sm:justify-between">
-						<div class="min-w-0">
-							<div class="text-sm font-medium text-[var(--color-surface-text)]">Wide Comic Spread Fallback</div>
-							<p class="mt-0.5 text-xs text-[var(--color-surface-text-muted)]">Used when a comic's first page is a double-page spread. Override per library in Edit Library.</p>
-						</div>
-						<div class="sm:w-64 sm:flex-shrink-0">
-							<ChoiceChips
-								label="Wide Comic Spread Fallback"
-								value={bookCoverSettings.comic_spread_fallback}
-								options={globalComicSpreadFallbackOptions}
-								onchange={(value) => updateBookCoverSetting('comic_spread_fallback', value)}
-							/>
-						</div>
-					</div>
-
-					{#if !bookCoverSettings.preserve_full_cover}
-						<div class="space-y-4 border-t border-[var(--color-surface-border)] pt-4">
-							<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-								<label class="settings-toggle-row settings-toggle-row-description">
-									<span>
-										<span class="block text-sm font-medium text-[var(--color-surface-text)]">Vertical Cover Cropping</span>
-										<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Crop very tall covers from the top</span>
-									</span>
-									<input
-										type="checkbox"
-										checked={bookCoverSettings.vertical_cropping}
-										onchange={(e) => updateBookCoverSetting('vertical_cropping', e.currentTarget.checked)}
-										class="settings-switch"
-									>
-								</label>
-								<label class="settings-toggle-row settings-toggle-row-description">
-									<span>
-										<span class="block text-sm font-medium text-[var(--color-surface-text)]">Horizontal Cover Cropping</span>
-										<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Crop very wide covers from the left</span>
-									</span>
-									<input
-										type="checkbox"
-										checked={bookCoverSettings.horizontal_cropping}
-										onchange={(e) => updateBookCoverSetting('horizontal_cropping', e.currentTarget.checked)}
-										class="settings-switch"
-									>
-								</label>
+								{/each}
 							</div>
-							<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-								<div>
-									<div class="mb-2 text-sm font-medium text-[var(--color-surface-text)]">Aspect Ratio Threshold</div>
-									<div class="flex items-center gap-3">
-										<input
-											type="range"
-											min="1.25"
-											max="5"
-											step="0.05"
-											value={bookCoverSettings.aspect_ratio_threshold}
-											oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
-											class="h-2 flex-1 cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
-										>
-										<input
-											type="number"
-											min="1.25"
-											max="5"
-											step="0.05"
-											value={bookCoverSettings.aspect_ratio_threshold}
-											oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
-											class="w-24 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-1.5 font-mono text-sm text-[var(--color-surface-text)]"
-										>
-									</div>
-								</div>
-								<label class="settings-toggle-row settings-toggle-row-description">
-									<span>
-										<span class="block text-sm font-medium text-[var(--color-surface-text)]">Smart Cropping</span>
-										<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Skip uniform margins when cropping</span>
-									</span>
-									<input
-										type="checkbox"
-										checked={bookCoverSettings.smart_cropping}
-										onchange={(e) => updateBookCoverSetting('smart_cropping', e.currentTarget.checked)}
-										class="settings-switch"
-									>
-								</label>
+						{:else}
+							<div class="rounded-lg border border-dashed border-[var(--color-surface-border)] py-8 text-center">
+								<svg class="mx-auto mb-2 h-10 w-10 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
+								</svg>
+								<p class="text-sm text-[var(--color-surface-text-muted)]">No libraries configured</p>
 							</div>
-						</div>
-					{/if}
-				</div>
-				<div class="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/40 px-5 py-3.5">
-					<div class="flex flex-wrap items-center gap-2">
-						<button
-							type="button"
-							onclick={() => regenerateBookCovers('missing')}
-							disabled={coverRegenerating}
-							class="h-9 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 text-sm font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] disabled:opacity-50"
-						>
-							Regenerate Missing
-						</button>
-						<button
-							type="button"
-							onclick={() => regenerateBookCovers('all')}
-							disabled={coverRegenerating}
-							class="h-9 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 text-sm font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] disabled:opacity-50"
-						>
-							{coverRegenerating ? 'Starting...' : 'Regenerate All'}
-						</button>
-						{#if coverActionMessage}
-							<span class="text-xs text-[var(--color-primary-400)]">{coverActionMessage}</span>
-						{:else if coverSettingsDirty}
-							<span class="text-xs text-[var(--color-surface-text-muted)]">Save settings before regenerating to apply changes.</span>
 						{/if}
 					</div>
-					<button
-						type="button"
-						onclick={saveBookCoverSettings}
-						disabled={coverSettingsSaving || (!coverSettingsDirty && !coverSettingsSaved)}
-						class="accent-action h-9 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-colors"
-					>
-						{coverSettingsSaved ? 'Saved' : coverSettingsSaving ? 'Saving...' : 'Save Cover Settings'}
-					</button>
+				</div>
+
+				<!-- Removed Books (Re-Import Prevention) -->
+				<RemovedBooksPanel
+					libraries={settings.libraries ?? []}
+					onScanLibraries={triggerScan}
+				/>
+
+				<!-- Book Covers -->
+				<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
+					<div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-surface-border)] px-5 py-3.5">
+						<div class="flex items-center space-x-3">
+							<div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-500)]/20">
+								<svg class="h-5 w-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 20l9-5-9-5-9 5 9 5zm0-10l9-5-9-5-9 5 9 5z"></path>
+								</svg>
+							</div>
+							<div class="min-w-0 space-y-0.5">
+								<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Book Covers</h2>
+								<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Configure cover framing and regenerate stored thumbnails</p>
+							</div>
+						</div>
+					</div>
+					<div class="space-y-4 p-5">
+						<label class="settings-toggle-row settings-toggle-row-description">
+							<span>
+								<span class="block text-sm font-medium text-[var(--color-surface-text)]">Preserve Full Cover Art</span>
+								<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Fit the entire cover into a filled frame without trimming edges.</span>
+							</span>
+							<input
+								type="checkbox"
+								checked={bookCoverSettings.preserve_full_cover}
+								onchange={(e) => updateBookCoverSetting('preserve_full_cover', e.currentTarget.checked)}
+								class="settings-switch"
+							/>
+						</label>
+
+						<div class="flex flex-col gap-3 border-t border-[var(--color-surface-border)] pt-4 sm:flex-row sm:items-center sm:justify-between">
+							<div class="min-w-0">
+								<div class="text-sm font-medium text-[var(--color-surface-text)]">Wide Comic Spread Fallback</div>
+								<p class="mt-0.5 text-xs text-[var(--color-surface-text-muted)]">Used when a comic's first page is a double-page spread. Override per library in Edit Library.</p>
+							</div>
+							<div class="sm:w-64 sm:flex-shrink-0">
+								<ChoiceChips
+									label="Wide Comic Spread Fallback"
+									value={bookCoverSettings.comic_spread_fallback}
+									options={globalComicSpreadFallbackOptions}
+									onchange={(value) => updateBookCoverSetting('comic_spread_fallback', value)}
+								/>
+							</div>
+						</div>
+
+						{#if !bookCoverSettings.preserve_full_cover}
+							<div class="space-y-4 border-t border-[var(--color-surface-border)] pt-4">
+								<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+									<label class="settings-toggle-row settings-toggle-row-description">
+										<span>
+											<span class="block text-sm font-medium text-[var(--color-surface-text)]">Vertical Cover Cropping</span>
+											<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Crop very tall covers from the top</span>
+										</span>
+										<input
+											type="checkbox"
+											checked={bookCoverSettings.vertical_cropping}
+											onchange={(e) => updateBookCoverSetting('vertical_cropping', e.currentTarget.checked)}
+											class="settings-switch"
+										/>
+									</label>
+									<label class="settings-toggle-row settings-toggle-row-description">
+										<span>
+											<span class="block text-sm font-medium text-[var(--color-surface-text)]">Horizontal Cover Cropping</span>
+											<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Crop very wide covers from the left</span>
+										</span>
+										<input
+											type="checkbox"
+											checked={bookCoverSettings.horizontal_cropping}
+											onchange={(e) => updateBookCoverSetting('horizontal_cropping', e.currentTarget.checked)}
+											class="settings-switch"
+										/>
+									</label>
+								</div>
+								<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+									<div>
+										<div class="mb-2 text-sm font-medium text-[var(--color-surface-text)]">Aspect Ratio Threshold</div>
+										<div class="flex items-center gap-3">
+											<input
+												type="range"
+												min="1.25"
+												max="5"
+												step="0.05"
+												value={bookCoverSettings.aspect_ratio_threshold}
+												oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
+												class="h-2 flex-1 cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
+											/>
+											<input
+												type="number"
+												min="1.25"
+												max="5"
+												step="0.05"
+												value={bookCoverSettings.aspect_ratio_threshold}
+												oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
+												class="w-24 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-1.5 font-mono text-sm text-[var(--color-surface-text)]"
+											/>
+										</div>
+									</div>
+									<label class="settings-toggle-row settings-toggle-row-description">
+										<span>
+											<span class="block text-sm font-medium text-[var(--color-surface-text)]">Smart Cropping</span>
+											<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Skip uniform margins when cropping</span>
+										</span>
+										<input
+											type="checkbox"
+											checked={bookCoverSettings.smart_cropping}
+											onchange={(e) => updateBookCoverSetting('smart_cropping', e.currentTarget.checked)}
+											class="settings-switch"
+										/>
+									</label>
+								</div>
+							</div>
+						{/if}
+					</div>
+					<div class="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/40 px-5 py-3.5">
+						<div class="flex flex-wrap items-center gap-2">
+							<button
+								type="button"
+								onclick={() => regenerateBookCovers('missing')}
+								disabled={coverRegenerating}
+								class="h-9 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 text-sm font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] disabled:opacity-50"
+							>
+								Regenerate Missing
+							</button>
+							<button
+								type="button"
+								onclick={() => regenerateBookCovers('all')}
+								disabled={coverRegenerating}
+								class="h-9 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 text-sm font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] disabled:opacity-50"
+							>
+								{coverRegenerating ? 'Starting...' : 'Regenerate All'}
+							</button>
+							{#if coverActionMessage}
+								<span class="text-xs text-[var(--color-primary-400)]">{coverActionMessage}</span>
+							{:else if coverSettingsDirty}
+								<span class="text-xs text-[var(--color-surface-text-muted)]">Save settings before regenerating to apply changes.</span>
+							{/if}
+						</div>
+						<button
+							type="button"
+							onclick={saveBookCoverSettings}
+							disabled={coverSettingsSaving || (!coverSettingsDirty && !coverSettingsSaved)}
+							class="accent-action h-9 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-colors"
+						>
+							{coverSettingsSaved ? 'Saved' : coverSettingsSaving ? 'Saving...' : 'Save Cover Settings'}
+						</button>
+					</div>
 				</div>
 			</div>
-		</div>
-	{:else if activeTab === 'opds'}
-		<OpdsPanel />
-	{:else if activeTab === 'jobs'}
-		<JobsPanel />
-	{:else if activeTab === 'system'}
-		<SystemPanel />
-	{/if}
+		{:else if activeTab === 'opds'}
+			<OpdsPanel />
+		{:else if activeTab === 'jobs'}
+			<JobsPanel />
+		{:else if activeTab === 'system'}
+			<SystemPanel />
+		{/if}
 	</div>
 </div>
 
-<!-- Remove Background Confirmation Modal -->
-{#if showRemoveBgModal}
-		<div class="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] p-4" role="dialog" aria-modal="true" tabindex="-1">
-		<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] w-full max-w-sm shadow-2xl">
-			<div class="p-5">
-				<h3 class="text-lg font-semibold text-[var(--color-surface-text)] mb-2">Remove Background</h3>
-				<p class="text-[var(--color-surface-text-muted)] mb-6">Are you sure you want to remove this background image?</p>
-				<div class="flex justify-end space-x-3">
-					<button
-						onclick={() => showRemoveBgModal = false}
-						class="px-4 py-2 rounded-lg text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] transition-colors"
-					>
-						Cancel
-					</button>
-					<button
-						onclick={doRemoveBg}
-						class="px-4 py-2 rounded-lg bg-red-500 hover:bg-red-600 text-white font-medium transition-colors"
-					>
-						Remove
-					</button>
-				</div>
-			</div>
-		</div>
-	</div>
-{/if}
+<LibraryModal
+	open={showLibraryModal}
+	library={editingLibrary}
+	isScanActive={(library) => isLibraryScanActive(library)}
+	onClose={closeLibraryModal}
+	onSaved={handleLibrarySaved}
+	onScan={(library) => scanLibrary(library)}
+	onRegenerateCovers={(library, mode) => regenerateLibraryCovers(library, mode)}
+	onMetadataProtectionChanged={handleLibraryMetadataProtectionChanged}
+/>
 
 <style>
 	.settings-tab-scroll {
@@ -2359,133 +1036,3 @@ import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } fr
 		overflow: visible;
 	}
 </style>
-
-<!-- Custom Theme Modal -->
-{#if showCustomThemeEditor}
-		<div class="fixed inset-0 z-[120] flex items-center justify-center p-4">
-		<button
-			type="button"
-			class="absolute inset-0 bg-black/60"
-			aria-label="Close custom theme modal"
-			onclick={() => showCustomThemeEditor = false}
-		></button>
-		<div class="relative z-10 bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] w-full max-w-xl overflow-hidden shadow-2xl">
-			<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)]">
-				<h3 class="text-lg font-semibold text-[var(--color-surface-text)]">
-					{editingCustomTheme ? 'Edit Custom Theme' : 'Add Custom Theme'}
-				</h3>
-			</div>
-			<div class="p-5 space-y-4">
-				<div>
-					<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Theme Name</div>
-					<input
-						type="text"
-						bind:value={customThemeName}
-						placeholder="My Theme"
-						class="w-full px-3 py-2 rounded-lg bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] placeholder-[var(--color-surface-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-					>
-				</div>
-				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-					<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Text Color</div>
-						<div class="flex items-start gap-3">
-							<label class="relative flex h-12 w-12 flex-shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--color-surface-border)] shadow-inner" style="background-color: {resolvePreviewColor(customThemeFg, '#ffffff')};">
-								<span class="absolute inset-0 ring-1 ring-inset ring-black/10"></span>
-								<input
-									type="color"
-									value={resolvePreviewColor(customThemeFg, '#ffffff')}
-									oninput={(e) => setForegroundColorFromHex(e.currentTarget.value)}
-									class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-									aria-label="Pick text color"
-								>
-							</label>
-							<div class="flex-1 space-y-2">
-								<input
-									type="text"
-									value={customThemeFgHexInput}
-									oninput={(e) => setForegroundColorFromHex(e.currentTarget.value)}
-									placeholder="#ffffff"
-									class="w-full px-3 py-2 rounded-lg bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] font-mono"
-								>
-								<input
-									type="text"
-									value={customThemeFgRgb}
-									oninput={(e) => setForegroundColorFromRgb(e.currentTarget.value)}
-									placeholder="rgb(255, 255, 255)"
-									class="w-full px-3 py-2 rounded-lg bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] font-mono"
-								>
-							</div>
-						</div>
-					</div>
-					<div>
-						<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Background Color</div>
-						<div class="flex items-start gap-3">
-							<label class="relative flex h-12 w-12 flex-shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--color-surface-border)] shadow-inner" style="background-color: {resolvePreviewColor(customThemeBg, '#111111')};">
-								<span class="absolute inset-0 ring-1 ring-inset ring-black/10"></span>
-								<input
-									type="color"
-									value={resolvePreviewColor(customThemeBg, '#111111')}
-									oninput={(e) => setBackgroundColorFromHex(e.currentTarget.value)}
-									class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-									aria-label="Pick background color"
-								>
-							</label>
-							<div class="flex-1 space-y-2">
-								<input
-									type="text"
-									value={customThemeBgHexInput}
-									oninput={(e) => setBackgroundColorFromHex(e.currentTarget.value)}
-									placeholder="#111111"
-									class="w-full px-3 py-2 rounded-lg bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] font-mono"
-								>
-								<input
-									type="text"
-									value={customThemeBgRgb}
-									oninput={(e) => setBackgroundColorFromRgb(e.currentTarget.value)}
-									placeholder="rgb(17, 17, 17)"
-									class="w-full px-3 py-2 rounded-lg bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] font-mono"
-								>
-							</div>
-						</div>
-					</div>
-				</div>
-				<p class="text-xs text-[var(--color-surface-text-muted)]">
-					Use HEX like <span class="font-mono">#ffffff</span> or RGB like <span class="font-mono">rgb(255, 255, 255)</span>.
-				</p>
-				<div class="rounded-lg border border-[var(--color-surface-border)] p-4 flex items-center gap-3" style="background-color: {resolvePreviewColor(customThemeBg, '#111111')}; color: {resolvePreviewColor(customThemeFg, '#ffffff')};">
-					<ThemePreviewSwatch background={resolvePreviewColor(customThemeBg, '#111111')} foreground={resolvePreviewColor(customThemeFg, '#ffffff')} />
-					<div>
-						<div class="font-medium">{customThemeName || 'Theme Preview'}</div>
-						<div class="text-xs opacity-80">{resolvePreviewColor(customThemeBg, '#111111')} / {resolvePreviewColor(customThemeFg, '#ffffff')}</div>
-					</div>
-				</div>
-			</div>
-			<div class="px-6 py-4 border-t border-[var(--color-surface-border)] flex justify-end space-x-3">
-				<button
-					onclick={() => showCustomThemeEditor = false}
-					class="px-4 py-2 rounded-lg text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)] transition-colors"
-				>
-					Cancel
-				</button>
-				<button
-					onclick={saveCustomTheme}
-					disabled={!canSaveCustomTheme}
-					class="accent-action rounded-lg px-4 py-2 font-medium transition-colors"
-				>
-					{editingCustomTheme ? 'Update Theme' : 'Add Theme'}
-				</button>
-			</div>
-		</div>
-	</div>
-{/if}
-
-<LibraryModal
-	open={showLibraryModal}
-	library={editingLibrary}
-	isScanActive={(library) => isLibraryScanActive(library)}
-	onClose={closeLibraryModal}
-	onSaved={handleLibrarySaved}
-	onScan={(library) => scanLibrary(library)}
-	onRegenerateCovers={(library, mode) => regenerateLibraryCovers(library, mode)}
-	onMetadataProtectionChanged={handleLibraryMetadataProtectionChanged}
-/>

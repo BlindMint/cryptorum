@@ -5,9 +5,10 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import AudioPlayer from '$lib/components/AudioPlayer.svelte';
 	import ProgressConflictBanner from '$lib/components/ProgressConflictBanner.svelte';
-	import { mobileMenuOpen } from '$lib/stores';
+	import { mobileMenuOpen, syncNotificationPreferencesWithBackend } from '$lib/stores';
 	import { audioPlayer } from '$lib/stores/audioPlayer';
 	import { readerSettings } from '$lib/stores/readerSettings';
+	import { syncThemeWithBackend } from '$lib/stores/theme';
 
 	let { children } = $props();
 	let authenticated = $state(false);
@@ -141,7 +142,11 @@
 				sessionStorage.setItem('cryptorumUserId', String(data.user_id ?? 'default'));
 				authDisabled = data.auth_disabled === true;
 				authenticated = true;
-				await readerSettings.syncWithBackend();
+				await Promise.all([
+					readerSettings.syncWithBackend(),
+					syncThemeWithBackend(),
+					syncNotificationPreferencesWithBackend()
+				]);
 				if (disposed) return;
 				document.addEventListener('visibilitychange', handleVisibilityChange);
 			} catch (e) {

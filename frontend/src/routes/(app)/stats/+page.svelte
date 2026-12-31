@@ -578,62 +578,76 @@
 		return getTopCount(years.map((item) => ({ label: String(item.year), count: item.count })));
 	}
 
+	function getCompletionRate(): number {
+		if (!stats?.total_books) return 0;
+		return (Number(stats.finished || 0) / Number(stats.total_books)) * 100;
+	}
+
+	function getAverageBookPages(): number {
+		if (!stats) return 0;
+		const measured = Math.max(0, Number(stats.total_books || 0) - Number(stats.page_count_missing || 0));
+		if (measured <= 0) return 0;
+		return Math.round(Number(stats.total_pages || 0) / measured);
+	}
+
 	function buildDiscoverInsights() {
 		if (!stats) return [];
 
-		const insights = [
+		const topAuthor = getTopAuthor();
+		const peakYear = getPeakYear();
+		const topTag = getTopTag();
+
+		return [
 			{
-				title: 'Library Depth',
-				value: formatNumber(stats.total_books),
-				description: `${formatNumber(stats.total_pages)} pages total across your library.`,
+				title: 'Library Age',
+				value: formatLibraryAge(stats.library_first_added_at),
+				description: `${formatNumber(stats.total_books)} items across ${formatNumber(stats.total_pages)} pages.`,
 				accent: 'from-[var(--color-primary-500)]/20 to-[var(--color-primary-500)]/5'
+			},
+			{
+				title: 'Completion Rate',
+				value: formatPercent(getCompletionRate()),
+				description: `${formatNumber(stats.finished)} finished and ${formatNumber(stats.reading)} currently in progress.`,
+				accent: 'from-emerald-500/20 to-emerald-500/5'
 			},
 			{
 				title: 'Reading Rhythm',
 				value: formatMinutes(stats.average_session_minutes),
-				description: `Average reading session length. Total tracked time: ${formatMinutes(stats.total_session_minutes)}.`,
-				accent: 'from-emerald-500/20 to-emerald-500/5'
-			},
-			{
-				title: 'Reading Streak',
-				value: `${stats.current_reading_streak || 0} day${stats.current_reading_streak === 1 ? '' : 's'}`,
-				description: 'Consecutive days with at least one reading session.',
+				description: `Average session length across ${formatMinutes(stats.total_session_minutes)} tracked.`,
 				accent: 'from-amber-500/20 to-amber-500/5'
 			},
 			{
-				title: 'Most Common Format',
-				value: getTopFormat()?.label || 'N/A',
-				description: `${formatNumber(getTopFormat()?.count || 0)} books in your primary format.`,
+				title: 'Top Author',
+				value: topAuthor?.label || 'N/A',
+				description: topAuthor ? `${formatNumber(topAuthor.count)} books in your collection.` : 'No author data yet.',
 				accent: 'from-sky-500/20 to-sky-500/5'
 			},
 			{
 				title: 'Peak Publication Year',
-				value: getPeakYear()?.label || 'N/A',
-				description: `${formatNumber(getPeakYear()?.count || 0)} books published in that year.`,
+				value: peakYear?.label || 'N/A',
+				description: peakYear ? `${formatNumber(peakYear.count)} books published in that year.` : 'No publication years recorded.',
 				accent: 'from-fuchsia-500/20 to-fuchsia-500/5'
 			},
 			{
 				title: 'Top Tag',
-				value: getTopTag()?.label || 'N/A',
-				description: `${formatNumber(getTopTag()?.count || 0)} books share that tag path.`,
+				value: topTag?.label || 'N/A',
+				description: topTag ? `${formatNumber(topTag.count)} books share this tag.` : 'No tags recorded yet.',
 				accent: 'from-cyan-500/20 to-cyan-500/5'
 			}
 		];
-
-		return insights;
 	}
 </script>
 
 <div class="space-y-6">
 	<div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
 		<div>
-			<h1 class="text-2xl font-bold text-[var(--color-surface-text)]">Statistics</h1>
-			<p class="mt-1 max-w-2xl text-[var(--color-surface-text-muted)]">
-				A collection overview that balances library shape, reading habits, and a few useful surprises.
+			<h1 class="text-[1.375rem] font-bold text-[var(--color-surface-text)]">Statistics</h1>
+			<p class="mt-1 max-w-2xl text-sm text-[var(--color-surface-text-muted)]">
+				A collection overview that balances library shape, reading habits, and highlights.
 			</p>
 		</div>
 
-		<div class="inline-flex rounded-xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-1 shadow-sm">
+		<div class="inline-flex rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-1 shadow-sm">
 			{#each [
 				['library', 'Library'],
 				['reading', 'Reading'],
@@ -644,7 +658,7 @@
 					onclick={() => (activeSection = key as StatsSection)}
 					class:accent-action={activeSection === key}
 					aria-pressed={activeSection === key}
-					class="rounded-lg px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-2 {activeSection === key ? '' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
+					class="rounded-md px-4 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 {activeSection === key ? '' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
 				>
 					{label}
 				</button>
@@ -659,65 +673,65 @@
 	{:else if stats}
 		{#if activeSection === 'library'}
 			<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Total Books</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-surface-text)]">{formatNumber(stats.total_books)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Items in the collection</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Pages</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-surface-text)]">{formatNumber(stats.total_pages)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Total pages across all books</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Series</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-surface-text)]">{formatNumber(stats.total_series)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Distinct series names</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Authors</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-surface-text)]">{formatNumber(stats.total_authors)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Tracked author entries</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Tags</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-surface-text)]">{formatNumber(stats.total_tags ?? stats.total_genres)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Unique tag paths</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Library Age</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-surface-text)]">{formatLibraryAge(stats.library_first_added_at)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Since the first imported book</div>
 				</div>
 			</div>
 
-			<div class="grid gap-6 xl:grid-cols-2">
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5 xl:col-span-2">
+			<div class="grid gap-5 xl:grid-cols-2">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5 xl:col-span-2">
 					<div class="h-72">
 						<canvas bind:this={yearChartCanvas}></canvas>
 					</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="h-72">
 						<canvas bind:this={formatChartCanvas}></canvas>
 					</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="h-72">
 						<canvas bind:this={genreChartCanvas}></canvas>
 					</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="h-72">
 						<canvas bind:this={authorChartCanvas}></canvas>
 					</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="h-72">
 						<canvas bind:this={languageChartCanvas}></canvas>
 					</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5 xl:col-span-2">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5 xl:col-span-2">
 					<div class="h-72">
 						<canvas bind:this={pageBucketsChartCanvas}></canvas>
 					</div>
@@ -728,52 +742,52 @@
 			</div>
 		{:else if activeSection === 'reading'}
 			<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Currently Reading</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-primary-400)]">{formatNumber(stats.reading)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Books in progress</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Completed</div>
 					<div class="mt-2 text-3xl font-semibold text-emerald-400">{formatNumber(stats.finished)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Books marked finished</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Unread</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-surface-text)]">{formatNumber(stats.unread)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Books not yet opened</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Sessions This Week</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-primary-400)]">{formatNumber(stats.sessions_this_week)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Started in the last 7 days</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Total Reading Time</div>
 					<div class="mt-2 text-3xl font-semibold text-[var(--color-surface-text)]">{formatMinutes(stats.total_session_minutes)}</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">
 						Active reader time{stats.untracked_sessions ? `; ${formatNumber(stats.untracked_sessions)} legacy sessions excluded` : ''}
 					</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Current Streak</div>
 					<div class="mt-2 text-3xl font-semibold text-amber-400">{formatNumber(stats.current_reading_streak)} days</div>
 					<div class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Consecutive reading days</div>
 				</div>
 			</div>
 
-			<div class="grid gap-6 xl:grid-cols-2">
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5 xl:col-span-2">
+			<div class="grid gap-5 xl:grid-cols-2">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5 xl:col-span-2">
 					<div class="h-72">
 						<canvas bind:this={readingActivityChartCanvas}></canvas>
 					</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="h-72">
 						<canvas bind:this={sessionBucketsChartCanvas}></canvas>
 					</div>
 				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
 					<div class="h-72">
 						<canvas bind:this={readingTrendChartCanvas}></canvas>
 					</div>
@@ -782,9 +796,9 @@
 		{:else}
 			<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
 				{#each buildDiscoverInsights() as insight}
-					<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
-						<div class="rounded-xl bg-gradient-to-br {insight.accent} p-4">
-							<div class="text-xs font-medium uppercase tracking-[0.2em] text-[var(--color-surface-text-muted)]">{insight.title}</div>
+					<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-4">
+						<div class="rounded-md bg-gradient-to-br {insight.accent} p-4">
+							<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">{insight.title}</div>
 							<div class="mt-2 text-2xl font-semibold text-[var(--color-surface-text)]">{insight.value}</div>
 							<p class="mt-2 text-sm leading-6 text-[var(--color-surface-text-muted)]">{insight.description}</p>
 						</div>
@@ -792,26 +806,26 @@
 				{/each}
 			</div>
 
-			<div class="mt-6 grid gap-4 md:grid-cols-3">
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
-					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Library Age</div>
-					<div class="mt-2 text-xl font-semibold text-[var(--color-surface-text)]">{formatLibraryAge(stats.library_first_added_at)}</div>
-					<p class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Age of the collection from first added book to now.</p>
-				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
-					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Peak Publication Year</div>
-					<div class="mt-2 text-xl font-semibold text-[var(--color-surface-text)]">{getPeakYear()?.label || 'N/A'}</div>
-					<p class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Year with the highest number of books in your library.</p>
-				</div>
-				<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
-					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Collection Shape</div>
+			<div class="grid gap-4 md:grid-cols-3">
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Most Common Format</div>
 					<div class="mt-2 text-xl font-semibold text-[var(--color-surface-text)]">{getTopFormat()?.label || 'N/A'}</div>
-					<p class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Your most common file type shapes the reading experience.</p>
+					<p class="mt-1 text-sm text-[var(--color-surface-text-muted)]">{formatNumber(getTopFormat()?.count || 0)} books in your primary file type.</p>
+				</div>
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Average Book Length</div>
+					<div class="mt-2 text-xl font-semibold text-[var(--color-surface-text)]">{getAverageBookPages() > 0 ? `${formatNumber(getAverageBookPages())} pages` : 'N/A'}</div>
+					<p class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Across books with a recorded page count.</p>
+				</div>
+				<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5">
+					<div class="text-xs font-medium uppercase tracking-[0.18em] text-[var(--color-surface-text-muted)]">Reading Streak</div>
+					<div class="mt-2 text-xl font-semibold text-[var(--color-surface-text)]">{stats.current_reading_streak || 0} day{stats.current_reading_streak === 1 ? '' : 's'}</div>
+					<p class="mt-1 text-sm text-[var(--color-surface-text-muted)]">Consecutive days with at least one reading session.</p>
 				</div>
 			</div>
 		{/if}
 	{:else}
-		<div class="rounded-2xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-6 py-16 text-center">
+		<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-6 py-16 text-center">
 			<p class="text-[var(--color-surface-text-muted)]">Failed to load statistics.</p>
 		</div>
 	{/if}

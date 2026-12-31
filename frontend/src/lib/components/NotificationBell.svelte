@@ -101,6 +101,11 @@
 		closePanel();
 	}
 
+	function openJobInActivity(job: JobItem) {
+		closePanel();
+		goto(`/settings?tab=activity&job_id=${job.id}`);
+	}
+
 	function handleOpen(item: NotificationItem) {
 		if (item.job?.job_type === 'metadata_lookup') {
 			openMetadataReview(item.job);
@@ -112,6 +117,8 @@
 		closePanel();
 		if (item.url) {
 			goto(item.url);
+		} else if (item.job?.id) {
+			goto(`/settings?tab=activity&job_id=${item.job.id}`);
 		}
 	}
 
@@ -198,25 +205,49 @@
 						<div class="text-sm font-semibold text-[var(--color-surface-text)]">Notifications</div>
 						<div class="text-xs text-[var(--color-surface-text-muted)]">{unreadNotificationCount} active or unread</div>
 					</div>
-					<div class="flex items-center gap-3">
+					<div class="flex items-center gap-2.5">
 						{#if notifications.some((item) => item.source === 'notification')}
-							<button onclick={dismissAllNotifications} class="text-xs text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]">
+							<button type="button" onclick={dismissAllNotifications} class="text-xs text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]">
 								Dismiss all
 							</button>
 						{/if}
-						<a href="/settings?tab=activity" class="text-xs text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)]">Activity</a>
+						<a href="/settings?tab=activity" onclick={closePanel} class="text-xs text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)]">Activity</a>
+						<a
+							href="/settings?tab=activity#notification-preferences"
+							onclick={closePanel}
+							class="rounded p-1 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
+							title="Notification preferences"
+							aria-label="Notification preferences"
+						>
+							<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path>
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
+							</svg>
+						</a>
 					</div>
 				</div>
 			{:else}
 				<div class="px-4 py-2 border-b border-[var(--color-surface-border)] flex items-center justify-between">
 					<div class="text-xs text-[var(--color-surface-text-muted)]">{unreadNotificationCount} active or unread</div>
-					<div class="flex items-center gap-3">
+					<div class="flex items-center gap-2.5">
 						{#if notifications.some((item) => item.source === 'notification')}
-							<button onclick={dismissAllNotifications} class="text-xs text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]">
+							<button type="button" onclick={dismissAllNotifications} class="text-xs text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]">
 								Dismiss all
 							</button>
 						{/if}
-						<a href="/settings?tab=activity" class="text-xs text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)]">Activity</a>
+						<a href="/settings?tab=activity" onclick={closePanel} class="text-xs text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)]">Activity</a>
+						<a
+							href="/settings?tab=activity#notification-preferences"
+							onclick={closePanel}
+							class="rounded p-1 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
+							title="Notification preferences"
+							aria-label="Notification preferences"
+						>
+							<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path>
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
+							</svg>
+						</a>
 					</div>
 				</div>
 			{/if}
@@ -238,6 +269,14 @@
 										type="button"
 										class="block w-full rounded-lg text-left transition-all duration-200 ease-out hover:-translate-y-px hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]"
 										onclick={() => openMetadataReview(job)}
+									>
+										<JobListItem {job} compact />
+									</button>
+								{:else if job.id > 0}
+									<button
+										type="button"
+										class="block w-full rounded-lg text-left transition-all duration-200 ease-out hover:-translate-y-px hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]"
+										onclick={() => openJobInActivity(job)}
 									>
 										<JobListItem {job} compact />
 									</button>

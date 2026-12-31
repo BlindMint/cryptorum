@@ -78,11 +78,26 @@
 	let needsAttention = $state(false);
 	let activityExpanded = $state(false);
 	let showAdvancedFilters = $state(false);
+	let showNotificationPreferences = $state(false);
 	let showExportMenu = $state(false);
 	let reviewJob = $state<AdminJob | null>(null);
 	let detailJob = $state<AdminJob | null>(null);
 	let detailLoading = $state(false);
 	let refreshTimer: number | null = null;
+	let searchDebounceTimer: number | null = null;
+	let hasActiveFilters = $derived(
+		Boolean(searchQuery.trim() || eventType.trim() || jobStatus.trim() || startDate || endDate || needsAttention || activityScope !== 'all')
+	);
+
+	function handleSearchInput() {
+		if (searchDebounceTimer !== null) {
+			window.clearTimeout(searchDebounceTimer);
+		}
+		searchDebounceTimer = window.setTimeout(() => {
+			searchDebounceTimer = null;
+			void loadActivity();
+		}, 300);
+	}
 
 	function canCancelJob(job: AdminJob): boolean {
 		return job.status === 'queued' || (['running', 'pausing', 'paused'].includes(job.status) && ['library_scan', 'metadata_lookup'].includes(job.job_type));
@@ -309,11 +324,18 @@
 		notificationVisualIndicator.init();
 		notificationEventPreferences.init();
 		void loadActivity();
+		if (window.location.hash === '#notification-preferences') {
+			showNotificationPreferences = true;
+			window.requestAnimationFrame(() => {
+				document.getElementById('notification-preferences')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+			});
+		}
 		const requestedJob = Number(new URL(window.location.href).searchParams.get('job_id'));
 		if (Number.isSafeInteger(requestedJob) && requestedJob > 0) void openJobDetails({ id: requestedJob, title: 'Loading job…', job_type: 'bulk_metadata_update', status: 'queued', total_items: 0, completed_items: 0, failed_items: 0, created_at: Math.floor(Date.now() / 1000) });
 		refreshTimer = window.setInterval(() => void loadActivity(true), 5000);
 		return () => {
 			if (refreshTimer) window.clearInterval(refreshTimer);
+			if (searchDebounceTimer) window.clearTimeout(searchDebounceTimer);
 		};
 	});
 </script>
@@ -401,15 +423,26 @@
 			</div>
 
 			<div class="grid gap-3 xl:grid-cols-[minmax(16rem,1fr)_minmax(12rem,14rem)_auto]">
-				<div class="flex min-w-0 gap-2">
+				<div class="relative min-w-0">
+					<svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+					</svg>
 					<input
 						type="search"
 						bind:value={searchQuery}
-						onkeydown={(event) => { if (event.key === 'Enter') void loadActivity(); }}
-						placeholder="Search title, message, or job ID..."
-						class="min-w-0 flex-1 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
+						oninput={handleSearchInput}
+						onkeydown={(event) => {
+							if (event.key === 'Enter') {
+								if (searchDebounceTimer !== null) {
+									window.clearTimeout(searchDebounceTimer);
+									searchDebounceTimer = null;
+								}
+								void loadActivity();
+							}
+						}}
+						placeholder="Filter by title, message, or job ID..."
+						class="w-full min-w-0 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] py-2 pl-9 pr-3 text-sm text-[var(--color-surface-text)] placeholder-[var(--color-surface-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
 					>
-					<button onclick={() => loadActivity()} class="accent-action rounded-lg px-3 py-2 text-sm font-medium transition-colors">Search</button>
 				</div>
 				<select
 					bind:value={eventType}
@@ -426,13 +459,24 @@
 						<span>Needs attention</span>
 					</label>
 					<button
+						type="button"
 						onclick={() => showAdvancedFilters = !showAdvancedFilters}
 						class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-sm transition-colors {showAdvancedFilters ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10 text-[var(--color-surface-text)]' : 'text-[var(--color-surface-text-muted)] hover:border-[var(--color-primary-500)] hover:text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)]'}"
 					>
-						Advanced
+						Filters
 					</button>
+					{#if hasActiveFilters}
+						<button
+							type="button"
+							onclick={clearFilters}
+							class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-sm text-[var(--color-surface-text-muted)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
+						>
+							Clear
+						</button>
+					{/if}
 					<div class="relative">
 						<button
+							type="button"
 							onclick={() => showExportMenu = !showExportMenu}
 							class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-sm text-[var(--color-surface-text-muted)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
 						>
@@ -449,60 +493,38 @@
 			</div>
 
 			{#if showAdvancedFilters}
-				<div class="grid gap-5 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/70 p-5 xl:grid-cols-[minmax(0,1fr)_minmax(18rem,24rem)]">
-					<div class="space-y-4">
-						<div class="grid gap-3 md:grid-cols-3">
-							<label class="space-y-1">
-								<span class="text-xs font-semibold uppercase tracking-wide text-[var(--color-surface-text-muted)]">Job status</span>
-								<select bind:value={jobStatus} class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)]">
-									<option value="" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">All statuses</option>
-									<option value="queued" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Queued</option>
-									<option value="running" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Running</option>
-									<option value="pausing" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Pausing</option>
-									<option value="paused" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Paused</option>
-									<option value="cancelling" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Cancelling</option>
-									<option value="cancelled" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Cancelled</option>
-									<option value="completed" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Completed</option>
-									<option value="failed" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Failed</option>
-								</select>
-							</label>
-							<label class="space-y-1">
-								<span class="text-xs font-semibold uppercase tracking-wide text-[var(--color-surface-text-muted)]">Start date</span>
-								<input type="date" bind:value={startDate} class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)]">
-							</label>
-							<label class="space-y-1">
-								<span class="text-xs font-semibold uppercase tracking-wide text-[var(--color-surface-text-muted)]">End date</span>
-								<input type="date" bind:value={endDate} class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)]">
-							</label>
-						</div>
-						<div class="flex flex-wrap items-center gap-2">
-							<button onclick={() => loadActivity()} class="accent-action rounded-lg px-3 py-2 text-sm font-medium transition-colors">Apply filters</button>
-							<button onclick={clearFilters} class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-sm text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-overlay)]">Clear filters</button>
-							{#if events.some((item) => item.source === 'notification')}
-								<button onclick={deleteAllNotifications} class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-sm text-[var(--color-surface-text-muted)] hover:border-red-500/50 hover:text-red-300 transition-colors">Dismiss app notifications</button>
-							{/if}
-						</div>
-					</div>
-
-					<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-5">
-						<h4 class="text-sm font-semibold text-[var(--color-surface-text)]">Notification Panel</h4>
-						<p class="mt-1 text-xs text-[var(--color-surface-text-muted)]">Choose which completed activity also appears in the top-bar notification panel.</p>
-						<label class="mt-4 settings-toggle-row settings-toggle-row-description">
-							<span class="text-sm text-[var(--color-surface-text)]">Show top-bar indicator for new notifications</span>
-							<input type="checkbox" checked={$notificationVisualIndicator} onchange={(event) => notificationVisualIndicator.set(event.currentTarget.checked)} class="settings-switch">
+				<div class="space-y-3 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/70 p-4">
+					<div class="grid gap-3 md:grid-cols-3">
+						<label class="space-y-1">
+							<span class="text-xs font-semibold uppercase tracking-wide text-[var(--color-surface-text-muted)]">Job status</span>
+							<select bind:value={jobStatus} onchange={() => loadActivity()} class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)]">
+								<option value="" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">All statuses</option>
+								<option value="queued" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Queued</option>
+								<option value="running" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Running</option>
+								<option value="pausing" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Pausing</option>
+								<option value="paused" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Paused</option>
+								<option value="cancelling" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Cancelling</option>
+								<option value="cancelled" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Cancelled</option>
+								<option value="completed" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Completed</option>
+								<option value="failed" class="bg-[var(--color-surface-base)] text-[var(--color-surface-text)]">Failed</option>
+							</select>
 						</label>
-						<div class="mt-4 space-y-3">
-							{#each notificationPreferenceRows as row}
-								<label class="settings-toggle-row settings-toggle-row-description">
-									<span class="min-w-0">
-										<span class="block text-[var(--color-surface-text)]">{row.label}</span>
-										<span class="mt-0.5 block text-xs leading-5 text-[var(--color-surface-text-muted)]">{row.description}</span>
-									</span>
-									<input type="checkbox" checked={$notificationEventPreferences[row.key]} onchange={(event) => { notificationEventPreferences.setKey(row.key, event.currentTarget.checked); void appActivity.refresh(); }} class="settings-switch">
-								</label>
-							{/each}
-						</div>
+						<label class="space-y-1">
+							<span class="text-xs font-semibold uppercase tracking-wide text-[var(--color-surface-text-muted)]">Start date</span>
+							<input type="date" bind:value={startDate} onchange={() => loadActivity()} class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)]">
+						</label>
+						<label class="space-y-1">
+							<span class="text-xs font-semibold uppercase tracking-wide text-[var(--color-surface-text-muted)]">End date</span>
+							<input type="date" bind:value={endDate} onchange={() => loadActivity()} class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)]">
+						</label>
 					</div>
+					{#if events.some((item) => item.source === 'notification')}
+						<div class="flex justify-end">
+							<button type="button" onclick={deleteAllNotifications} class="rounded-lg border border-[var(--color-surface-border)] px-3 py-1.5 text-xs text-[var(--color-surface-text-muted)] transition-colors hover:border-red-500/50 hover:text-red-300">
+								Dismiss all app notifications
+							</button>
+						</div>
+					{/if}
 				</div>
 			{/if}
 		</div>
@@ -581,6 +603,51 @@
 				{/each}
 			{/if}
 		</div>
+	</section>
+
+	<!-- Notification Preferences -->
+	<section id="notification-preferences" class="overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
+		<button
+			type="button"
+			onclick={() => (showNotificationPreferences = !showNotificationPreferences)}
+			class="flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition-colors hover:bg-[var(--color-surface-base)]/40 {showNotificationPreferences ? 'border-b border-[var(--color-surface-border)]' : ''}"
+			aria-expanded={showNotificationPreferences}
+		>
+			<div class="flex min-w-0 items-center gap-3">
+				<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary-500)]/20">
+					<svg class="h-5 w-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C8.67 6.165 7 8.388 7 11v3.159c0 .538-.214 1.055-.595 1.436L5 17h5m5 0a3 3 0 11-6 0m6 0H9"></path>
+					</svg>
+				</div>
+				<div class="min-w-0 space-y-0.5">
+					<h3 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Notification Preferences</h3>
+					<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Choose which activity triggers badges and appears in the top-bar notification panel.</p>
+				</div>
+			</div>
+			<svg class="h-5 w-5 flex-shrink-0 text-[var(--color-surface-text-muted)] transition-transform duration-200 {showNotificationPreferences ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+			</svg>
+		</button>
+		{#if showNotificationPreferences}
+			<div class="divide-y divide-[var(--color-surface-border)] px-5">
+				<label class="flex items-center justify-between gap-4 py-3.5">
+					<span>
+						<span class="block text-sm font-medium text-[var(--color-surface-text)]">Show top-bar indicator for new notifications</span>
+						<span class="mt-0.5 block text-xs leading-5 text-[var(--color-surface-text-muted)]">Display a subtle presence dot on the notification bell when unread items arrive.</span>
+					</span>
+					<input type="checkbox" checked={$notificationVisualIndicator} onchange={(event) => notificationVisualIndicator.set(event.currentTarget.checked)} class="settings-switch">
+				</label>
+				{#each notificationPreferenceRows as row}
+					<label class="flex items-center justify-between gap-4 py-3.5">
+						<span class="min-w-0">
+							<span class="block text-sm font-medium text-[var(--color-surface-text)]">{row.label}</span>
+							<span class="mt-0.5 block text-xs leading-5 text-[var(--color-surface-text-muted)]">{row.description}</span>
+						</span>
+						<input type="checkbox" checked={$notificationEventPreferences[row.key]} onchange={(event) => { notificationEventPreferences.setKey(row.key, event.currentTarget.checked); void appActivity.refresh(); }} class="settings-switch">
+					</label>
+				{/each}
+			</div>
+		{/if}
 	</section>
 </div>
 
