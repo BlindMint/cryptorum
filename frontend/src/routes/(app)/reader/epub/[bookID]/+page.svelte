@@ -109,7 +109,7 @@
 	let continuousContent = $state('');
 	let continuousToc = $state<any[]>([]);
 	let continuousLoading = $state(false);
-	let continuousScrollEl: HTMLElement | null = null;
+	let continuousScrollEl = $state<HTMLElement | null>(null);
 	let isRestoringContinuousProgress = $state(false);
 	let continuousRestoreSuppressUntil = 0;
 	let continuousRestoreTimers: ReturnType<typeof setTimeout>[] = [];
@@ -592,7 +592,7 @@
 
 		if (controlsNeedToStayVisible()) return;
 		const target = e.target as Element | null;
-		if (target?.closest('input, textarea, select, [contenteditable="true"], .top-nav, .reader-bookmark-ribbon, .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .tap-zone, .center-reveal-zone')) {
+		if (target?.closest('a[href], input, textarea, select, [contenteditable="true"], .top-nav, .reader-bookmark-ribbon, .left-sidebar, .right-sidebar, .progress-bar, .reader-progress, .tap-zone, .center-reveal-zone')) {
 			return;
 		}
 		if (pointerStart && pointerStart.id !== e.pointerId) return;
@@ -1213,12 +1213,20 @@
 			.find((el) => normalizeTocText(el.textContent || '') === label) || null;
 	}
 
+	function scrollContinuousToTarget(target: HTMLElement) {
+		if (!continuousScrollEl) return;
+		const containerRect = continuousScrollEl.getBoundingClientRect();
+		const targetRect = target.getBoundingClientRect();
+		const nextTop = Math.max(0, continuousScrollEl.scrollTop + targetRect.top - containerRect.top - 16);
+		continuousScrollEl.scrollTo({ top: nextTop, behavior: 'smooth' });
+	}
+
 	function goToTocItem(item: any) {
 		currentChapter = item.label || currentChapter;
 		if (settings.continuousMode) {
 			const target = findContinuousTocTarget(item);
 			if (target) {
-				target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+				scrollContinuousToTarget(target);
 			}
 			resetTopBarBehavior();
 			return;
@@ -1228,6 +1236,68 @@
 			rendition.display(item.href);
 		}
 	}
+
+	function handleContinuousContentClick(event: MouseEvent) {
+		if (!continuousScrollEl) return;
+		const link = (event.target as Element | null)?.closest('a[href]') as HTMLAnchorElement | null;
+		if (!link || !continuousScrollEl.contains(link)) return;
+
+		const rawHref = (link.getAttribute('href') || '').trim();
+		if (!rawHref) return;
+
+		const lower = rawHref.toLowerCase();
+		if (lower.startsWith('http://') || lower.startsWith('https://')) {
+			event.preventDefault();
+			window.open(rawHref, '_blank', 'noopener,noreferrer');
+			return;
+		}
+		if (lower.startsWith('mailto:') || lower.startsWith('tel:')) {
+			return;
+		}
+
+		// Handle in-book anchors (#id, #spine-section-N) as well as legacy cached
+		// /api/books/{id}/continuous/media/*.html#id or relative *.xhtml links.
+		const hashIndex = rawHref.indexOf('#');
+		const pathPart = (hashIndex >= 0 ? rawHref.slice(0, hashIndex) : rawHref).split('?')[0].toLowerCase();
+		const isInternalDocLink =
+			rawHref.startsWith('#') ||
+			pathPart.includes('/continuous/media/') ||
+			pathPart.endsWith('.html') ||
+			pathPart.endsWith('.htm') ||
+			pathPart.endsWith('.xhtml') ||
+			pathPart.endsWith('.xml');
+
+		if (!isInternalDocLink) return;
+
+		event.preventDefault();
+		event.stopPropagation();
+
+		let fragment = hashIndex >= 0 ? rawHref.slice(hashIndex + 1).trim() : '';
+		if (fragment) {
+			try {
+				fragment = decodeURIComponent(fragment);
+			} catch {
+				// Keep raw fragment if not valid percent-encoding.
+			}
+		}
+
+		const target = findContinuousTocTarget({
+			id: fragment || undefined,
+			href: fragment ? `#${fragment}` : rawHref,
+			label: (link.textContent || '').trim()
+		});
+		if (target) {
+			scrollContinuousToTarget(target);
+			preserveChromeAfterSeek();
+		}
+	}
+
+	$effect(() => {
+		const el = continuousScrollEl;
+		if (!el) return;
+		el.addEventListener('click', handleContinuousContentClick);
+		return () => el.removeEventListener('click', handleContinuousContentClick);
+	});
 
 	function getProgressPercentageFromClientX(clientX: number) {
 		if (!progressBarEl) return null;

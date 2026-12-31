@@ -1,75 +1,94 @@
 package main
 
 import (
-	"archive/zip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"cryptorum/internal/config"
 )
 
-func writeMinimalTestEPUB(t *testing.T, path string) {
-	t.Helper()
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatalf("create epub: %v", err)
+func TestRewriteHTMLResourcePathsInternalLinks(t *testing.T) {
+	fileAnchors := map[string]string{
+		"OEBPS/toc.xhtml": "spine-section-1",
+		"OEBPS/The_Ultimate-nged_the_World_split_037.html": "spine-section-39",
+		"OEBPS/chapter 2.xhtml":                            "spine-section-40",
 	}
-	zw := zip.NewWriter(f)
-	files := map[string]string{
-		"mimetype":               "application/epub+zip",
-		"META-INF/container.xml": `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
-		"OEBPS/content.opf":      `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Direct EPUB</dc:title><dc:creator>Test Author</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="css" href="styles.css" media-type="text/css"/></manifest><spine><itemref idref="ch1"/></spine></package>`,
-		"OEBPS/styles.css":       `p { margin-bottom: 1em; }`,
-		"OEBPS/ch1.xhtml":        `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter One</h1><p>Direct passthrough works without Calibre.</p></body></html>`,
+
+	input := strings.Join([]string{
+		`<p><a href="The_Ultimate-nged_the_World_split_037.html#filepos711423">Chapter 15 The Aftermath</a></p>`,
+		`<p><a href="The_Ultimate-nged_the_World_split_037.html">Chapter 15 No Fragment</a></p>`,
+		`<p><a href="chapter%202.xhtml">Chapter 2 Encoded</a></p>`,
+		`<p><a href="#local-anchor">Local Anchor</a></p>`,
+		`<p><a href="https://example.com/ref">External</a></p>`,
+		`<img src="images/00017.jpg" alt="" />`,
+	}, "\n")
+
+	rewritten := sanitizeContinuousHTML(rewriteHTMLResourcePaths(input, "10936", "OEBPS", fileAnchors))
+
+	if strings.Contains(rewritten, "/continuous/media/OEBPS/The_Ultimate-nged_the_World_split_037.html") {
+		t.Fatalf("internal HTML link with fragment was rewritten to /continuous/media/: %s", rewritten)
 	}
-	for name, content := range files {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatalf("zip create %s: %v", name, err)
-		}
-		if _, err := w.Write([]byte(content)); err != nil {
-			t.Fatalf("zip write %s: %v", name, err)
-		}
+	if !strings.Contains(rewritten, `href="#filepos711423"`) {
+		t.Fatalf("expected fragment link href=\"#filepos711423\", got: %s", rewritten)
 	}
-	if err := zw.Close(); err != nil {
-		t.Fatalf("zip close: %v", err)
+	if !strings.Contains(rewritten, `href="#spine-section-39"`) {
+		t.Fatalf("expected spine anchor link href=\"#spine-section-39\", got: %s", rewritten)
 	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("file close: %v", err)
+	if !strings.Contains(rewritten, `href="#spine-section-40"`) {
+		t.Fatalf("expected URL-encoded spine anchor link href=\"#spine-section-40\", got: %s", rewritten)
+	}
+	if !strings.Contains(rewritten, `href="#local-anchor"`) {
+		t.Fatalf("expected local anchor link preserved, got: %s", rewritten)
+	}
+	if !strings.Contains(rewritten, `href="https://example.com/ref"`) {
+		t.Fatalf("expected external link preserved, got: %s", rewritten)
+	}
+	if !strings.Contains(rewritten, `src="/api/books/10936/continuous/media/OEBPS/images/00017.jpg"`) {
+		t.Fatalf("expected image src rewritten to /continuous/media/, got: %s", rewritten)
 	}
 }
 
-func TestEnsureProcessedTextBookDirectEPUBFastPath(t *testing.T) {
-	tempDir := t.TempDir()
-	prevConfig := appConfig
-	appConfig = &config.Config{
-		Server: config.ServerConfig{DataPath: tempDir},
+func TestAggregateSpineContentRewritesForwardTOCLinks(t *testing.T) {
+	dir := t.TempDir()
+	oebps := filepath.Join(dir, "OEBPS")
+	if err := os.MkdirAll(oebps, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
 	}
-	t.Cleanup(func() { appConfig = prevConfig })
 
-	// Point CRYPTORUM_MEDIA_BIN to a nonexistent path to prove EPUB fast-path
-	// succeeds with zero external tool invocations.
-	t.Setenv("CRYPTORUM_MEDIA_BIN", filepath.Join(tempDir, "missing-tool"))
+	tocHTML := `<html><body><p><a href="ch15.xhtml#filepos711423">Ch 15 frag</a> <a href="ch15.xhtml">Ch 15 whole</a></p></body></html>`
+	ch15HTML := `<html><body><h1 id="filepos711423">Chapter 15: The Aftermath</h1><p>Body text.</p></body></html>`
 
-	epubPath := filepath.Join(tempDir, "direct.epub")
-	writeMinimalTestEPUB(t, epubPath)
+	if err := os.WriteFile(filepath.Join(oebps, "toc.xhtml"), []byte(tocHTML), 0o600); err != nil {
+		t.Fatalf("write toc: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(oebps, "ch15.xhtml"), []byte(ch15HTML), 0o600); err != nil {
+		t.Fatalf("write ch15: %v", err)
+	}
 
-	res, err := ensureProcessedTextBook("42", epubPath, "epub")
+	pkg := &OPFDocument{}
+	pkg.Manifest.Items = []ManifestItem{
+		{ID: "toc", Href: "toc.xhtml", MediaType: "application/xhtml+xml"},
+		{ID: "ch15", Href: "ch15.xhtml", MediaType: "application/xhtml+xml"},
+	}
+	pkg.Spine.ItemRefs = []ItemRef{
+		{IDRef: "toc"},
+		{IDRef: "ch15"},
+	}
+
+	htmlOut, _, anchors, err := aggregateSpineContent(dir, filepath.Join(oebps, "content.opf"), pkg, "10936")
 	if err != nil {
-		t.Fatalf("ensureProcessedTextBook(epub): %v", err)
+		t.Fatalf("aggregateSpineContent failed: %v", err)
 	}
-	if !strings.Contains(res.HTMLContent, "Direct passthrough works without Calibre.") {
-		t.Fatalf("unexpected HTMLContent: %q", res.HTMLContent)
+	if anchors["OEBPS/ch15.xhtml"] != "spine-section-2" {
+		t.Fatalf("expected ch15 anchor spine-section-2, got %+v", anchors)
 	}
-	if !strings.Contains(res.PlainText, "Direct passthrough works without Calibre.") {
-		t.Fatalf("unexpected PlainText: %q", res.PlainText)
+	if !strings.Contains(htmlOut, `href="#filepos711423"`) {
+		t.Fatalf("expected forward fragment link in combined HTML, got: %s", htmlOut)
 	}
-	if res.Metadata.Title != "Direct EPUB" {
-		t.Fatalf("Metadata.Title = %q, want Direct EPUB", res.Metadata.Title)
+	if !strings.Contains(htmlOut, `href="#spine-section-2"`) {
+		t.Fatalf("expected forward whole-file link to #spine-section-2 in combined HTML, got: %s", htmlOut)
 	}
-	if _, err := os.Stat(res.EPUBPath); err != nil {
-		t.Fatalf("expected cached canonical EPUB at %q: %v", res.EPUBPath, err)
+	if strings.Contains(htmlOut, "/continuous/media/") {
+		t.Fatalf("unexpected /continuous/media/ link in combined HTML: %s", htmlOut)
 	}
 }

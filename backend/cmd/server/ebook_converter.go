@@ -76,7 +76,7 @@ type textBookCachePaths struct {
 	VersionPath    string
 }
 
-const processedTextBookCacheVersion = "2"
+const processedTextBookCacheVersion = "3"
 
 type epubContainerDocument struct {
 	Rootfiles []struct {
@@ -690,18 +690,18 @@ func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID
 		manifest[item.ID] = item
 	}
 
+	type spineSection struct {
+		anchorID    string
+		sectionPath string
+	}
+
 	opfDir := filepath.Dir(opfPath)
-	var combinedHTML strings.Builder
-	var plainText strings.Builder
 	fileAnchors := make(map[string]string)
+	sections := make([]spineSection, 0, len(pkg.Spine.ItemRefs))
 
 	for idx, ref := range pkg.Spine.ItemRefs {
 		item, ok := manifest[ref.IDRef]
-		if !ok {
-			continue
-		}
-
-		if !isHTMLMediaType(item.MediaType) {
+		if !ok || !isHTMLMediaType(item.MediaType) {
 			continue
 		}
 
@@ -709,24 +709,34 @@ func aggregateSpineContent(explodedDir, opfPath string, pkg *OPFDocument, bookID
 		if err != nil {
 			continue
 		}
-		data, err := os.ReadFile(sectionPath)
-		if err != nil {
-			continue
-		}
-
-		bodyContent := extractBodyContent(string(data))
-		sectionDirRel, err := filepath.Rel(explodedDir, filepath.Dir(sectionPath))
-		if err != nil {
-			sectionDirRel = ""
-		}
 
 		anchorID := fmt.Sprintf("spine-section-%d", idx+1)
 		if relFile, relErr := filepath.Rel(explodedDir, sectionPath); relErr == nil {
 			fileAnchors[filepath.ToSlash(filepath.Clean(relFile))] = anchorID
 		}
+		sections = append(sections, spineSection{
+			anchorID:    anchorID,
+			sectionPath: sectionPath,
+		})
+	}
 
-		rewrittenBody := sanitizeContinuousHTML(rewriteHTMLResourcePaths(bodyContent, bookID, filepath.ToSlash(sectionDirRel)))
-		combinedHTML.WriteString(fmt.Sprintf(`<section id="%s">`, anchorID))
+	var combinedHTML strings.Builder
+	var plainText strings.Builder
+
+	for _, sec := range sections {
+		data, err := os.ReadFile(sec.sectionPath)
+		if err != nil {
+			continue
+		}
+
+		bodyContent := extractBodyContent(string(data))
+		sectionDirRel, err := filepath.Rel(explodedDir, filepath.Dir(sec.sectionPath))
+		if err != nil {
+			sectionDirRel = ""
+		}
+
+		rewrittenBody := sanitizeContinuousHTML(rewriteHTMLResourcePaths(bodyContent, bookID, filepath.ToSlash(sectionDirRel), fileAnchors))
+		combinedHTML.WriteString(fmt.Sprintf(`<section id="%s">`, sec.anchorID))
 		combinedHTML.WriteString(rewrittenBody)
 		combinedHTML.WriteString("</section>\n")
 		plainText.WriteString(stripHTMLTags(rewrittenBody))
@@ -751,10 +761,17 @@ func aggregateAllHTMLContent(explodedDir, bookID string) (string, string) {
 	}
 
 	sort.Strings(files)
+	fileAnchors := make(map[string]string, len(files))
+	for idx, sectionPath := range files {
+		if relFile, relErr := filepath.Rel(explodedDir, sectionPath); relErr == nil {
+			fileAnchors[filepath.ToSlash(filepath.Clean(relFile))] = fmt.Sprintf("spine-section-%d", idx+1)
+		}
+	}
+
 	var combinedHTML strings.Builder
 	var plainText strings.Builder
 
-	for _, sectionPath := range files {
+	for idx, sectionPath := range files {
 		data, err := os.ReadFile(sectionPath)
 		if err != nil {
 			continue
@@ -764,9 +781,11 @@ func aggregateAllHTMLContent(explodedDir, bookID string) (string, string) {
 		if err != nil {
 			sectionDirRel = ""
 		}
-		rewrittenBody := sanitizeContinuousHTML(rewriteHTMLResourcePaths(bodyContent, bookID, filepath.ToSlash(sectionDirRel)))
+		anchorID := fmt.Sprintf("spine-section-%d", idx+1)
+		rewrittenBody := sanitizeContinuousHTML(rewriteHTMLResourcePaths(bodyContent, bookID, filepath.ToSlash(sectionDirRel), fileAnchors))
+		combinedHTML.WriteString(fmt.Sprintf(`<section id="%s">`, anchorID))
 		combinedHTML.WriteString(rewrittenBody)
-		combinedHTML.WriteString("\n")
+		combinedHTML.WriteString("</section>\n")
 		plainText.WriteString(stripHTMLTags(rewrittenBody))
 		plainText.WriteString(" ")
 	}
@@ -958,7 +977,7 @@ func isHTMLMediaType(mediaType string) bool {
 	return mediaType == "text/html" || mediaType == "application/xhtml+xml" || mediaType == "application/x-dtbook+xml"
 }
 
-func rewriteHTMLResourcePaths(content, bookID, sectionDir string) string {
+func rewriteHTMLResourcePaths(content, bookID, sectionDir string, fileAnchors map[string]string) string {
 	return htmlAttrRe.ReplaceAllStringFunc(content, func(match string) string {
 		sub := htmlAttrRe.FindStringSubmatch(match)
 		if len(sub) < 5 {
@@ -966,14 +985,14 @@ func rewriteHTMLResourcePaths(content, bookID, sectionDir string) string {
 		}
 
 		attr := sub[1]
-		rawValue := sub[3]
+		rawValue := strings.TrimSpace(sub[3])
 		quote := `"`
 		if rawValue == "" {
-			rawValue = sub[4]
+			rawValue = strings.TrimSpace(sub[4])
 			quote = `'`
 		}
 
-		lower := strings.ToLower(strings.TrimSpace(rawValue))
+		lower := strings.ToLower(rawValue)
 		if strings.HasPrefix(lower, "http://") ||
 			strings.HasPrefix(lower, "https://") ||
 			strings.HasPrefix(lower, "mailto:") {
@@ -996,17 +1015,50 @@ func rewriteHTMLResourcePaths(content, bookID, sectionDir string) string {
 			return match
 		}
 
-		if strings.HasSuffix(lower, ".css") {
+		pathPart, fragment, hasFragment := strings.Cut(rawValue, "#")
+		pathOnly, _, _ := strings.Cut(pathPart, "?")
+		lowerPathOnly := strings.ToLower(strings.TrimSpace(pathOnly))
+
+		if strings.HasSuffix(lowerPathOnly, ".css") {
 			return fmt.Sprintf(`%s=%s/api/books/%s/continuous/styles%s`, attr, quote, bookID, quote)
 		}
 
-		if isHTMLLikePath(lower) {
+		if strings.EqualFold(attr, "href") {
+			anchorID := lookupSpineAnchor(sectionDir, pathOnly, fileAnchors)
+			if isHTMLLikePath(lowerPathOnly) || anchorID != "" {
+				frag := strings.TrimSpace(fragment)
+				if hasFragment && frag != "" {
+					return fmt.Sprintf(`%s=%s#%s%s`, attr, quote, frag, quote)
+				}
+				if anchorID != "" {
+					return fmt.Sprintf(`%s=%s#%s%s`, attr, quote, anchorID, quote)
+				}
+				return fmt.Sprintf(`%s=%s#%s`, attr, quote, quote)
+			}
+		} else if isHTMLLikePath(lowerPathOnly) {
 			return match
 		}
 
 		cleanPath := normalizeRelativeAssetPath(sectionDir, rawValue)
 		return fmt.Sprintf(`%s=%s/api/books/%s/continuous/media/%s%s`, attr, quote, bookID, cleanPath, quote)
 	})
+}
+
+func lookupSpineAnchor(sectionDir, pathOnly string, fileAnchors map[string]string) string {
+	if len(fileAnchors) == 0 || strings.TrimSpace(pathOnly) == "" {
+		return ""
+	}
+	cleanPath := normalizeRelativeAssetPath(sectionDir, pathOnly)
+	if anchor, ok := fileAnchors[cleanPath]; ok {
+		return anchor
+	}
+	if unescaped, err := url.PathUnescape(pathOnly); err == nil && unescaped != pathOnly {
+		cleanUnescaped := normalizeRelativeAssetPath(sectionDir, unescaped)
+		if anchor, ok := fileAnchors[cleanUnescaped]; ok {
+			return anchor
+		}
+	}
+	return ""
 }
 
 func rewriteCSSResourcePaths(content, bookID, sectionDir string) string {
@@ -1077,7 +1129,7 @@ func normalizeRelativeAssetPath(baseDir, rawPath string) string {
 }
 
 func isHTMLLikePath(path string) bool {
-	return strings.HasSuffix(path, ".html") || strings.HasSuffix(path, ".xhtml") || strings.HasSuffix(path, ".xml")
+	return strings.HasSuffix(path, ".html") || strings.HasSuffix(path, ".htm") || strings.HasSuffix(path, ".xhtml") || strings.HasSuffix(path, ".xml")
 }
 
 // extractBodyContent extracts content between <body> and </body> tags
