@@ -125,7 +125,7 @@
 	let bulkSelectMode = $derived(selectedBooks.size > 0);
 	let bulkSelectionMayContainAudio = $derived(selectionMayContainAudio(selectedBooks, results));
 	let hasMore = $derived(serverHasMore);
-	let manualShelves = $derived(shelves.filter((shelf) => shelf.is_magic !== 1));
+	let availableShelves = $derived(shelves);
 	let compactToolbar = $derived(toolbarWidth > 0 && toolbarWidth < COMPACT_TOOLBAR_WIDTH);
 	let estimatedGridWidth = $derived(typeof window === 'undefined' ? 1920 : window.innerWidth);
 	let responsiveGridLayout = $derived(getResponsiveGridLayout(estimatedGridWidth, localGridScale));
@@ -1537,11 +1537,11 @@
 				<p class="text-sm text-[var(--color-surface-text-muted)] mt-1">Add {selectedBooks.size} book(s) to a collection</p>
 			</div>
 			<div class="p-4 max-h-64 overflow-y-auto">
-				{#if manualShelves.length === 0}
-					<p class="text-center text-[var(--color-surface-text-muted)] py-4">No manual collections yet. Create one first.</p>
+				{#if availableShelves.length === 0}
+					<p class="text-center text-[var(--color-surface-text-muted)] py-4">No collections yet. Create one first.</p>
 				{:else}
 					<div class="space-y-2">
-						{#each manualShelves as shelf}
+						{#each availableShelves as shelf}
 							<ShelfPickerRow
 								{shelf}
 								disabled={actionInProgress}
@@ -1567,8 +1567,6 @@
 <ShelfModal
 	open={showCreateShelfModal}
 	mode="create"
-	initialMagic={false}
-	allowMagicToggle={false}
 	onClose={() => showCreateShelfModal = false}
 	onSaved={handleShelfCreatedFromPicker}
 />

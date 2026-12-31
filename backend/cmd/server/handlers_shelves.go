@@ -1,26 +1,62 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
 
 type ShelfResponse struct {
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Icon          string `json:"icon"`
+	IsMagic       int    `json:"is_magic"`
+	RulesJSON     string `json:"rules_json,omitempty"`
+	SortBy        string `json:"sort_by,omitempty"`
+	SortDir       string `json:"sort_dir,omitempty"`
+	SortOrder     int64  `json:"sort_order"`
+	BookCount     int64  `json:"book_count"`
+	ExcludedCount int64  `json:"excluded_count"`
+}
+
+type ShelfExclusionItem struct {
 	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Icon      string `json:"icon"`
-	IsMagic   int    `json:"is_magic"`
-	RulesJSON string `json:"rules_json,omitempty"`
-	SortBy    string `json:"sort_by,omitempty"`
-	SortDir   string `json:"sort_dir,omitempty"`
-	SortOrder int64  `json:"sort_order"`
-	BookCount int64  `json:"book_count"`
+	Title     string `json:"title"`
+	Authors   string `json:"authors"`
+	CoverPath string `json:"cover_path"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func parseShelfRulesConditionCount(rulesJSON string) (int, error) {
+	if strings.TrimSpace(rulesJSON) == "" {
+		return 0, nil
+	}
+	var rules struct {
+		Conditions []struct {
+			Field    string      `json:"field"`
+			Operator string      `json:"operator"`
+			Value    interface{} `json:"value"`
+		} `json:"conditions"`
+	}
+	if err := json.Unmarshal([]byte(rulesJSON), &rules); err != nil {
+		return 0, err
+	}
+	return len(rules.Conditions), nil
+}
+
+func shelfRulesActive(rulesJSON string) (bool, error) {
+	count, err := parseShelfRulesConditionCount(rulesJSON)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func getShelvesHandler(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +71,12 @@ func getShelvesHandler(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(s.sort_by, '') as sort_by,
 		       COALESCE(s.sort_dir, '') as sort_dir,
 		       COALESCE(s.sort_order, 0) as sort_order,
-		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL AND `+libraryOwnerClause+` AND `+bookCatalogAudioVisibilitySQL+` THEN b.id END) as book_count
+		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL AND `+libraryOwnerClause+` AND `+bookCatalogAudioVisibilitySQL+` THEN b.id END) as book_count,
+		       (SELECT COUNT(DISTINCT bse.book_id)
+		        FROM book_shelf_exclusion bse
+		        JOIN book eb ON eb.id = bse.book_id
+		        JOIN book_file ebf ON ebf.book_id = eb.id AND ebf.missing_at IS NULL
+		        WHERE bse.shelf_id = s.id) as excluded_count
 		FROM shelf s
 		LEFT JOIN book_shelf bs ON s.id = bs.shelf_id
 		LEFT JOIN book b ON bs.book_id = b.id
@@ -53,7 +94,7 @@ func getShelvesHandler(w http.ResponseWriter, r *http.Request) {
 	shelves := []ShelfResponse{}
 	for rows.Next() {
 		var s ShelfResponse
-		if err := rows.Scan(&s.ID, &s.Name, &s.Icon, &s.IsMagic, &s.RulesJSON, &s.SortBy, &s.SortDir, &s.SortOrder, &s.BookCount); err != nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.Icon, &s.IsMagic, &s.RulesJSON, &s.SortBy, &s.SortDir, &s.SortOrder, &s.BookCount, &s.ExcludedCount); err != nil {
 			continue
 		}
 		shelves = append(shelves, s)
@@ -66,31 +107,30 @@ func getShelvesHandler(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 
 	for index := range shelves {
-		if shelves[index].IsMagic != 1 {
-			continue
-		}
-		count, err := countMagicShelfBooks(shelves[index].RulesJSON, current)
-		if err != nil {
+		hasRules, parseErr := shelfRulesActive(shelves[index].RulesJSON)
+		if parseErr != nil {
+			// Legacy malformed rules JSON: degrade gracefully without breaking list
 			shelves[index].BookCount = 0
 			continue
 		}
-		shelves[index].BookCount = count
+		if hasRules {
+			shelves[index].IsMagic = 1
+			count, err := countShelfBooks(shelves[index].ID, shelves[index].RulesJSON, current)
+			if err != nil {
+				shelves[index].BookCount = 0
+				continue
+			}
+			shelves[index].BookCount = count
+		} else if shelves[index].IsMagic == 1 && strings.TrimSpace(shelves[index].RulesJSON) == "" {
+			// Legacy magic shelf with empty rules matches all active books
+			count, err := countShelfBooks(shelves[index].ID, "", current)
+			if err == nil {
+				shelves[index].BookCount = count
+			}
+		}
 	}
 
 	jsonResponse(w, http.StatusOK, shelves)
-}
-
-func rejectMagicShelfMembershipMutation(w http.ResponseWriter, shelfID string) bool {
-	var isMagic int
-	if err := appDB.QueryRow("SELECT is_magic FROM shelf WHERE id = ?", shelfID).Scan(&isMagic); err != nil {
-		errorResponse(w, http.StatusNotFound, "Shelf not found")
-		return true
-	}
-	if isMagic == 1 {
-		errorResponse(w, http.StatusBadRequest, "Smart shelves are managed by rules")
-		return true
-	}
-	return false
 }
 
 func buildMagicShelfConditions(rulesJSON string) (string, []interface{}, error) {
@@ -225,8 +265,31 @@ func buildMagicShelfConditions(rulesJSON string) (string, []interface{}, error) 
 	return whereClause, args, nil
 }
 
-func evaluateMagicShelfRules(rulesJSON string, sortBy string, sortDir string, user *AppUser, limit int, offset int) (*sql.Rows, error) {
-	whereClause, args, err := buildMagicShelfConditions(rulesJSON)
+// buildShelfMembershipSQL returns a WHERE predicate matching all books in a collection:
+// manual picks (book_shelf) unioned with any active rule matches minus explicit exclusions.
+func buildShelfMembershipSQL(shelfID int64, rulesJSON string) (string, []interface{}, error) {
+	hasRules, err := shelfRulesActive(rulesJSON)
+	if err != nil {
+		return "", nil, err
+	}
+	if !hasRules {
+		return `EXISTS (SELECT 1 FROM book_shelf bs WHERE bs.book_id = b.id AND bs.shelf_id = ?)`, []interface{}{shelfID}, nil
+	}
+
+	rulesWhere, rulesArgs, err := buildMagicShelfConditions(rulesJSON)
+	if err != nil {
+		return "", nil, err
+	}
+	clause := `(EXISTS (SELECT 1 FROM book_shelf bs WHERE bs.book_id = b.id AND bs.shelf_id = ?) OR ((` + rulesWhere + `) AND NOT EXISTS (SELECT 1 FROM book_shelf_exclusion bse WHERE bse.book_id = b.id AND bse.shelf_id = ?)))`
+	args := make([]interface{}, 0, len(rulesArgs)+2)
+	args = append(args, shelfID)
+	args = append(args, rulesArgs...)
+	args = append(args, shelfID)
+	return clause, args, nil
+}
+
+func evaluateShelfBooks(ctx context.Context, shelfID int64, rulesJSON string, sortBy string, sortDir string, user *AppUser, limit int, offset int) (*sql.Rows, error) {
+	membershipClause, membershipArgs, err := buildShelfMembershipSQL(shelfID, rulesJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -257,21 +320,22 @@ func evaluateMagicShelfRules(rulesJSON string, sortBy string, sortDir string, us
 			JOIN library l ON b.library_id = l.id
 			LEFT JOIN book_metadata bm ON b.id = bm.book_id
 			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-			WHERE (%s) AND %s
+			WHERE %s AND %s
+			  AND EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)
 			  AND %s
 			ORDER BY %s%s
-		`, whereClause, ownerClause, bookCatalogAudioVisibilitySQL, orderBy, limitSQL)
+		`, membershipClause, ownerClause, bookCatalogAudioVisibilitySQL, orderBy, limitSQL)
 
-	queryArgs := append([]interface{}{userIDForScopedRows(user)}, args...)
+	queryArgs := append([]interface{}{userIDForScopedRows(user)}, membershipArgs...)
 	queryArgs = append(queryArgs, ownerArgs...)
 	if limit > 0 {
 		queryArgs = append(queryArgs, limit, offset)
 	}
-	return appDB.Query(query, queryArgs...)
+	return appDB.QueryContext(ctx, query, queryArgs...)
 }
 
-func countMagicShelfBooks(rulesJSON string, user *AppUser) (int64, error) {
-	whereClause, args, err := buildMagicShelfConditions(rulesJSON)
+func countShelfBooks(shelfID int64, rulesJSON string, user *AppUser) (int64, error) {
+	membershipClause, membershipArgs, err := buildShelfMembershipSQL(shelfID, rulesJSON)
 	if err != nil {
 		return 0, err
 	}
@@ -283,17 +347,92 @@ func countMagicShelfBooks(rulesJSON string, user *AppUser) (int64, error) {
 		JOIN library l ON b.library_id = l.id
 		LEFT JOIN book_metadata bm ON b.id = bm.book_id
 		LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-		WHERE (%s) AND %s
+		WHERE %s AND %s
+		  AND EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)
 		  AND %s
-	`, whereClause, ownerClause, bookCatalogAudioVisibilitySQL)
+	`, membershipClause, ownerClause, bookCatalogAudioVisibilitySQL)
 
-	queryArgs := append([]interface{}{userIDForScopedRows(user)}, args...)
+	queryArgs := append([]interface{}{userIDForScopedRows(user)}, membershipArgs...)
 	queryArgs = append(queryArgs, ownerArgs...)
 	var count int64
 	if err := appDB.QueryRow(query, queryArgs...).Scan(&count); err != nil {
 		return 0, err
 	}
 	return count, nil
+}
+
+func countRuleMatchedBooks(rulesJSON string, excludeShelfID int64, user *AppUser) (int64, error) {
+	hasRules, err := shelfRulesActive(rulesJSON)
+	if err != nil {
+		return 0, err
+	}
+	if !hasRules {
+		return 0, nil
+	}
+	rulesWhere, rulesArgs, err := buildMagicShelfConditions(rulesJSON)
+	if err != nil {
+		return 0, err
+	}
+	ownerClause, ownerArgs := userOwnershipClause(user, "l")
+
+	exclusionClause := ""
+	queryArgs := append([]interface{}{userIDForScopedRows(user)}, rulesArgs...)
+	if excludeShelfID > 0 {
+		exclusionClause = ` AND NOT EXISTS (SELECT 1 FROM book_shelf_exclusion bse WHERE bse.book_id = b.id AND bse.shelf_id = ?)`
+		queryArgs = append(queryArgs, excludeShelfID)
+	}
+	queryArgs = append(queryArgs, ownerArgs...)
+
+	query := fmt.Sprintf(`
+		SELECT COUNT(DISTINCT b.id)
+		FROM book b
+		JOIN library l ON b.library_id = l.id
+		LEFT JOIN book_metadata bm ON b.id = bm.book_id
+		LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
+		WHERE (%s)%s AND %s
+		  AND EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)
+		  AND %s
+	`, rulesWhere, exclusionClause, ownerClause, bookCatalogAudioVisibilitySQL)
+
+	var count int64
+	if err := appDB.QueryRow(query, queryArgs...).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func bookMatchesShelfRulesTx(tx *sql.Tx, bookID int64, rulesJSON string, user *AppUser) (bool, error) {
+	hasRules, err := shelfRulesActive(rulesJSON)
+	if err != nil || !hasRules {
+		return false, err
+	}
+	rulesWhere, rulesArgs, err := buildMagicShelfConditions(rulesJSON)
+	if err != nil {
+		return false, err
+	}
+	ownerClause, ownerArgs := userOwnershipClause(user, "l")
+
+	query := fmt.Sprintf(`
+		SELECT 1
+		FROM book b
+		JOIN library l ON b.library_id = l.id
+		LEFT JOIN book_metadata bm ON b.id = bm.book_id
+		LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
+		WHERE b.id = ? AND (%s) AND %s
+		LIMIT 1
+	`, rulesWhere, ownerClause)
+
+	queryArgs := append([]interface{}{userIDForScopedRows(user), bookID}, rulesArgs...)
+	queryArgs = append(queryArgs, ownerArgs...)
+	var matched int
+	err = tx.QueryRow(query, queryArgs...).Scan(&matched)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func createShelfHandler(w http.ResponseWriter, r *http.Request) {
@@ -310,15 +449,28 @@ func createShelfHandler(w http.ResponseWriter, r *http.Request) {
 		SortBy    string `json:"sort_by"`
 		SortDir   string `json:"sort_dir"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		errorResponse(w, http.StatusBadRequest, "Invalid request: name is required")
 		return
 	}
-	if req.IsMagic == 1 && strings.TrimSpace(req.RulesJSON) != "" {
+	hasRules := false
+	if strings.TrimSpace(req.RulesJSON) != "" {
 		if _, _, err := buildMagicShelfConditions(req.RulesJSON); err != nil {
-			errorResponse(w, http.StatusBadRequest, "Invalid smart shelf rules JSON")
+			errorResponse(w, http.StatusBadRequest, "Invalid collection rules JSON")
 			return
 		}
+		var err error
+		hasRules, err = shelfRulesActive(req.RulesJSON)
+		if err != nil {
+			errorResponse(w, http.StatusBadRequest, "Invalid collection rules JSON")
+			return
+		}
+	}
+	isMagic := 0
+	rulesJSON := ""
+	if hasRules {
+		isMagic = 1
+		rulesJSON = req.RulesJSON
 	}
 
 	var nextSortOrder int64
@@ -326,18 +478,19 @@ func createShelfHandler(w http.ResponseWriter, r *http.Request) {
 	result, err := appDB.Exec(`
 		INSERT INTO shelf (name, icon, is_magic, rules_json, sort_by, sort_dir, owner_user_id, sort_order)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, req.Name, req.Icon, req.IsMagic, req.RulesJSON, req.SortBy, req.SortDir, current.ID, nextSortOrder)
+	`, strings.TrimSpace(req.Name), req.Icon, isMagic, rulesJSON, req.SortBy, req.SortDir, current.ID, nextSortOrder)
 	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to create shelf")
+		errorResponse(w, http.StatusInternalServerError, "Failed to create collection")
 		return
 	}
 
 	id, _ := result.LastInsertId()
 	jsonResponse(w, http.StatusCreated, ShelfResponse{
 		ID:        id,
-		Name:      req.Name,
+		Name:      strings.TrimSpace(req.Name),
 		Icon:      req.Icon,
-		IsMagic:   req.IsMagic,
+		IsMagic:   isMagic,
+		RulesJSON: rulesJSON,
 		SortBy:    req.SortBy,
 		SortDir:   req.SortDir,
 		SortOrder: nextSortOrder,
@@ -365,7 +518,12 @@ func getShelfHandler(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(s.sort_by, '') as sort_by,
 		       COALESCE(s.sort_dir, '') as sort_dir,
 		       COALESCE(s.sort_order, 0) as sort_order,
-		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL AND `+libraryOwnerClause+` AND `+bookCatalogAudioVisibilitySQL+` THEN b.id END) as book_count
+		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL AND `+libraryOwnerClause+` AND `+bookCatalogAudioVisibilitySQL+` THEN b.id END) as book_count,
+		       (SELECT COUNT(DISTINCT bse.book_id)
+		        FROM book_shelf_exclusion bse
+		        JOIN book eb ON eb.id = bse.book_id
+		        JOIN book_file ebf ON ebf.book_id = eb.id AND ebf.missing_at IS NULL
+		        WHERE bse.shelf_id = s.id) as excluded_count
 		FROM shelf s
 		LEFT JOIN book_shelf bs ON s.id = bs.shelf_id
 		LEFT JOIN book b ON bs.book_id = b.id
@@ -373,15 +531,21 @@ func getShelfHandler(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN book_file bf ON bf.book_id = b.id AND bf.missing_at IS NULL
 		WHERE s.id = ?
 		GROUP BY s.id, s.name, s.icon, s.is_magic, s.rules_json, s.sort_by, s.sort_dir, s.sort_order
-	`, append(libraryOwnerArgs, shelfID)...).Scan(&s.ID, &s.Name, &s.Icon, &s.IsMagic, &s.RulesJSON, &s.SortBy, &s.SortDir, &s.SortOrder, &s.BookCount)
+	`, append(libraryOwnerArgs, shelfID)...).Scan(&s.ID, &s.Name, &s.Icon, &s.IsMagic, &s.RulesJSON, &s.SortBy, &s.SortDir, &s.SortOrder, &s.BookCount, &s.ExcludedCount)
 	if err != nil {
 		errorResponse(w, http.StatusNotFound, "Shelf not found")
 		return
 	}
-	if s.IsMagic == 1 {
-		count, err := countMagicShelfBooks(s.RulesJSON, current)
+	hasRules, parseErr := shelfRulesActive(s.RulesJSON)
+	if parseErr != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to evaluate collection rules")
+		return
+	}
+	if hasRules {
+		s.IsMagic = 1
+		count, err := countShelfBooks(s.ID, s.RulesJSON, current)
 		if err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to count magic shelf books")
+			errorResponse(w, http.StatusInternalServerError, "Failed to count collection books")
 			return
 		}
 		s.BookCount = count
@@ -465,27 +629,60 @@ func updateShelfHandler(w http.ResponseWriter, r *http.Request) {
 		SortBy    string `json:"sort_by"`
 		SortDir   string `json:"sort_dir"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		errorResponse(w, http.StatusBadRequest, "Invalid request: name is required")
 		return
 	}
+	hasRules := false
 	if strings.TrimSpace(req.RulesJSON) != "" {
 		if _, _, err := buildMagicShelfConditions(req.RulesJSON); err != nil {
-			errorResponse(w, http.StatusBadRequest, "Invalid smart shelf rules JSON")
+			errorResponse(w, http.StatusBadRequest, "Invalid collection rules JSON")
+			return
+		}
+		hasRules, err = shelfRulesActive(req.RulesJSON)
+		if err != nil {
+			errorResponse(w, http.StatusBadRequest, "Invalid collection rules JSON")
 			return
 		}
 	}
+	isMagic := 0
+	rulesJSON := ""
+	if hasRules {
+		isMagic = 1
+		rulesJSON = req.RulesJSON
+	}
 
-	_, err = appDB.Exec(`
-		UPDATE shelf SET name = ?, icon = ?, rules_json = ?, sort_by = ?, sort_dir = ?
-		WHERE id = ?
-	`, req.Name, req.Icon, req.RulesJSON, req.SortBy, req.SortDir, shelfID)
+	tx, err := appDB.Begin()
 	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to update shelf")
+		errorResponse(w, http.StatusInternalServerError, "Failed to update collection")
+		return
+	}
+	defer tx.Rollback()
+
+	_, err = tx.Exec(`
+		UPDATE shelf SET name = ?, icon = ?, is_magic = ?, rules_json = ?, sort_by = ?, sort_dir = ?
+		WHERE id = ?
+	`, strings.TrimSpace(req.Name), req.Icon, isMagic, rulesJSON, req.SortBy, req.SortDir, shelfID)
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to update collection")
+		return
+	}
+	if !hasRules {
+		// No rules left, so clear any stale rule exclusions
+		if _, err := tx.Exec(`DELETE FROM book_shelf_exclusion WHERE shelf_id = ?`, shelfID); err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to clear stale exclusions")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to update collection")
 		return
 	}
 
-	jsonResponse(w, http.StatusOK, map[string]string{"status": "ok"})
+	jsonResponse(w, http.StatusOK, map[string]interface{}{
+		"status":   "ok",
+		"is_magic": isMagic,
+	})
 }
 
 func deleteShelfHandler(w http.ResponseWriter, r *http.Request) {
@@ -505,7 +702,8 @@ func deleteShelfHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	appDB.Exec("DELETE FROM book_shelf WHERE shelf_id = ?", shelfID)
+	_, _ = appDB.Exec("DELETE FROM book_shelf_exclusion WHERE shelf_id = ?", shelfID)
+	_, _ = appDB.Exec("DELETE FROM book_shelf WHERE shelf_id = ?", shelfID)
 	_, err = appDB.Exec("DELETE FROM shelf WHERE id = ?", shelfID)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to delete shelf")
@@ -515,10 +713,231 @@ func deleteShelfHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
+func previewShelfRulesHandler(w http.ResponseWriter, r *http.Request) {
+	current := getUserFromContext(r.Context())
+	var req struct {
+		RulesJSON string `json:"rules_json"`
+		ShelfID   int64  `json:"shelf_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		errorResponse(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if req.ShelfID > 0 {
+		allowed, err := canAccessShelf(current, req.ShelfID)
+		if err != nil || !allowed {
+			errorResponse(w, http.StatusForbidden, "Permission denied")
+			return
+		}
+	}
+	count, err := countRuleMatchedBooks(req.RulesJSON, req.ShelfID, current)
+	if err != nil {
+		errorResponse(w, http.StatusBadRequest, "Invalid collection rules JSON")
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]int64{"matching_count": count})
+}
+
+func getShelfExclusionsHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
 	shelfID := chi.URLParam(r, "shelfID")
 	allowed, err := canAccessShelf(current, mustInt64(shelfID))
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to verify shelf access")
+		return
+	}
+	if !allowed {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
+
+	ownerClause, ownerArgs := userOwnershipClause(current, "l")
+	queryArgs := append([]interface{}{shelfID}, ownerArgs...)
+	rows, err := appDB.Query(`
+		SELECT b.id, COALESCE(bm.title, '') as title, COALESCE(bm.authors, '[]') as authors,
+		       COALESCE(bm.cover_path, '') as cover_path, bse.created_at
+		FROM book_shelf_exclusion bse
+		JOIN book b ON b.id = bse.book_id
+		JOIN library l ON l.id = b.library_id
+		LEFT JOIN book_metadata bm ON bm.book_id = b.id
+		WHERE bse.shelf_id = ? AND `+ownerClause+`
+		  AND EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)
+		ORDER BY bse.created_at DESC, COALESCE(bm.title, '') COLLATE NOCASE ASC
+	`, queryArgs...)
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to load excluded items")
+		return
+	}
+	defer rows.Close()
+
+	items := []ShelfExclusionItem{}
+	for rows.Next() {
+		var item ShelfExclusionItem
+		if err := rows.Scan(&item.ID, &item.Title, &item.Authors, &item.CoverPath, &item.CreatedAt); err != nil {
+			continue
+		}
+		items = append(items, item)
+	}
+	jsonResponse(w, http.StatusOK, items)
+}
+
+func removeShelfExclusionHandler(w http.ResponseWriter, r *http.Request) {
+	current := getUserFromContext(r.Context())
+	shelfID := chi.URLParam(r, "shelfID")
+	bookID := chi.URLParam(r, "bookID")
+	allowed, err := canAccessShelf(current, mustInt64(shelfID))
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to verify shelf access")
+		return
+	}
+	if !allowed {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
+
+	if _, err := appDB.Exec(`DELETE FROM book_shelf_exclusion WHERE shelf_id = ? AND book_id = ?`, shelfID, bookID); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to restore excluded item")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func clearShelfExclusionsHandler(w http.ResponseWriter, r *http.Request) {
+	current := getUserFromContext(r.Context())
+	shelfID := chi.URLParam(r, "shelfID")
+	allowed, err := canAccessShelf(current, mustInt64(shelfID))
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to verify shelf access")
+		return
+	}
+	if !allowed {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
+
+	if _, err := appDB.Exec(`DELETE FROM book_shelf_exclusion WHERE shelf_id = ?`, shelfID); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to clear excluded items")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func convertShelfRulesToManualHandler(w http.ResponseWriter, r *http.Request) {
+	current := getUserFromContext(r.Context())
+	if !requirePermission(current, PermissionManageLibraries) {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
+	shelfIDStr := chi.URLParam(r, "shelfID")
+	shelfID := mustInt64(shelfIDStr)
+	allowed, err := canAccessShelf(current, shelfID)
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to verify shelf access")
+		return
+	}
+	if !allowed {
+		errorResponse(w, http.StatusForbidden, "Permission denied")
+		return
+	}
+
+	var rulesJSON string
+	if err := appDB.QueryRow(`SELECT COALESCE(rules_json, '') FROM shelf WHERE id = ?`, shelfID).Scan(&rulesJSON); err != nil {
+		errorResponse(w, http.StatusNotFound, "Collection not found")
+		return
+	}
+
+	// Optional override: if the request body includes unsaved rules_json, snapshot those instead
+	var req struct {
+		RulesJSON *string `json:"rules_json"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.RulesJSON != nil {
+			rulesJSON = *req.RulesJSON
+		}
+	}
+
+	hasRules, err := shelfRulesActive(rulesJSON)
+	if err != nil {
+		errorResponse(w, http.StatusBadRequest, "Invalid collection rules JSON")
+		return
+	}
+
+	var matchedIDs []int64
+	if hasRules {
+		rulesWhere, rulesArgs, err := buildMagicShelfConditions(rulesJSON)
+		if err != nil {
+			errorResponse(w, http.StatusBadRequest, "Invalid collection rules JSON")
+			return
+		}
+		ownerClause, ownerArgs := userOwnershipClause(current, "l")
+		query := fmt.Sprintf(`
+			SELECT DISTINCT b.id
+			FROM book b
+			JOIN library l ON b.library_id = l.id
+			LEFT JOIN book_metadata bm ON b.id = bm.book_id
+			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
+			WHERE (%s)
+			  AND NOT EXISTS (SELECT 1 FROM book_shelf_exclusion bse WHERE bse.book_id = b.id AND bse.shelf_id = ?)
+			  AND %s
+			  AND EXISTS (SELECT 1 FROM book_file active_bf WHERE active_bf.book_id = b.id AND active_bf.missing_at IS NULL)
+			  AND %s
+		`, rulesWhere, ownerClause, bookCatalogAudioVisibilitySQL)
+		queryArgs := append([]interface{}{userIDForScopedRows(current)}, rulesArgs...)
+		queryArgs = append(queryArgs, shelfID)
+		queryArgs = append(queryArgs, ownerArgs...)
+		rows, err := appDB.Query(query, queryArgs...)
+		if err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to evaluate collection rules")
+			return
+		}
+		for rows.Next() {
+			var bookID int64
+			if err := rows.Scan(&bookID); err == nil {
+				matchedIDs = append(matchedIDs, bookID)
+			}
+		}
+		rows.Close()
+	}
+
+	tx, err := appDB.Begin()
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to convert collection")
+		return
+	}
+	defer tx.Rollback()
+
+	for _, bookID := range matchedIDs {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO book_shelf (book_id, shelf_id) VALUES (?, ?)`, bookID, shelfID); err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to snapshot matching items")
+			return
+		}
+	}
+	if _, err := tx.Exec(`UPDATE shelf SET rules_json = '', is_magic = 0 WHERE id = ?`, shelfID); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to clear collection rules")
+		return
+	}
+	if _, err := tx.Exec(`DELETE FROM book_shelf_exclusion WHERE shelf_id = ?`, shelfID); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to clear collection exclusions")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to convert collection")
+		return
+	}
+
+	count, _ := countShelfBooks(shelfID, "", current)
+	jsonResponse(w, http.StatusOK, map[string]interface{}{
+		"status":     "ok",
+		"book_count": count,
+	})
+}
+
+func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
+	current := getUserFromContext(r.Context())
+	shelfIDStr := chi.URLParam(r, "shelfID")
+	shelfID := mustInt64(shelfIDStr)
+	allowed, err := canAccessShelf(current, shelfID)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to verify shelf access")
 		return
@@ -544,56 +963,16 @@ func getShelfBooksHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var isMagic int
 	var rulesJSON string
 	var sortBy string
 	var sortDir string
-	err = appDB.QueryRow("SELECT is_magic, COALESCE(rules_json, ''), COALESCE(sort_by, ''), COALESCE(sort_dir, '') FROM shelf WHERE id = ?", shelfID).Scan(&isMagic, &rulesJSON, &sortBy, &sortDir)
+	err = appDB.QueryRow("SELECT COALESCE(rules_json, ''), COALESCE(sort_by, ''), COALESCE(sort_dir, '') FROM shelf WHERE id = ?", shelfID).Scan(&rulesJSON, &sortBy, &sortDir)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to fetch shelf info")
 		return
 	}
 
-	var rows *sql.Rows
-	if isMagic == 1 {
-		rows, err = evaluateMagicShelfRules(rulesJSON, sortBy, sortDir, current, limit, offset)
-	} else {
-		ownerClause, ownerArgs := userOwnershipClause(current, "l")
-		limitSQL := ""
-		if limit > 0 {
-			limitSQL = " LIMIT ? OFFSET ?"
-		}
-		query := `
-			SELECT b.id, b.library_id, b.added_at,
-			       COALESCE(bm.title, '') as title,
-			       COALESCE(bm.authors, '[]') as authors,
-			       COALESCE(bm.series, '') as series,
-			       COALESCE(bm.series_number, 0) as series_number,
-			       COALESCE(bm.series_number_display, '') as series_number_display,
-			       COALESCE(bm.cover_path, '') as cover_path,
-			       COALESCE(bm.cover_updated_on, 0) as cover_updated_on,
-			       COALESCE(rp.status, 'unread') as status,
-			       COALESCE(rp.percent, 0) as percent,
-			       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
-			       COALESCE(rp.updated_at, 0) as last_read_at,
-			       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), (SELECT bf.format FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL ORDER BY bf.format ASC LIMIT 1), '') as format,
-			       COALESCE(rp.file_id, 0) as resume_file_id,
-			       ` + bookHasAudioSQL + ` as has_audio
-			FROM book_shelf bs
-				JOIN book b ON bs.book_id = b.id
-				JOIN library l ON b.library_id = l.id
-				LEFT JOIN book_metadata bm ON b.id = bm.book_id
-				LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
-				WHERE bs.shelf_id = ? AND ` + ownerClause + `
-				  AND ` + bookCatalogAudioVisibilitySQL + `
-				ORDER BY ` + bookListOrderBy(sortBy, sortDir) + limitSQL
-		queryArgs := append([]interface{}{userIDForScopedRows(current), shelfID}, ownerArgs...)
-		if limit > 0 {
-			queryArgs = append(queryArgs, limit, offset)
-		}
-		rows, err = appDB.QueryContext(r.Context(), query, queryArgs...)
-	}
-
+	rows, err := evaluateShelfBooks(r.Context(), shelfID, rulesJSON, sortBy, sortDir, current, limit, offset)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to fetch shelf books")
 		return
@@ -649,9 +1028,6 @@ func addBookToShelfHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusForbidden, "Permission denied")
 		return
 	}
-	if rejectMagicShelfMembershipMutation(w, shelfID) {
-		return
-	}
 
 	var req struct {
 		BookID int64 `json:"book_id"`
@@ -671,11 +1047,23 @@ func addBookToShelfHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = appDB.Exec(`
-		INSERT OR IGNORE INTO book_shelf (book_id, shelf_id) VALUES (?, ?)
-	`, req.BookID, shelfID)
+	tx, err := appDB.Begin()
 	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to add book to shelf")
+		errorResponse(w, http.StatusInternalServerError, "Failed to add book to collection")
+		return
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM book_shelf_exclusion WHERE book_id = ? AND shelf_id = ?`, req.BookID, shelfID); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to add book to collection")
+		return
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO book_shelf (book_id, shelf_id) VALUES (?, ?)`, req.BookID, shelfID); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to add book to collection")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to add book to collection")
 		return
 	}
 
@@ -684,9 +1072,12 @@ func addBookToShelfHandler(w http.ResponseWriter, r *http.Request) {
 
 func removeBookFromShelfHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
-	shelfID := chi.URLParam(r, "shelfID")
-	bookID := chi.URLParam(r, "bookID")
-	allowed, err := canAccessShelf(current, mustInt64(shelfID))
+	shelfIDStr := chi.URLParam(r, "shelfID")
+	bookIDStr := chi.URLParam(r, "bookID")
+	shelfID := mustInt64(shelfIDStr)
+	bookID := mustInt64(bookIDStr)
+
+	allowed, err := canAccessShelf(current, shelfID)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to verify shelf access")
 		return
@@ -695,11 +1086,8 @@ func removeBookFromShelfHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusForbidden, "Permission denied")
 		return
 	}
-	if rejectMagicShelfMembershipMutation(w, shelfID) {
-		return
-	}
 
-	bookAllowed, err := canAccessBook(current, mustInt64(bookID))
+	bookAllowed, err := canAccessBook(current, bookID)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to verify book access")
 		return
@@ -709,9 +1097,29 @@ func removeBookFromShelfHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = appDB.Exec("DELETE FROM book_shelf WHERE shelf_id = ? AND book_id = ?", shelfID, bookID)
+	var rulesJSON string
+	_ = appDB.QueryRow(`SELECT COALESCE(rules_json, '') FROM shelf WHERE id = ?`, shelfID).Scan(&rulesJSON)
+
+	tx, err := appDB.Begin()
 	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to remove book from shelf")
+		errorResponse(w, http.StatusInternalServerError, "Failed to remove book from collection")
+		return
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec("DELETE FROM book_shelf WHERE shelf_id = ? AND book_id = ?", shelfID, bookID); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to remove book from collection")
+		return
+	}
+	matched, err := bookMatchesShelfRulesTx(tx, bookID, rulesJSON, current)
+	if err == nil && matched {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO book_shelf_exclusion (book_id, shelf_id, created_at) VALUES (?, ?, ?)`, bookID, shelfID, time.Now().Unix()); err != nil {
+			errorResponse(w, http.StatusInternalServerError, "Failed to exclude book from collection rules")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to remove book from collection")
 		return
 	}
 
@@ -720,7 +1128,8 @@ func removeBookFromShelfHandler(w http.ResponseWriter, r *http.Request) {
 
 func bulkRemoveBooksFromShelfHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
-	shelfID := chi.URLParam(r, "shelfID")
+	shelfIDStr := chi.URLParam(r, "shelfID")
+	shelfID := mustInt64(shelfIDStr)
 
 	var req struct {
 		BookIDs []int64 `json:"book_ids"`
@@ -734,7 +1143,7 @@ func bulkRemoveBooksFromShelfHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowed, err := canAccessShelf(current, mustInt64(shelfID))
+	allowed, err := canAccessShelf(current, shelfID)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to verify shelf access")
 		return
@@ -743,17 +1152,18 @@ func bulkRemoveBooksFromShelfHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusForbidden, "Permission denied")
 		return
 	}
-	if rejectMagicShelfMembershipMutation(w, shelfID) {
-		return
-	}
+
+	var rulesJSON string
+	_ = appDB.QueryRow(`SELECT COALESCE(rules_json, '') FROM shelf WHERE id = ?`, shelfID).Scan(&rulesJSON)
 
 	tx, err := appDB.Begin()
 	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to remove books from shelf")
+		errorResponse(w, http.StatusInternalServerError, "Failed to remove books from collection")
 		return
 	}
 	defer tx.Rollback()
 
+	now := time.Now().Unix()
 	for _, bookID := range req.BookIDs {
 		bookAllowed, err := canAccessBook(current, bookID)
 		if err != nil {
@@ -766,13 +1176,20 @@ func bulkRemoveBooksFromShelfHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if _, err := tx.Exec("DELETE FROM book_shelf WHERE shelf_id = ? AND book_id = ?", shelfID, bookID); err != nil {
-			errorResponse(w, http.StatusInternalServerError, "Failed to remove books from shelf")
+			errorResponse(w, http.StatusInternalServerError, "Failed to remove books from collection")
 			return
+		}
+		matched, matchErr := bookMatchesShelfRulesTx(tx, bookID, rulesJSON, current)
+		if matchErr == nil && matched {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO book_shelf_exclusion (book_id, shelf_id, created_at) VALUES (?, ?, ?)`, bookID, shelfID, now); err != nil {
+				errorResponse(w, http.StatusInternalServerError, "Failed to exclude book from collection rules")
+				return
+			}
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to remove books from shelf")
+		errorResponse(w, http.StatusInternalServerError, "Failed to remove books from collection")
 		return
 	}
 

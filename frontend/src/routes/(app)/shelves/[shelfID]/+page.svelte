@@ -385,14 +385,6 @@
 		return book.format || '';
 	}
 
-	function getShelfTypeLabel(): string {
-		return shelf?.is_magic === 1 ? 'Smart' : 'Manual';
-	}
-
-	function getShelfTypeClass(): string {
-		return shelf?.is_magic === 1 ? 'text-purple-300' : 'text-[var(--color-primary-400)]';
-	}
-
 	function clearShelfSearch() {
 		shelfSearch = '';
 	}
@@ -568,7 +560,6 @@
 
 	async function removeSelectedFromShelf() {
 		if (selectedBooks.size === 0 || !shelf) return;
-		if (shelf.is_magic === 1) return;
 		if (!confirmBulkAction({ action: 'remove {count} books from this collection', count: selectedBooks.size, destructive: true, alwaysConfirm: true })) return;
 
 		actionInProgress = true;
@@ -581,6 +572,7 @@
 
 			if (res.ok) {
 				await fetchShelfBooks();
+				await (window as any).refreshSidebar?.();
 				deselectAll();
 			} else {
 				console.error('Failed to remove books from shelf');
@@ -612,28 +604,36 @@
 				<div class="catalog-page-title-row">
 					<h1 class="catalog-page-title break-words">{shelf.name}</h1>
 					<p class="catalog-page-count">{getSearchCountLabel()}</p>
-					<span class="inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide {getShelfTypeClass()}">
-						{#if shelf.is_magic === 1}
+					{#if shelf.is_magic === 1}
+						<span class="inline-flex items-center gap-1 text-xs font-medium text-purple-300" title="Auto-include rules active">
 							<svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"></path>
 							</svg>
-						{/if}
-						<span>{getShelfTypeLabel()}</span>
-					</span>
-				</div>
-				<div class="catalog-page-actions">
-					{#if shelf.is_magic !== 1}
+							<span>Auto rules</span>
+						</span>
+					{/if}
+					{#if shelf.excluded_count && shelf.excluded_count > 0}
 						<button
 							type="button"
-							onclick={() => showAddBooksModal = true}
-							class="accent-action catalog-page-action"
+							onclick={() => showEditShelfModal = true}
+							class="text-xs text-[var(--color-surface-text-muted)] underline-offset-2 hover:text-[var(--color-surface-text)] hover:underline"
+							title="Manage excluded items"
 						>
-							<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v12m6-6H6"></path>
-							</svg>
-							Add Books
+							{shelf.excluded_count} excluded
 						</button>
 					{/if}
+				</div>
+				<div class="catalog-page-actions">
+					<button
+						type="button"
+						onclick={() => showAddBooksModal = true}
+						class="accent-action catalog-page-action"
+					>
+						<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v12m6-6H6"></path>
+						</svg>
+						Add Books
+					</button>
 					<button
 						type="button"
 						onclick={() => showEditShelfModal = true}
@@ -838,7 +838,7 @@
 				</svg>
 				<h3 class="text-lg font-medium text-[var(--color-surface-text)] mb-2">No items in this collection</h3>
 				<p class="text-[var(--color-surface-text-muted)]">
-					{shelf.is_magic === 1 ? 'No items currently match these smart rules.' : 'Use Add Books to build this collection.'}
+					{shelf.is_magic === 1 ? 'No items currently match these rules. Use Add Books to add items manually or edit the rules.' : 'Use Add Books to build this collection.'}
 				</p>
 			</div>
 		{:else if visibleBooks.length === 0}
@@ -1068,25 +1068,23 @@
 								</div>
 							{/if}
 						</div>
-						{#if shelf?.is_magic !== 1}
-							<button
-								onclick={removeSelectedFromShelf}
-								disabled={actionInProgress}
-								class="px-4 py-2 text-sm rounded-lg bg-red-500 hover:bg-red-600 text-white font-medium transition-colors disabled:opacity-50 flex items-center gap-2"
-							>
-								{#if actionInProgress}
-									<svg class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
-										<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-										<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-									</svg>
-								{:else}
-									<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 6h14M10 6V4h4v2m-5 4v6m4-6v6M6 6l1 14h10l1-14"></path>
-									</svg>
-								{/if}
-								<span>Remove from Collection</span>
-							</button>
-						{/if}
+						<button
+							onclick={removeSelectedFromShelf}
+							disabled={actionInProgress}
+							class="px-4 py-2 text-sm rounded-lg bg-red-500 hover:bg-red-600 text-white font-medium transition-colors disabled:opacity-50 flex items-center gap-2"
+						>
+							{#if actionInProgress}
+								<svg class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+									<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+									<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+								</svg>
+							{:else}
+								<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 6h14M10 6V4h4v2m-5 4v6m4-6v6M6 6l1 14h10l1-14"></path>
+								</svg>
+							{/if}
+							<span>Remove from Collection</span>
+						</button>
 					</div>
 				</div>
 			</div>

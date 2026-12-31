@@ -444,26 +444,20 @@ func loadOPDSBooks(current *AppUser, scope opdsBookScope) ([]opdsBook, error) {
 		orderBy = "b.added_at DESC, b.id DESC"
 	}
 	if scope.ShelfID != "" {
-		var isMagic int
 		var rulesJSON, sortBy, sortDir string
-		err := appDB.QueryRow(`SELECT is_magic, COALESCE(rules_json, ''), COALESCE(sort_by, ''), COALESCE(sort_dir, '') FROM shelf WHERE id = ?`, scope.ShelfID).Scan(&isMagic, &rulesJSON, &sortBy, &sortDir)
+		err := appDB.QueryRow(`SELECT COALESCE(rules_json, ''), COALESCE(sort_by, ''), COALESCE(sort_dir, '') FROM shelf WHERE id = ?`, scope.ShelfID).Scan(&rulesJSON, &sortBy, &sortDir)
 		if err == sql.ErrNoRows {
 			return []opdsBook{}, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		if isMagic == 1 {
-			condition, conditionArgs, err := buildMagicShelfConditions(rulesJSON)
-			if err != nil {
-				return nil, err
-			}
-			conditions = append(conditions, "("+condition+")")
-			args = append(args, conditionArgs...)
-		} else {
-			conditions = append(conditions, `EXISTS (SELECT 1 FROM book_shelf bs WHERE bs.book_id = b.id AND bs.shelf_id = ?)`)
-			args = append(args, scope.ShelfID)
+		condition, conditionArgs, err := buildShelfMembershipSQL(mustInt64(scope.ShelfID), rulesJSON)
+		if err != nil {
+			return nil, err
 		}
+		conditions = append(conditions, "("+condition+")")
+		args = append(args, conditionArgs...)
 		orderBy = bookListOrderBy(sortBy, sortDir)
 	}
 
@@ -802,9 +796,9 @@ func handleOPDSShelvesHandler(w http.ResponseWriter, r *http.Request) {
 		if rows.Scan(&id, &name, &isMagic, &rules, &count) != nil {
 			continue
 		}
-		if isMagic == 1 {
-			if magicCount, err := countMagicShelfBooks(rules, current); err == nil {
-				count = int(magicCount)
+		if hasRules, err := shelfRulesActive(rules); err == nil && hasRules {
+			if hybridCount, err := countShelfBooks(id, rules, current); err == nil {
+				count = int(hybridCount)
 			}
 		}
 		navigation = append(navigation, opdsLink{Href: "/opds/publications?shelf=" + strconv.FormatInt(id, 10), Type: opdsMediaType, Rel: "subsection", Title: fmt.Sprintf("%s (%d)", name, count)})

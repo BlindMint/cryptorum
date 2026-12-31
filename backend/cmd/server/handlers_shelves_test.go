@@ -38,7 +38,7 @@ func setupShelfHandlerTestDB(t *testing.T) {
 		INSERT INTO shelf (id, name, icon, is_magic, rules_json, sort_by, sort_dir, owner_user_id, sort_order)
 		VALUES
 			(1, 'Manual', 'bookmark', 0, '', 'name', 'asc', 1, 1),
-			(2, 'Magic', 'sparkles', 1, '{"conditions":[{"field":"status","operator":"equals","value":"reading"}]}', 'added_at', 'desc', 1, 2)
+			(2, 'With Rules', 'sparkles', 1, '{"conditions":[{"field":"status","operator":"equals","value":"reading"}]}', 'added_at', 'desc', 1, 2)
 	`)
 	mustExec(t, `INSERT INTO book_shelf (book_id, shelf_id) VALUES (1, 1), (2, 1)`)
 }
@@ -70,7 +70,7 @@ func nullableMissingAt(missing bool) interface{} {
 	return nil
 }
 
-func TestGetShelvesCountsActiveManualAndMagicBooks(t *testing.T) {
+func TestGetShelvesCountsActiveManualAndRuleBooks(t *testing.T) {
 	setupShelfHandlerTestDB(t)
 
 	rec := httptest.NewRecorder()
@@ -118,69 +118,190 @@ func TestGetShelfBooksExcludesMissingManualBooks(t *testing.T) {
 	}
 }
 
-func TestAddBookToMagicShelfIsRejected(t *testing.T) {
+func TestHybridCollectionCombinesManualAndRulesWithDeduplication(t *testing.T) {
 	setupShelfHandlerTestDB(t)
+	insertShelfTestBook(t, 4, 1, 1, "Unread Manual Extra", "unread", false)
 
+	// Manually add book 4 (doesn't match reading rule) AND book 1 (already matches reading rule) to shelf 2
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/shelves/2/books", strings.NewReader(`{"book_id":1}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/shelves/2/books/bulk", strings.NewReader(`{"book_ids":[1,4]}`))
 	req = requestWithShelfID(req, "2")
 	req = req.WithContext(authContextWithUser(req.Context(), &AppUser{ID: 1}))
-
-	addBookToShelfHandler(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected status 400, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	var count int
-	if err := appDB.QueryRow(`SELECT COUNT(*) FROM book_shelf WHERE shelf_id = 2`).Scan(&count); err != nil {
-		t.Fatalf("query magic shelf links: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("magic shelf links = %d, want 0", count)
-	}
-}
-
-func TestBulkAddToMagicShelfIsRejected(t *testing.T) {
-	setupShelfHandlerTestDB(t)
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/shelves/2/books/bulk", strings.NewReader(`{"book_ids":[1]}`))
-	req = requestWithShelfID(req, "2")
-	req = req.WithContext(authContextWithUser(req.Context(), &AppUser{ID: 1}))
-
 	bulkAddToShelfHandler(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected status 400, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bulk add status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 
-	var count int
-	if err := appDB.QueryRow(`SELECT COUNT(*) FROM book_shelf WHERE shelf_id = 2`).Scan(&count); err != nil {
-		t.Fatalf("query magic shelf links: %v", err)
+	// Fetch shelf 2 books: should include book 4 (manual) + book 1 (deduplicated) = 2 books
+	listRec := httptest.NewRecorder()
+	listReq := httptest.NewRequest(http.MethodGet, "/api/shelves/2/books", nil)
+	listReq = requestWithShelfID(listReq, "2")
+	listReq = listReq.WithContext(authContextWithUser(listReq.Context(), &AppUser{ID: 1}))
+	getShelfBooksHandler(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("get books status = %d: %s", listRec.Code, listRec.Body.String())
 	}
-	if count != 0 {
-		t.Fatalf("magic shelf links = %d, want 0", count)
+	var books []struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.NewDecoder(listRec.Body).Decode(&books); err != nil {
+		t.Fatalf("decode books: %v", err)
+	}
+	if len(books) != 2 {
+		t.Fatalf("hybrid books = %+v, want 2 deduplicated books (1 and 4)", books)
+	}
+
+	// Count in GET /api/shelves/2 should also be 2
+	metaRec := httptest.NewRecorder()
+	metaReq := httptest.NewRequest(http.MethodGet, "/api/shelves/2", nil)
+	metaReq = requestWithShelfID(metaReq, "2")
+	metaReq = metaReq.WithContext(authContextWithUser(metaReq.Context(), &AppUser{ID: 1}))
+	getShelfHandler(metaRec, metaReq)
+	var shelf ShelfResponse
+	if err := json.NewDecoder(metaRec.Body).Decode(&shelf); err != nil {
+		t.Fatalf("decode shelf: %v", err)
+	}
+	if shelf.BookCount != 2 {
+		t.Fatalf("hybrid shelf count = %d, want 2", shelf.BookCount)
 	}
 }
 
-func TestBulkAddByFilterToMagicShelfIsRejected(t *testing.T) {
+func TestHybridCollectionExclusionsAndRestore(t *testing.T) {
 	setupShelfHandlerTestDB(t)
+	insertShelfTestBook(t, 4, 1, 1, "Second Reading", "reading", false)
+	insertShelfTestBook(t, 5, 1, 1, "Manual Only Unread", "unread", false)
+	mustExec(t, `INSERT INTO book_shelf (book_id, shelf_id) VALUES (5, 2)`)
 
+	user := &AppUser{ID: 1, Permissions: []string{PermissionManageLibraries}}
+
+	// Remove book 1 (rule-matched) and book 5 (manual-only) via bulk remove
+	rmRec := httptest.NewRecorder()
+	rmReq := httptest.NewRequest(http.MethodDelete, "/api/shelves/2/books/bulk", strings.NewReader(`{"book_ids":[1,5]}`))
+	rmReq = requestWithShelfID(rmReq, "2")
+	rmReq = rmReq.WithContext(authContextWithUser(rmReq.Context(), user))
+	bulkRemoveBooksFromShelfHandler(rmRec, rmReq)
+	if rmRec.Code != http.StatusNoContent {
+		t.Fatalf("bulk remove status = %d, want 204: %s", rmRec.Code, rmRec.Body.String())
+	}
+
+	// Only book 4 should remain in shelf 2
+	booksRec := httptest.NewRecorder()
+	booksReq := httptest.NewRequest(http.MethodGet, "/api/shelves/2/books", nil)
+	booksReq = requestWithShelfID(booksReq, "2")
+	booksReq = booksReq.WithContext(authContextWithUser(booksReq.Context(), user))
+	getShelfBooksHandler(booksRec, booksReq)
+	var books []struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.NewDecoder(booksRec.Body).Decode(&books)
+	if len(books) != 1 || books[0].ID != 4 {
+		t.Fatalf("books after remove = %+v, want only book 4", books)
+	}
+
+	// Exclusions list should contain ONLY book 1 (not manual-only book 5!)
+	exRec := httptest.NewRecorder()
+	exReq := httptest.NewRequest(http.MethodGet, "/api/shelves/2/exclusions", nil)
+	exReq = requestWithShelfID(exReq, "2")
+	exReq = exReq.WithContext(authContextWithUser(exReq.Context(), user))
+	getShelfExclusionsHandler(exRec, exReq)
+	if exRec.Code != http.StatusOK {
+		t.Fatalf("get exclusions status = %d: %s", exRec.Code, exRec.Body.String())
+	}
+	var exclusions []ShelfExclusionItem
+	_ = json.NewDecoder(exRec.Body).Decode(&exclusions)
+	if len(exclusions) != 1 || exclusions[0].ID != 1 {
+		t.Fatalf("exclusions = %+v, want only book 1", exclusions)
+	}
+
+	// Preview rules with shelf_id=2 should reflect the exclusion (1 match instead of 2)
+	prevRec := httptest.NewRecorder()
+	prevReq := httptest.NewRequest(http.MethodPost, "/api/shelves/preview-rules", strings.NewReader(`{"shelf_id":2,"rules_json":"{\"conditions\":[{\"field\":\"status\",\"operator\":\"equals\",\"value\":\"reading\"}]}"}`))
+	prevReq = prevReq.WithContext(authContextWithUser(prevReq.Context(), user))
+	previewShelfRulesHandler(prevRec, prevReq)
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("preview status = %d: %s", prevRec.Code, prevRec.Body.String())
+	}
+	var prevResp struct {
+		MatchingCount int64 `json:"matching_count"`
+	}
+	_ = json.NewDecoder(prevRec.Body).Decode(&prevResp)
+	if prevResp.MatchingCount != 1 {
+		t.Fatalf("preview matching_count = %d, want 1 (respecting exclusion)", prevResp.MatchingCount)
+	}
+
+	// Restore single exclusion for book 1
+	restoreRec := httptest.NewRecorder()
+	restoreReq := httptest.NewRequest(http.MethodDelete, "/api/shelves/2/exclusions/1", nil)
+	routeCtx := chi.NewRouteContext()
+	routeCtx.URLParams.Add("shelfID", "2")
+	routeCtx.URLParams.Add("bookID", "1")
+	restoreReq = restoreReq.WithContext(context.WithValue(authContextWithUser(restoreReq.Context(), user), chi.RouteCtxKey, routeCtx))
+	removeShelfExclusionHandler(restoreRec, restoreReq)
+	if restoreRec.Code != http.StatusNoContent {
+		t.Fatalf("restore exclusion status = %d, want 204", restoreRec.Code)
+	}
+
+	// Both book 1 and book 4 should now appear again
+	booksRec2 := httptest.NewRecorder()
+	booksReq2 := httptest.NewRequest(http.MethodGet, "/api/shelves/2/books", nil)
+	booksReq2 = requestWithShelfID(booksReq2, "2")
+	booksReq2 = booksReq2.WithContext(authContextWithUser(booksReq2.Context(), user))
+	getShelfBooksHandler(booksRec2, booksReq2)
+	books = nil
+	_ = json.NewDecoder(booksRec2.Body).Decode(&books)
+	if len(books) != 2 {
+		t.Fatalf("books after restore = %+v, want 2", books)
+	}
+}
+
+func TestConvertShelfRulesToManualSnapshotsNonExcludedBooks(t *testing.T) {
+	setupShelfHandlerTestDB(t)
+	insertShelfTestBook(t, 4, 1, 1, "Second Reading", "reading", false)
+	insertShelfTestBook(t, 5, 1, 1, "Manual Unread", "unread", false)
+	mustExec(t, `INSERT INTO book_shelf (book_id, shelf_id) VALUES (5, 2)`)
+	mustExec(t, `INSERT INTO book_shelf_exclusion (book_id, shelf_id, created_at) VALUES (1, 2, 100)`)
+
+	user := &AppUser{ID: 1, Permissions: []string{PermissionManageLibraries}}
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/shelves/2/books/bulk-by-filter", strings.NewReader(`{"status":["reading"]}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/shelves/2/convert-to-manual", strings.NewReader(`{}`))
 	req = requestWithShelfID(req, "2")
-	req = req.WithContext(authContextWithUser(req.Context(), &AppUser{ID: 1}))
-
-	bulkAddToShelfByFilterHandler(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected status 400, got %d: %s", rec.Code, rec.Body.String())
+	req = req.WithContext(authContextWithUser(req.Context(), user))
+	convertShelfRulesToManualHandler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("convert status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 
-	var count int
-	if err := appDB.QueryRow(`SELECT COUNT(*) FROM book_shelf WHERE shelf_id = 2`).Scan(&count); err != nil {
-		t.Fatalf("query magic shelf links: %v", err)
+	// Shelf 2 should now have no rules, is_magic = 0, no exclusions, and manual books 4 & 5 (NOT excluded book 1)
+	var isMagic int
+	var rulesJSON string
+	if err := appDB.QueryRow(`SELECT is_magic, COALESCE(rules_json, '') FROM shelf WHERE id = 2`).Scan(&isMagic, &rulesJSON); err != nil {
+		t.Fatalf("query shelf: %v", err)
 	}
-	if count != 0 {
-		t.Fatalf("magic shelf links = %d, want 0", count)
+	if isMagic != 0 || rulesJSON != "" {
+		t.Fatalf("after convert: is_magic=%d rules_json=%q, want 0 and empty", isMagic, rulesJSON)
+	}
+	var exclCount int
+	_ = appDB.QueryRow(`SELECT COUNT(*) FROM book_shelf_exclusion WHERE shelf_id = 2`).Scan(&exclCount)
+	if exclCount != 0 {
+		t.Fatalf("exclusions remaining = %d, want 0", exclCount)
+	}
+
+	booksRec := httptest.NewRecorder()
+	booksReq := httptest.NewRequest(http.MethodGet, "/api/shelves/2/books", nil)
+	booksReq = requestWithShelfID(booksReq, "2")
+	booksReq = booksReq.WithContext(authContextWithUser(booksReq.Context(), user))
+	getShelfBooksHandler(booksRec, booksReq)
+	var books []struct {
+		ID int64 `json:"id"`
+	}
+	_ = json.NewDecoder(booksRec.Body).Decode(&books)
+	if len(books) != 2 {
+		t.Fatalf("converted manual books = %+v, want 2 (books 4 and 5)", books)
+	}
+	for _, b := range books {
+		if b.ID == 1 {
+			t.Fatalf("excluded book 1 should not have been snapshotted into manual collection")
+		}
 	}
 }
 
@@ -207,7 +328,7 @@ func TestBulkAddByFilterExcludesMissingBooks(t *testing.T) {
 	}
 }
 
-func TestGetMagicShelfBooksUsesShelfSort(t *testing.T) {
+func TestGetRuleShelfBooksUsesShelfSort(t *testing.T) {
 	setupShelfHandlerTestDB(t)
 	insertShelfTestBook(t, 4, 1, 1, "Newest Reading", "reading", false)
 
@@ -235,7 +356,7 @@ func TestGetMagicShelfBooksUsesShelfSort(t *testing.T) {
 	}
 }
 
-func TestMagicShelfUnsupportedRulesMatchNoBooks(t *testing.T) {
+func TestRuleShelfUnsupportedRulesMatchNoBooks(t *testing.T) {
 	setupShelfHandlerTestDB(t)
 	mustExec(t, `
 		UPDATE shelf
@@ -260,7 +381,7 @@ func TestMagicShelfUnsupportedRulesMatchNoBooks(t *testing.T) {
 		t.Fatalf("decode shelf books: %v", err)
 	}
 	if len(books) != 0 {
-		t.Fatalf("books = %+v, want no matches for unsupported smart shelf rules", books)
+		t.Fatalf("books = %+v, want no matches for unsupported rules", books)
 	}
 }
 

@@ -14,15 +14,15 @@
 		icon: string;
 		is_magic: number;
 		book_count: number;
+		excluded_count?: number;
 		sort_order?: number;
 	}
 
 	let shelves = $state<Shelf[]>([]);
 	let loading = $state(true);
 	let showShelfModal = $state(false);
-	let createMagicShelf = $state(false);
 	let searchQuery = $state('');
-	let sortBy = $state<'custom' | 'name' | 'count' | 'type'>('custom');
+	let sortBy = $state<'custom' | 'name' | 'count'>('custom');
 	const SHELF_SUMMARY_CACHE_KEY = 'cryptorumShelfSummaries';
 
 	onMount(() => {
@@ -71,8 +71,7 @@
 		}
 	}
 
-	function openCreateShelf(magic: boolean) {
-		createMagicShelf = magic;
+	function openCreateShelf() {
 		showShelfModal = true;
 	}
 
@@ -88,9 +87,6 @@
 		return [...filtered].sort((a, b) => {
 			if (sortBy === 'count') {
 				return b.book_count - a.book_count || a.name.localeCompare(b.name);
-			}
-			if (sortBy === 'type') {
-				return a.is_magic - b.is_magic || a.name.localeCompare(b.name);
 			}
 			if (sortBy === 'name') {
 				return a.name.localeCompare(b.name);
@@ -117,23 +113,13 @@
 			<div class="catalog-page-actions">
 				<button
 					type="button"
-					onclick={() => openCreateShelf(false)}
-					class="catalog-page-action catalog-page-action-secondary"
-				>
-					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"></path>
-					</svg>
-					Create Collection
-				</button>
-				<button
-					type="button"
-					onclick={() => openCreateShelf(true)}
+					onclick={openCreateShelf}
 					class="accent-action catalog-page-action"
 				>
 					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"></path>
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v12m6-6H6"></path>
 					</svg>
-					Create Smart Collection
+					Create Collection
 				</button>
 			</div>
 		</div>
@@ -158,7 +144,6 @@
 					<option value="custom">Sidebar order</option>
 					<option value="name">Sort by name</option>
 					<option value="count">Sort by count</option>
-					<option value="type">Sort by type</option>
 				</select>
 			</div>
 		{/if}
@@ -195,17 +180,20 @@
 						</div>
 						<div class="min-w-0 flex-1">
 							<h3 class="line-clamp-2 break-words font-semibold leading-snug text-[var(--color-surface-text)] transition-colors group-hover:text-[var(--color-primary-400)]">{shelf.name}</h3>
-							<p class="mt-0.5 text-sm text-[var(--color-surface-text-muted)]">{shelf.book_count} books</p>
-							<p class="mt-1 inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide {shelf.is_magic === 1 ? 'text-purple-300' : 'text-[var(--color-primary-400)]'}">
-								{#if shelf.is_magic === 1}
+							<p class="mt-0.5 text-sm text-[var(--color-surface-text-muted)]">
+								{shelf.book_count} {shelf.book_count === 1 ? 'book' : 'books'}
+								{#if shelf.excluded_count && shelf.excluded_count > 0}
+									<span> · {shelf.excluded_count} excluded</span>
+								{/if}
+							</p>
+							{#if shelf.is_magic === 1}
+								<p class="mt-1 inline-flex items-center gap-1 text-xs font-medium text-purple-300">
 									<svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"></path>
 									</svg>
-									<span>Smart</span>
-								{:else}
-									<span>Manual</span>
-								{/if}
-							</p>
+									<span>Auto rules</span>
+								</p>
+							{/if}
 						</div>
 						<svg class="absolute right-4 top-1/2 h-5 w-5 -translate-y-1/2 text-[var(--color-surface-text-muted)] opacity-0 transition-all group-hover:translate-x-0.5 group-hover:text-[var(--color-primary-400)] group-hover:opacity-100" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
@@ -220,7 +208,6 @@
 <ShelfModal
 	open={showShelfModal}
 	mode="create"
-	initialMagic={createMagicShelf}
 	onClose={() => showShelfModal = false}
 	onSaved={handleShelfSaved}
 />

@@ -174,7 +174,7 @@
 	let bulkSelectionMayContainAudio = $derived(
 		selectAllMode === 'filtered' || selectionMayContainAudio(selectedBooks, books)
 	);
-	let manualShelves = $derived(shelves.filter((shelf) => shelf.is_magic !== 1));
+	let availableShelves = $derived(shelves);
 	let bulkSelectionAnchorId = $state<number | null>(null);
 	let bulkSelectionRestored = false;
 
@@ -2135,11 +2135,11 @@
 				<p class="text-sm text-[var(--color-surface-text-muted)] mt-1">Add {getSelectionCount()} book(s) to a collection</p>
 			</div>
 			<div class="p-4 max-h-64 overflow-y-auto">
-				{#if manualShelves.length === 0}
-					<p class="text-center text-[var(--color-surface-text-muted)] py-4">No manual collections yet. Create one first.</p>
+				{#if availableShelves.length === 0}
+					<p class="text-center text-[var(--color-surface-text-muted)] py-4">No collections yet. Create one first.</p>
 				{:else}
 					<div class="space-y-2">
-						{#each manualShelves as shelf}
+						{#each availableShelves as shelf}
 							<ShelfPickerRow
 								{shelf}
 								disabled={actionInProgress}
@@ -2165,8 +2165,6 @@
 	<ShelfModal
 		open={showCreateShelfModal}
 		mode="create"
-		initialMagic={false}
-		allowMagicToggle={false}
 		onClose={() => showCreateShelfModal = false}
 		onSaved={handleShelfCreatedFromPicker}
 	/>

@@ -129,7 +129,7 @@
 	let authorsList = $state<string[]>([]);
 	let statusOptions = metadataStatusOptions;
 	let selectionSession = $state<MetadataEditSelectionSession | null>(null);
-	let manualShelves = $derived(shelves.filter((shelf) => shelf.is_magic !== 1));
+	let availableShelves = $derived(shelves);
 	let currentBookRouteId: string | null = null;
 	let bookRequestToken = 0;
 	let sessionsRequestToken = 0;
@@ -2269,13 +2269,13 @@
 				<p class="mt-1 text-sm text-[var(--color-surface-text-muted)]">{book.title || 'This book'}</p>
 			</div>
 			<div class="max-h-[60vh] overflow-y-auto p-4">
-							{#if manualShelves.length === 0}
+							{#if availableShelves.length === 0}
 								<div class="py-6 text-center text-sm text-[var(--color-surface-text-muted)]">
-									No manual collections yet.
+									No collections yet.
 								</div>
 							{:else}
 								<div class="space-y-2">
-									{#each manualShelves as shelf}
+									{#each availableShelves as shelf}
 										<ShelfPickerRow
 											{shelf}
 											disabled={shelfActionInProgress}
@@ -2315,8 +2315,6 @@
 <ShelfModal
 	open={showCreateShelfModal}
 	mode="create"
-	initialMagic={false}
-	allowMagicToggle={false}
 	onClose={() => showCreateShelfModal = false}
 	onSaved={handleShelfCreatedFromPicker}
 />

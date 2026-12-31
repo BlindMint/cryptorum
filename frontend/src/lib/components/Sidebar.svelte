@@ -1001,8 +1001,8 @@
 						{#if shelf.is_magic === 1}
 							<span
 								class="inline-flex h-4 w-4 flex-shrink-0 items-center justify-center text-purple-300"
-								title="Smart collection"
-								aria-label="Smart collection"
+								title="Has auto-include rules"
+								aria-label="Has auto-include rules"
 							>
 								<svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"></path>

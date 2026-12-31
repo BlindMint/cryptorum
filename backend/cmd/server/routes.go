@@ -422,6 +422,7 @@ func initRoutes(r *chi.Mux) {
 		r.Route("/shelves", func(r chi.Router) {
 			r.Get("/", getShelvesHandler)
 			r.Post("/", createShelfHandler)
+			r.Post("/preview-rules", previewShelfRulesHandler)
 			r.Patch("/order", updateShelfOrderHandler)
 			r.Route("/{shelfID}", func(r chi.Router) {
 				r.Get("/", getShelfHandler)
@@ -433,6 +434,10 @@ func initRoutes(r *chi.Mux) {
 				r.Post("/books/bulk-by-filter", bulkAddToShelfByFilterHandler)
 				r.Delete("/books/bulk", bulkRemoveBooksFromShelfHandler)
 				r.Delete("/books/{bookID}", removeBookFromShelfHandler)
+				r.Get("/exclusions", getShelfExclusionsHandler)
+				r.Delete("/exclusions", clearShelfExclusionsHandler)
+				r.Delete("/exclusions/{bookID}", removeShelfExclusionHandler)
+				r.Post("/convert-to-manual", convertShelfRulesToManualHandler)
 			})
 		})
 
@@ -1924,9 +1929,6 @@ func bulkAddToShelfHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusForbidden, "Permission denied")
 		return
 	}
-	if rejectMagicShelfMembershipMutation(w, shelfID) {
-		return
-	}
 
 	var req struct {
 		BookIDs  []int64 `json:"book_ids"`
@@ -1948,6 +1950,7 @@ func bulkAddToShelfHandler(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		_, _ = appDB.Exec(`DELETE FROM book_shelf_exclusion WHERE book_id = ? AND shelf_id = ?`, bookID, shelfID)
 		result, err := appDB.Exec(`
 			INSERT OR IGNORE INTO book_shelf (book_id, shelf_id) VALUES (?, ?)
 		`, bookID, shelfID)
@@ -1973,9 +1976,6 @@ func bulkAddToShelfByFilterHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusForbidden, "Permission denied")
 		return
 	}
-	if rejectMagicShelfMembershipMutation(w, shelfID) {
-		return
-	}
 
 	var req bulkFilterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1997,6 +1997,7 @@ func bulkAddToShelfByFilterHandler(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var bookID int64
 		if err := rows.Scan(&bookID); err == nil {
+			_, _ = appDB.Exec(`DELETE FROM book_shelf_exclusion WHERE book_id = ? AND shelf_id = ?`, bookID, shelfID)
 			result, err := appDB.Exec(`
 				INSERT OR IGNORE INTO book_shelf (book_id, shelf_id) VALUES (?, ?)
 			`, bookID, shelfID)
