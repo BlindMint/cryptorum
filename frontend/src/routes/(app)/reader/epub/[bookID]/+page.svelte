@@ -15,6 +15,7 @@
 	import ThemePreviewSwatch from '$lib/components/ThemePreviewSwatch.svelte';
 	import ReaderProgressTrack from '$lib/components/ReaderProgressTrack.svelte';
 	import { getPreferredTextFormat, getReaderRouteKind, normalizeBookFormat } from '$lib/utils/book-formats';
+	import { classifyContinuousLink, findContinuousAnchorTarget } from '$lib/utils/continuous-links';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
 	import { toggleReaderFullscreen } from '$lib/utils/fullscreen';
 	import {
@@ -1184,41 +1185,35 @@
 		return '';
 	}
 
-	function normalizeTocText(value: string) {
-		return value.replace(/\s+/g, ' ').trim().toLowerCase();
-	}
-
 	function findContinuousTocTarget(item: any): HTMLElement | null {
 		if (!continuousScrollEl) return null;
-
-		const ids = [
-			item.id,
-			item.href?.includes('#') ? item.href.split('#').pop() : null
-		].filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
-
-		for (const id of ids) {
-			const escaped = CSS.escape(id);
-			const direct = continuousScrollEl.querySelector<HTMLElement>(`#${escaped}, a[name="${escaped}"]`);
-			if (direct) return direct;
-
-			const suffixMatch = Array.from(continuousScrollEl.querySelectorAll<HTMLElement>('[id], a[name]'))
-				.find((el) => el.id.endsWith(id) || el.getAttribute('name')?.endsWith(id));
-			if (suffixMatch) return suffixMatch;
-		}
-
-		const label = normalizeTocText(item.label || '');
-		if (!label) return null;
-
-		return Array.from(continuousScrollEl.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6, [role="heading"]'))
-			.find((el) => normalizeTocText(el.textContent || '') === label) || null;
+		return findContinuousAnchorTarget(continuousScrollEl, item);
 	}
 
 	function scrollContinuousToTarget(target: HTMLElement) {
 		if (!continuousScrollEl) return;
+		clearContinuousRestoreTimers();
+		isRestoringContinuousProgress = false;
+		continuousRestoreSuppressUntil = 0;
+
+		const topOffset = topBarVisible ? 68 : 16;
 		const containerRect = continuousScrollEl.getBoundingClientRect();
 		const targetRect = target.getBoundingClientRect();
-		const nextTop = Math.max(0, continuousScrollEl.scrollTop + targetRect.top - containerRect.top - 16);
-		continuousScrollEl.scrollTo({ top: nextTop, behavior: 'smooth' });
+		const nextTop = Math.max(0, continuousScrollEl.scrollTop + targetRect.top - containerRect.top - topOffset);
+
+		const prevTop = continuousScrollEl.scrollTop;
+		continuousScrollEl.scrollTop = nextTop;
+
+		if (Math.abs(continuousScrollEl.scrollTop - prevTop) < 1 && Math.abs(nextTop - prevTop) > 10) {
+			target.scrollIntoView({ behavior: 'auto', block: 'start' });
+		}
+
+		lastContinuousScrollTop = continuousScrollEl.scrollTop;
+		const maxScroll = continuousScrollEl.scrollHeight - continuousScrollEl.clientHeight;
+		if (maxScroll > 0) {
+			setCurrentProgress((continuousScrollEl.scrollTop / maxScroll) * 100);
+			queueProgressSave(undefined, true);
+		}
 	}
 
 	function goToTocItem(item: any) {
@@ -1227,8 +1222,10 @@
 			const target = findContinuousTocTarget(item);
 			if (target) {
 				scrollContinuousToTarget(target);
+				preserveChromeAfterSeek();
+			} else {
+				resetTopBarBehavior();
 			}
-			resetTopBarBehavior();
 			return;
 		}
 		if (rendition && item.href) {
@@ -1239,51 +1236,26 @@
 
 	function handleContinuousContentClick(event: MouseEvent) {
 		if (!continuousScrollEl) return;
-		const link = (event.target as Element | null)?.closest('a[href]') as HTMLAnchorElement | null;
+		const startEl = event.target instanceof Element
+			? event.target
+			: (event.target as Node | null)?.parentElement ?? null;
+		const link = startEl?.closest('a[href]') as HTMLAnchorElement | null;
 		if (!link || !continuousScrollEl.contains(link)) return;
 
-		const rawHref = (link.getAttribute('href') || '').trim();
-		if (!rawHref) return;
-
-		const lower = rawHref.toLowerCase();
-		if (lower.startsWith('http://') || lower.startsWith('https://')) {
+		const decision = classifyContinuousLink(link.getAttribute('href') || '');
+		if (decision.kind === 'external') {
 			event.preventDefault();
-			window.open(rawHref, '_blank', 'noopener,noreferrer');
+			window.open(decision.href, '_blank', 'noopener,noreferrer');
 			return;
 		}
-		if (lower.startsWith('mailto:') || lower.startsWith('tel:')) {
-			return;
-		}
-
-		// Handle in-book anchors (#id, #spine-section-N) as well as legacy cached
-		// /api/books/{id}/continuous/media/*.html#id or relative *.xhtml links.
-		const hashIndex = rawHref.indexOf('#');
-		const pathPart = (hashIndex >= 0 ? rawHref.slice(0, hashIndex) : rawHref).split('?')[0].toLowerCase();
-		const isInternalDocLink =
-			rawHref.startsWith('#') ||
-			pathPart.includes('/continuous/media/') ||
-			pathPart.endsWith('.html') ||
-			pathPart.endsWith('.htm') ||
-			pathPart.endsWith('.xhtml') ||
-			pathPart.endsWith('.xml');
-
-		if (!isInternalDocLink) return;
+		if (decision.kind !== 'internal') return;
 
 		event.preventDefault();
 		event.stopPropagation();
 
-		let fragment = hashIndex >= 0 ? rawHref.slice(hashIndex + 1).trim() : '';
-		if (fragment) {
-			try {
-				fragment = decodeURIComponent(fragment);
-			} catch {
-				// Keep raw fragment if not valid percent-encoding.
-			}
-		}
-
 		const target = findContinuousTocTarget({
-			id: fragment || undefined,
-			href: fragment ? `#${fragment}` : rawHref,
+			id: decision.fragment || undefined,
+			href: decision.fragment ? `#${decision.fragment}` : decision.href,
 			label: (link.textContent || '').trim()
 		});
 		if (target) {
@@ -1295,8 +1267,8 @@
 	$effect(() => {
 		const el = continuousScrollEl;
 		if (!el) return;
-		el.addEventListener('click', handleContinuousContentClick);
-		return () => el.removeEventListener('click', handleContinuousContentClick);
+		el.addEventListener('click', handleContinuousContentClick, true);
+		return () => el.removeEventListener('click', handleContinuousContentClick, true);
 	});
 
 	function getProgressPercentageFromClientX(clientX: number) {
@@ -2467,7 +2439,13 @@
 			class="continuous-container"
 			class:hidden-mode={!settings.continuousMode}
 		>
-			<div class="continuous-content" bind:this={continuousScrollEl} onscroll={handleContinuousScroll}>
+			<div
+				class="continuous-content"
+				data-sveltekit-preload-data="off"
+				data-sveltekit-preload-code="off"
+				bind:this={continuousScrollEl}
+				onscroll={handleContinuousScroll}
+			>
 				{#if continuousContent}
 					{@html continuousContent}
 				{:else if continuousLoading || initialProcessing}
