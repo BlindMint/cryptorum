@@ -585,6 +585,35 @@ export function parseLibraryIcon(value: string | null | undefined): ParsedLibrar
 	};
 }
 
+export interface IconGridLayout {
+	cols: number;
+	rows: number;
+	pageSize: number;
+	needsScrollFallback: boolean;
+}
+
+export const ICON_TILE_MIN_WIDTH = 96;
+export const ICON_TILE_HEIGHT = 100;
+export const ICON_GRID_GAP = 10;
+
+export function calculateIconGridLayout(width: number, height: number): IconGridLayout {
+	const safeW = Number.isFinite(width) && width > 0 ? width : 800;
+	const safeH = Number.isFinite(height) && height > 0 ? height : 460;
+	const minCols = safeW < 340 ? 2 : 3;
+	const cols = Math.max(
+		minCols,
+		Math.floor((safeW + ICON_GRID_GAP) / (ICON_TILE_MIN_WIDTH + ICON_GRID_GAP))
+	);
+	const exactRows = Math.floor((safeH + ICON_GRID_GAP) / (ICON_TILE_HEIGHT + ICON_GRID_GAP));
+	const rows = Math.max(2, exactRows);
+	return {
+		cols,
+		rows,
+		pageSize: cols * rows,
+		needsScrollFallback: exactRows < 2
+	};
+}
+
 export function iconButtonLabel(icon: string | null | undefined): string {
 	const parsed = parseLibraryIcon(icon);
 	if (!parsed) return '';

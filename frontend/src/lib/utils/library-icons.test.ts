@@ -10,8 +10,11 @@ import gameIconsSprite from '../../../static/icons/game-icons/solid.svg?raw';
 import { describe, expect, it } from 'vitest';
 import {
 	ALL_LIBRARY_ICONS,
+	ICON_GRID_GAP,
+	ICON_TILE_HEIGHT,
 	SPRITE_ICON_PACKS,
 	TABLER_LIBRARY_ICONS,
+	calculateIconGridLayout,
 	iconButtonLabel,
 	parseLibraryIcon,
 	sanitizeSvgMarkup,
@@ -124,5 +127,29 @@ describe('Library icon packs', () => {
 		expect(sanitized).toContain('<path d="M0 0h24"/>');
 		expect(sanitized).not.toMatch(/onload|onclick|script|foreignObject|javascript:|evil\.example|svg\+xml|animate/i);
 		expect(sanitizeSvgMarkup('<img src="x" onerror="alert(1)"/>')).toBe('');
+	});
+
+	it('computes complete viewport-fitted grid pages with safe small-screen minimums', () => {
+		// Desktop modal viewport (~1104x556): 10 cols x 5 rows = 50 complete icons, no overflow
+		const desktop = calculateIconGridLayout(1104, 556);
+		expect(desktop.cols).toBe(10);
+		expect(desktop.rows).toBe(5);
+		expect(desktop.pageSize).toBe(desktop.cols * desktop.rows);
+		expect(desktop.rows * ICON_TILE_HEIGHT + (desktop.rows - 1) * ICON_GRID_GAP).toBeLessThanOrEqual(556);
+		expect(desktop.needsScrollFallback).toBe(false);
+
+		// Laptop viewport (~960x440): 9 cols x 4 rows = 36 complete icons
+		const laptop = calculateIconGridLayout(960, 440);
+		expect(laptop.cols).toBe(9);
+		expect(laptop.rows).toBe(4);
+		expect(laptop.pageSize).toBe(36);
+		expect(laptop.needsScrollFallback).toBe(false);
+
+		// Very short narrow viewport triggers scroll fallback while keeping safe minimums
+		const shortViewport = calculateIconGridLayout(260, 150);
+		expect(shortViewport.cols).toBe(2);
+		expect(shortViewport.rows).toBe(2);
+		expect(shortViewport.pageSize).toBe(4);
+		expect(shortViewport.needsScrollFallback).toBe(true);
 	});
 });
