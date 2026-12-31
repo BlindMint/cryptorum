@@ -234,7 +234,7 @@
 					</div>
 
 					{#if task.enabled}
-						<fieldset disabled={task.saving} class="mt-4 space-y-3 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-4">
+						<fieldset disabled={task.saving} class="mt-3.5 space-y-3 border-l-2 border-[var(--color-surface-border)] pl-4">
 							<div class="flex flex-wrap items-center justify-between gap-3">
 								<ChoiceChips
 									label={`${names[task.id]} frequency`}
@@ -257,7 +257,7 @@
 										<input
 											type="time"
 											bind:value={task.time}
-											class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
+											class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
 										/>
 									</label>
 									{#if task.preset === 'weekly'}
@@ -266,7 +266,7 @@
 											<select
 												id={`${task.id}-weekday`}
 												bind:value={task.weekday}
-												class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
+												class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
 											>
 												{#each weekdays as day}
 													<option value={day.value}>{day.label}</option>
@@ -280,7 +280,7 @@
 										<select
 											id={`${task.id}-hours`}
 											bind:value={task.hours}
-											class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
+											class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
 										>
 											{#each intervals as interval}
 												<option value={interval.value}>{interval.label}</option>
@@ -297,7 +297,7 @@
 											placeholder="0 4 * * *"
 											aria-invalid={!!feedback.error}
 											aria-describedby={`${task.id}-cron-feedback`}
-											class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-3 py-2 font-mono text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
+											class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 font-mono text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
 										/>
 									</label>
 								{/if}
@@ -311,7 +311,7 @@
 											step="1"
 											aria-invalid={!Number.isInteger(task.keep_last) || (task.keep_last ?? 0) < 1}
 											bind:value={task.keep_last}
-											class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
+											class="mt-1.5 block w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
 										/>
 									</label>
 								{/if}

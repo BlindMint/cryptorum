@@ -288,64 +288,62 @@
 			</button>
 		</div>
 
-		<div class="space-y-4 p-5">
-			{#if systemInfo}
-				<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-					<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-3.5">
-						<div class="text-xs font-medium text-[var(--color-surface-text-muted)]">Catalog</div>
-						<div class="mt-1 text-base font-semibold text-[var(--color-surface-text)]">
-							{systemInfo.book_count.toLocaleString()} books
-						</div>
-						<div class="mt-0.5 text-xs text-[var(--color-surface-text-muted)]">
-							{systemInfo.file_count.toLocaleString()} files · {systemInfo.audio_count.toLocaleString()} audio · {systemInfo.library_count} libraries · {systemInfo.collection_count} collections
-						</div>
+		{#if systemInfo}
+			<div class="grid divide-y divide-[var(--color-surface-border)] sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+				<div class="px-5 py-4">
+					<div class="text-xs font-medium text-[var(--color-surface-text-muted)]">Catalog</div>
+					<div class="mt-1 text-base font-semibold tabular-nums text-[var(--color-surface-text)]">
+						{systemInfo.book_count.toLocaleString()} books
 					</div>
-
-					<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-3.5">
-						<div class="text-xs font-medium text-[var(--color-surface-text-muted)]">Database & Backups</div>
-						<div class="mt-1 text-base font-semibold text-[var(--color-surface-text)]">
-							{formatFileSize(systemInfo.db_size_bytes)}
-						</div>
-						<div class="mt-0.5 text-xs text-[var(--color-surface-text-muted)]">
-							Backups: {formatFileSize(systemInfo.backups_size_bytes)} ({systemInfo.backup_count})
-						</div>
-					</div>
-
-					<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-3.5">
-						<div class="text-xs font-medium text-[var(--color-surface-text-muted)]">Covers & Book Cache</div>
-						<div class="mt-1 text-base font-semibold text-[var(--color-surface-text)]">
-							{formatFileSize(systemInfo.covers_size_bytes + systemInfo.cache_size_bytes)}
-						</div>
-						<div class="mt-0.5 text-xs text-[var(--color-surface-text-muted)]">
-							Covers: {formatFileSize(systemInfo.covers_size_bytes)} · Cache: {formatFileSize(systemInfo.cache_size_bytes)}
-						</div>
-					</div>
-
-					<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-3.5">
-						<div class="text-xs font-medium text-[var(--color-surface-text-muted)]">Runtime & Media Tool</div>
-						<div class="mt-1 flex items-center gap-2 text-base font-semibold text-[var(--color-surface-text)]">
-							<span>{systemInfo.go_version}</span>
-							<span class="rounded-full px-2 py-0.5 text-[10px] font-semibold {systemInfo.media_tool_available ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}">
-								{systemInfo.media_tool_available ? 'Blood media ready' : 'Media tool missing'}
-							</span>
-						</div>
-						<div class="mt-0.5 truncate text-xs text-[var(--color-surface-text-muted)]" title={systemInfo.media_tool_path || ''}>
-							{systemInfo.os_arch} · Uptime {formatUptime(systemInfo.uptime_seconds)}
-						</div>
+					<div class="mt-0.5 text-xs text-[var(--color-surface-text-muted)]">
+						{systemInfo.file_count.toLocaleString()} files · {systemInfo.audio_count.toLocaleString()} audio · {systemInfo.library_count} libraries · {systemInfo.collection_count} collections
 					</div>
 				</div>
-			{:else if systemInfoLoading}
-				<p class="text-sm text-[var(--color-surface-text-muted)]">Loading system diagnostics…</p>
-			{/if}
 
-			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-surface-border)] pt-3 text-xs text-[var(--color-surface-text-muted)]">
-				<span>Cryptorum — single-user self-hosted digital library.</span>
-				<div class="flex flex-wrap items-center gap-1.5">
-					<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[var(--color-surface-text)]">Go</span>
-					<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[var(--color-surface-text)]">SvelteKit</span>
-					<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[var(--color-surface-text)]">SQLite</span>
-					<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[var(--color-surface-text)]">Blood</span>
+				<div class="px-5 py-4">
+					<div class="text-xs font-medium text-[var(--color-surface-text-muted)]">Database & Backups</div>
+					<div class="mt-1 text-base font-semibold tabular-nums text-[var(--color-surface-text)]">
+						{formatFileSize(systemInfo.db_size_bytes)}
+					</div>
+					<div class="mt-0.5 text-xs text-[var(--color-surface-text-muted)]">
+						Backups: {formatFileSize(systemInfo.backups_size_bytes)} ({systemInfo.backup_count})
+					</div>
 				</div>
+
+				<div class="px-5 py-4">
+					<div class="text-xs font-medium text-[var(--color-surface-text-muted)]">Covers & Book Cache</div>
+					<div class="mt-1 text-base font-semibold tabular-nums text-[var(--color-surface-text)]">
+						{formatFileSize(systemInfo.covers_size_bytes + systemInfo.cache_size_bytes)}
+					</div>
+					<div class="mt-0.5 text-xs text-[var(--color-surface-text-muted)]">
+						Covers: {formatFileSize(systemInfo.covers_size_bytes)} · Cache: {formatFileSize(systemInfo.cache_size_bytes)}
+					</div>
+				</div>
+
+				<div class="px-5 py-4">
+					<div class="text-xs font-medium text-[var(--color-surface-text-muted)]">Runtime & Media Tool</div>
+					<div class="mt-1 flex flex-wrap items-center gap-2 text-base font-semibold text-[var(--color-surface-text)]">
+						<span>{systemInfo.go_version}</span>
+						<span class="rounded-full px-2 py-0.5 text-[10px] font-semibold {systemInfo.media_tool_available ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}">
+							{systemInfo.media_tool_available ? 'Blood media ready' : 'Media tool missing'}
+						</span>
+					</div>
+					<div class="mt-0.5 truncate text-xs text-[var(--color-surface-text-muted)]" title={systemInfo.media_tool_path || ''}>
+						{systemInfo.os_arch} · Uptime {formatUptime(systemInfo.uptime_seconds)}
+					</div>
+				</div>
+			</div>
+		{:else if systemInfoLoading}
+			<p class="px-5 py-4 text-sm text-[var(--color-surface-text-muted)]">Loading system diagnostics…</p>
+		{/if}
+
+		<div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/30 px-5 py-3 text-xs text-[var(--color-surface-text-muted)]">
+			<span>Cryptorum — single-user self-hosted digital library.</span>
+			<div class="flex flex-wrap items-center gap-1.5">
+				<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[var(--color-surface-text)]">Go</span>
+				<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[var(--color-surface-text)]">SvelteKit</span>
+				<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[var(--color-surface-text)]">SQLite</span>
+				<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[var(--color-surface-text)]">Blood</span>
 			</div>
 		</div>
 	</section>

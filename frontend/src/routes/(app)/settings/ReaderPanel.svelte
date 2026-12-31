@@ -562,9 +562,9 @@
 				</div>
 			</div>
 
-			<div class="space-y-5 p-5">
-				<div class="settings-subsection">
-					<h3 class="mb-4 text-sm font-semibold text-[var(--color-surface-text)]">Display</h3>
+			<div class="divide-y divide-[var(--color-surface-border)] p-5">
+				<div class="pb-5">
+					<h3 class="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Display</h3>
 					<div class="settings-field-grid">
 						{#if $readerSettings.cbx.scrollMode === 'paginated'}
 							<div>
@@ -600,11 +600,31 @@
 								<span class="font-mono text-sm text-[var(--color-surface-text)]">{$readerSettings.cbx.backgroundColor}</span>
 							</div>
 						</div>
+
+						{#if $readerSettings.cbx.scrollMode === 'long-strip' || $readerSettings.cbx.scrollMode === 'infinite'}
+							<div>
+								<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">
+									Strip Max Width: {$readerSettings.cbx.stripMaxWidthPercent}%
+								</div>
+								<input
+									type="range"
+									min="50"
+									max="100"
+									value={$readerSettings.cbx.stripMaxWidthPercent}
+									oninput={(e) => updateCbxSetting('stripMaxWidthPercent', parseInt(e.currentTarget.value))}
+									class="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
+								/>
+								<div class="mt-1 flex justify-between text-xs text-[var(--color-surface-text-muted)]">
+									<span>50%</span>
+									<span>100%</span>
+								</div>
+							</div>
+						{/if}
 					</div>
 				</div>
 
-				<div class="settings-subsection">
-					<h3 class="mb-4 text-sm font-semibold text-[var(--color-surface-text)]">Image Adjustments</h3>
+				<div class="py-5">
+					<h3 class="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Image Adjustments</h3>
 					<div class="settings-field-grid">
 						<div>
 							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Brightness: {$readerSettings.cbx.vibrance}%</div>
@@ -632,29 +652,12 @@
 					</div>
 				</div>
 
-				{#if $readerSettings.cbx.scrollMode === 'long-strip' || $readerSettings.cbx.scrollMode === 'infinite'}
-					<div class="max-w-xs">
-						<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">
-							Strip Max Width: {$readerSettings.cbx.stripMaxWidthPercent}%
-						</div>
-						<input
-							type="range"
-							min="50"
-							max="100"
-							value={$readerSettings.cbx.stripMaxWidthPercent}
-							oninput={(e) => updateCbxSetting('stripMaxWidthPercent', parseInt(e.currentTarget.value))}
-							class="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
-						/>
-						<div class="mt-1 flex justify-between text-xs text-[var(--color-surface-text-muted)]">
-							<span>50%</span>
-							<span>100%</span>
-						</div>
-					</div>
-				{/if}
+				<div class="py-5">
+					<h3 class="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Navigation & Interaction</h3>
+					<ComicReadingOptions settings={$readerSettings.cbx} onchange={updateCbxSetting} />
+				</div>
 
-				<ComicReadingOptions settings={$readerSettings.cbx} onchange={updateCbxSetting} />
-
-				<div class="divide-y divide-[var(--color-surface-border)] border-t border-[var(--color-surface-border)]">
+				<div class="divide-y divide-[var(--color-surface-border)] pt-2">
 					<label class="flex items-center justify-between gap-4 py-3">
 						<span class="text-sm font-medium text-[var(--color-surface-text)]">Show page arrows on desktop</span>
 						<input type="checkbox" checked={$readerSettings.cbx.showNavigationArrowsDesktop} onchange={(e) => updateCbxSetting('showNavigationArrowsDesktop', e.currentTarget.checked)} class="settings-switch" />

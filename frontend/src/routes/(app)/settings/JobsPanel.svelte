@@ -493,7 +493,7 @@
 			</div>
 
 			{#if showAdvancedFilters}
-				<div class="space-y-3 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/70 p-4">
+				<div class="-mx-5 -mb-3.5 mt-4 space-y-3 border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/30 px-5 py-3.5">
 					<div class="grid gap-3 md:grid-cols-3">
 						<label class="space-y-1">
 							<span class="text-xs font-semibold uppercase tracking-wide text-[var(--color-surface-text-muted)]">Job status</span>
