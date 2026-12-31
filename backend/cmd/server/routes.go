@@ -802,22 +802,7 @@ func getBooksHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if searchQuery != "" {
-		searchText := `LOWER(
-			COALESCE(bm.title, '') || ' ' ||
-			COALESCE(bm.authors, '') || ' ' ||
-			REPLACE(REPLACE(COALESCE(bm.authors, ''), '.', ''), ' ', '') || ' ' ||
-			COALESCE(bm.description, '') || ' ' ||
-			COALESCE(bm.series, '') || ' ' ||
-			COALESCE(bm.series_number_display, '') || ' ' ||
-			CASE WHEN COALESCE(bm.series_number, 0) != 0 THEN CAST(bm.series_number AS TEXT) ELSE '' END || ' ' ||
-			COALESCE(bm.isbn, '') || ' ' ||
-			COALESCE(bm.asin, '') || ' ' ||
-			` + activeFileSearchTextSQL + `
-		)`
-		for _, token := range filterQueryTokens(searchQuery) {
-			conditions = append(conditions, searchText+` LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLikePattern(token)+"%")
-		}
+		appendBookListSearchCondition(searchQuery, &conditions, &args)
 	}
 
 	// Author filter - searches in JSON authors array
@@ -1105,22 +1090,7 @@ func buildBookListQuery(r *http.Request, current *AppUser) bookListQuery {
 	}
 
 	if searchQuery != "" {
-		searchText := `LOWER(
-			COALESCE(bm.title, '') || ' ' ||
-			COALESCE(bm.authors, '') || ' ' ||
-			REPLACE(REPLACE(COALESCE(bm.authors, ''), '.', ''), ' ', '') || ' ' ||
-			COALESCE(bm.description, '') || ' ' ||
-			COALESCE(bm.series, '') || ' ' ||
-			COALESCE(bm.series_number_display, '') || ' ' ||
-			CASE WHEN COALESCE(bm.series_number, 0) != 0 THEN CAST(bm.series_number AS TEXT) ELSE '' END || ' ' ||
-			COALESCE(bm.isbn, '') || ' ' ||
-			COALESCE(bm.asin, '') || ' ' ||
-			` + activeFileSearchTextSQL + `
-		)`
-		for _, token := range filterQueryTokens(searchQuery) {
-			conditions = append(conditions, searchText+` LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLikePattern(token)+"%")
-		}
+		appendBookListSearchCondition(searchQuery, &conditions, &args)
 	}
 
 	if author != "" {

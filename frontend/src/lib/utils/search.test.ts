@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { lenientSearchMatch } from './search';
+import { lenientSearchMatch, parseBookIDQuery } from './search';
+
+describe('parseBookIDQuery', () => {
+	it('parses bare and explicit book ID queries', () => {
+		expect(parseBookIDQuery('10936')).toEqual({ id: 10936, explicit: false });
+		expect(parseBookIDQuery('7')).toEqual({ id: 7, explicit: false });
+		expect(parseBookIDQuery('#10936')).toEqual({ id: 10936, explicit: true });
+		expect(parseBookIDQuery('id:10936')).toEqual({ id: 10936, explicit: true });
+		expect(parseBookIDQuery('BOOK: 42')).toEqual({ id: 42, explicit: true });
+	});
+
+	it('rejects non-ID or invalid numeric queries', () => {
+		expect(parseBookIDQuery('')).toBeNull();
+		expect(parseBookIDQuery('0')).toBeNull();
+		expect(parseBookIDQuery('#0')).toBeNull();
+		expect(parseBookIDQuery('1984 Orwell')).toBeNull();
+		expect(parseBookIDQuery('id:abc')).toBeNull();
+	});
+});
 
 describe('lenientSearchMatch', () => {
 	it('matches misspelled stop words against candidate stop words', () => {

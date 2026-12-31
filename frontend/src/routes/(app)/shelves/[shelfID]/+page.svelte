@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { parseBookIDQuery } from '$lib/utils/search';
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
@@ -229,8 +230,14 @@
 	}
 
 	function getVisibleBooks() {
-		const query = shelfSearch.trim().toLowerCase();
+		const rawQuery = shelfSearch.trim();
+		const query = rawQuery.toLowerCase();
+		const parsedID = parseBookIDQuery(rawQuery);
 		const filtered = !query ? books : books.filter((book) => {
+			if (parsedID) {
+				if (Number(book.id) === parsedID.id) return true;
+				if (parsedID.explicit) return false;
+			}
 			const text = [
 				book.title || '',
 				parseAuthors(book.authors || ''),

@@ -226,7 +226,8 @@ func localFolderEntries(r *http.Request) (folderPage, error) {
 		}
 	}
 	result := folderPage{Entries: []folderEntry{}, Truncated: truncated, Unreadable: unreadable}
-	query := r.URL.Query().Get("q")
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	idQuery := parseBookIDQuery(query)
 	for _, entry := range entries {
 		item := folderEntry{Entry: entry, RootID: root.ID, RootName: root.Name, Supported: scanner.IsSupportedPath(entry.Name)}
 		if entry.Kind == "file" && !entry.Unavailable {
@@ -235,13 +236,23 @@ func localFolderEntries(r *http.Request) (folderPage, error) {
 				item.Catalog = catalog[entry.Physical]
 			}
 		}
-		if strings.TrimSpace(query) != "" {
-			item.score = folderbrowse.Score(query, entry.Name)*4 + folderbrowse.Score(query, entry.Path)*2
-			if item.Catalog != nil {
-				item.score += folderbrowse.Score(query, item.Catalog.Title)
-			}
-			if item.score == 0 {
-				continue
+		if query != "" {
+			if idQuery.OK && idQuery.Explicit {
+				if item.Catalog == nil || item.Catalog.BookID != idQuery.ID {
+					continue
+				}
+				item.score = 1000
+			} else {
+				item.score = folderbrowse.Score(query, entry.Name)*4 + folderbrowse.Score(query, entry.Path)*2
+				if item.Catalog != nil {
+					item.score += folderbrowse.Score(query, item.Catalog.Title)
+					if idQuery.OK && item.Catalog.BookID == idQuery.ID {
+						item.score += 1000
+					}
+				}
+				if item.score == 0 {
+					continue
+				}
 			}
 		}
 		result.Entries = append(result.Entries, item)
@@ -264,6 +275,7 @@ func indexedFolderEntries(r *http.Request) (folderPage, error) {
 	if query == "" {
 		return result, nil
 	}
+	idQuery := parseBookIDQuery(query)
 	conditions := []string{}
 	args := []any{}
 	for _, root := range roots {
@@ -306,9 +318,20 @@ func indexedFolderEntries(r *http.Request) (folderPage, error) {
 				break
 			}
 			rel = filepath.ToSlash(rel)
-			score := folderbrowse.Score(query, filepath.Base(rel))*4 + folderbrowse.Score(query, root.Name+"/"+rel)*2 + folderbrowse.Score(query, rel+" "+value.Title)
-			if score == 0 {
-				break
+			var score int
+			if idQuery.OK && idQuery.Explicit {
+				if value.BookID != idQuery.ID {
+					break
+				}
+				score = 1000
+			} else {
+				score = folderbrowse.Score(query, filepath.Base(rel))*4 + folderbrowse.Score(query, root.Name+"/"+rel)*2 + folderbrowse.Score(query, rel+" "+value.Title)
+				if idQuery.OK && value.BookID == idQuery.ID {
+					score += 1000
+				}
+				if score == 0 {
+					break
+				}
 			}
 			safe := safeRoots[root.ID]
 			if safe == nil {

@@ -151,9 +151,19 @@ func listAudioItemsHandler(w http.ResponseWriter, r *http.Request) {
 		args = append(args, category)
 	}
 	if query := strings.TrimSpace(r.URL.Query().Get("q")); query != "" {
-		where = append(where, "(ai.title LIKE ? OR ai.artists LIKE ? OR ai.album LIKE ? OR ai.show_title LIKE ? OR bf.path LIKE ?)")
-		pattern := "%" + query + "%"
-		args = append(args, pattern, pattern, pattern, pattern, pattern)
+		idQuery := parseBookIDQuery(query)
+		if idQuery.OK && idQuery.Explicit {
+			where = append(where, "(b.id = ? OR ai.id = ?)")
+			args = append(args, idQuery.ID, idQuery.ID)
+		} else if idQuery.OK {
+			where = append(where, "(b.id = ? OR ai.id = ? OR ai.title LIKE ? OR ai.artists LIKE ? OR ai.album LIKE ? OR ai.show_title LIKE ? OR bf.path LIKE ?)")
+			pattern := "%" + query + "%"
+			args = append(args, idQuery.ID, idQuery.ID, pattern, pattern, pattern, pattern, pattern)
+		} else {
+			where = append(where, "(ai.title LIKE ? OR ai.artists LIKE ? OR ai.album LIKE ? OR ai.show_title LIKE ? OR bf.path LIKE ?)")
+			pattern := "%" + query + "%"
+			args = append(args, pattern, pattern, pattern, pattern, pattern)
+		}
 	}
 	if libraryID := strings.TrimSpace(r.URL.Query().Get("library_id")); libraryID != "" {
 		where = append(where, "b.library_id = ?")

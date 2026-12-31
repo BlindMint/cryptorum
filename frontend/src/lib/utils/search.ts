@@ -19,6 +19,35 @@ const STOP_WORDS = new Set([
 	'with'
 ]);
 
+export interface ParsedBookIDQuery {
+	id: number;
+	explicit: boolean;
+}
+
+export function parseBookIDQuery(raw: string): ParsedBookIDQuery | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+
+	let explicit = false;
+	let numPart = trimmed;
+	const lower = trimmed.toLowerCase();
+	if (trimmed.startsWith('#')) {
+		explicit = true;
+		numPart = trimmed.slice(1).trim();
+	} else if (lower.startsWith('id:')) {
+		explicit = true;
+		numPart = trimmed.slice(3).trim();
+	} else if (lower.startsWith('book:')) {
+		explicit = true;
+		numPart = trimmed.slice(5).trim();
+	}
+
+	if (!/^\d+$/.test(numPart)) return null;
+	const id = Number.parseInt(numPart, 10);
+	if (!Number.isSafeInteger(id) || id <= 0) return null;
+	return { id, explicit };
+}
+
 export function lenientSearchMatch(query: string, candidate: string): boolean {
 	let queryTokens = searchTokens(query, true);
 	if (queryTokens.length === 0) {

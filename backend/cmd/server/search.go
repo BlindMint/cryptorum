@@ -14,8 +14,103 @@ const (
 	searchDefaultPageLimit  = 50
 	searchCandidateLimit    = 1000
 	searchFallbackScanLimit = 5000
+	searchRelatedLimit      = 100
 	minBookSearchScore      = 1.45
 )
+
+type parsedBookIDQuery struct {
+	ID       int64
+	Explicit bool
+	OK       bool
+}
+
+func parseBookIDQuery(raw string) parsedBookIDQuery {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return parsedBookIDQuery{}
+	}
+
+	explicit := false
+	numPart := trimmed
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.HasPrefix(trimmed, "#"):
+		explicit = true
+		numPart = strings.TrimSpace(trimmed[1:])
+	case strings.HasPrefix(lower, "id:"):
+		explicit = true
+		numPart = strings.TrimSpace(trimmed[3:])
+	case strings.HasPrefix(lower, "book:"):
+		explicit = true
+		numPart = strings.TrimSpace(trimmed[5:])
+	}
+
+	if numPart == "" {
+		return parsedBookIDQuery{}
+	}
+	for i := 0; i < len(numPart); i++ {
+		if numPart[i] < '0' || numPart[i] > '9' {
+			return parsedBookIDQuery{}
+		}
+	}
+	id, err := strconv.ParseInt(numPart, 10, 64)
+	if err != nil || id <= 0 {
+		return parsedBookIDQuery{}
+	}
+	return parsedBookIDQuery{
+		ID:       id,
+		Explicit: explicit,
+		OK:       true,
+	}
+}
+
+func appendBookListSearchCondition(searchQuery string, conditions *[]string, args *[]interface{}) {
+	idQuery := parseBookIDQuery(searchQuery)
+	if idQuery.OK && idQuery.Explicit {
+		*conditions = append(*conditions, "b.id = ?")
+		*args = append(*args, idQuery.ID)
+		return
+	}
+
+	searchText := `LOWER(
+		COALESCE(bm.title, '') || ' ' ||
+		COALESCE(bm.authors, '') || ' ' ||
+		REPLACE(REPLACE(COALESCE(bm.authors, ''), '.', ''), ' ', '') || ' ' ||
+		COALESCE(bm.description, '') || ' ' ||
+		COALESCE(bm.series, '') || ' ' ||
+		COALESCE(bm.series_number_display, '') || ' ' ||
+		CASE WHEN COALESCE(bm.series_number, 0) != 0 THEN CAST(bm.series_number AS TEXT) ELSE '' END || ' ' ||
+		COALESCE(bm.isbn, '') || ' ' ||
+		COALESCE(bm.asin, '') || ' ' ||
+		` + activeFileSearchTextSQL + `
+	)`
+	tokens := filterQueryTokens(searchQuery)
+	if len(tokens) == 0 {
+		if idQuery.OK {
+			*conditions = append(*conditions, "b.id = ?")
+			*args = append(*args, idQuery.ID)
+		}
+		return
+	}
+
+	if idQuery.OK {
+		tokenExprs := make([]string, 0, len(tokens))
+		tokenArgs := make([]interface{}, 0, len(tokens))
+		for _, token := range tokens {
+			tokenExprs = append(tokenExprs, searchText+` LIKE ? ESCAPE '\'`)
+			tokenArgs = append(tokenArgs, "%"+escapeLikePattern(token)+"%")
+		}
+		*conditions = append(*conditions, "(b.id = ? OR ("+strings.Join(tokenExprs, " AND ")+"))")
+		*args = append(*args, idQuery.ID)
+		*args = append(*args, tokenArgs...)
+		return
+	}
+
+	for _, token := range tokens {
+		*conditions = append(*conditions, searchText+` LIKE ? ESCAPE '\'`)
+		*args = append(*args, "%"+escapeLikePattern(token)+"%")
+	}
+}
 
 type SearchResult struct {
 	ID                  int64   `json:"id"`
@@ -91,11 +186,12 @@ const activeFileSearchTextSQL = `COALESCE((
 
 func searchBooks(query string, libraryID string, current *AppUser, filters BookSearchFilters, offset int, limit int) (SearchResultsPage, error) {
 	offset, limit = normalizeSearchPagination(offset, limit)
+	idQuery := parseBookIDQuery(query)
 	queryTokens := searchTokens(query)
 	if len(queryTokens) == 0 {
 		queryTokens = rawSearchTokens(query)
 	}
-	if len(queryTokens) == 0 {
+	if len(queryTokens) == 0 && !idQuery.OK {
 		return SearchResultsPage{
 			Results: []SearchResult{},
 			Offset:  offset,
@@ -103,60 +199,95 @@ func searchBooks(query string, libraryID string, current *AppUser, filters BookS
 		}, nil
 	}
 
+	var exactIDCandidate *bookSearchCandidate
+	if idQuery.OK {
+		var err error
+		exactIDCandidate, err = queryBookCandidateByID(idQuery.ID, libraryID, current, filters)
+		if err != nil {
+			return SearchResultsPage{}, err
+		}
+	}
+
+	// Explicit ID lookups (#10936, id:10936, book:10936) return the exact book first
+	// followed by closely related titles (same series, then same author).
+	if idQuery.OK && idQuery.Explicit {
+		scored := make([]scoredBookSearchResult, 0, 16)
+		if exactIDCandidate != nil {
+			scored = append(scored, scoredBookSearchResult{
+				result: exactIDCandidate.result,
+				score:  100.0,
+			})
+			scored = appendRelatedBookIDResults(scored, exactIDCandidate.result, libraryID, current, filters, 50.0, 25.0)
+		}
+		return finalizeBookSearchPage(scored, filters.Sort, filters.SortDir, offset, limit), nil
+	}
+
 	candidates := make(map[int64]bookSearchCandidate)
-	if ftsQuery := buildFTSQuery(queryTokens); ftsQuery != "" {
-		ftsCandidates, err := queryFTSBookCandidates(ftsQuery, libraryID, current, filters)
-		if err == nil {
-			for i, candidate := range ftsCandidates {
-				candidate.hasFTS = true
-				candidate.position = i
-				candidates[candidate.result.ID] = candidate
+	if len(queryTokens) > 0 {
+		if ftsQuery := buildFTSQuery(queryTokens); ftsQuery != "" {
+			ftsCandidates, err := queryFTSBookCandidates(ftsQuery, libraryID, current, filters)
+			if err == nil {
+				for i, candidate := range ftsCandidates {
+					candidate.hasFTS = true
+					candidate.position = i
+					candidates[candidate.result.ID] = candidate
+				}
 			}
 		}
-	}
 
-	tokenCandidates, err := queryTokenLikeBookCandidates(queryTokens, libraryID, current, filters)
-	if err != nil {
-		return SearchResultsPage{}, err
-	}
-	for _, candidate := range tokenCandidates {
-		if existing, exists := candidates[candidate.result.ID]; exists {
-			candidate.hasFTS = existing.hasFTS
-			candidate.position = existing.position
-			candidate.ftsRank = existing.ftsRank
+		tokenCandidates, err := queryTokenLikeBookCandidates(queryTokens, libraryID, current, filters)
+		if err != nil {
+			return SearchResultsPage{}, err
 		}
-		candidates[candidate.result.ID] = candidate
-	}
+		for _, candidate := range tokenCandidates {
+			if existing, exists := candidates[candidate.result.ID]; exists {
+				candidate.hasFTS = existing.hasFTS
+				candidate.position = existing.position
+				candidate.ftsRank = existing.ftsRank
+			}
+			candidates[candidate.result.ID] = candidate
+		}
 
-	// For multi-token queries where one token has a typo (e.g. "teh founding"),
-	// pull FTS OR candidates on the remaining tokens before falling back to a full scan.
-	if len(queryTokens) > 1 && len(candidates) < searchCandidateLimit {
-		if ftsOrQuery := buildFTSOrQuery(queryTokens); ftsOrQuery != "" {
-			if orCandidates, orErr := queryFTSBookCandidates(ftsOrQuery, libraryID, current, filters); orErr == nil {
-				for _, candidate := range orCandidates {
-					if _, exists := candidates[candidate.result.ID]; !exists {
-						candidates[candidate.result.ID] = candidate
+		// For multi-token queries where one token has a typo (e.g. "teh founding"),
+		// pull FTS OR candidates on the remaining tokens before falling back to a full scan.
+		if len(queryTokens) > 1 && len(candidates) < searchCandidateLimit {
+			if ftsOrQuery := buildFTSOrQuery(queryTokens); ftsOrQuery != "" {
+				if orCandidates, orErr := queryFTSBookCandidates(ftsOrQuery, libraryID, current, filters); orErr == nil {
+					for _, candidate := range orCandidates {
+						if _, exists := candidates[candidate.result.ID]; !exists {
+							candidates[candidate.result.ID] = candidate
+						}
 					}
+				}
+			}
+		}
+
+		if len(candidates) < searchCandidateLimit {
+			fallbackCandidates, err := queryFallbackBookCandidates(libraryID, current, filters)
+			if err != nil {
+				return SearchResultsPage{}, err
+			}
+			for _, candidate := range fallbackCandidates {
+				if _, exists := candidates[candidate.result.ID]; !exists {
+					candidates[candidate.result.ID] = candidate
 				}
 			}
 		}
 	}
 
-	if len(candidates) < searchCandidateLimit {
-		fallbackCandidates, err := queryFallbackBookCandidates(libraryID, current, filters)
-		if err != nil {
-			return SearchResultsPage{}, err
-		}
-		for _, candidate := range fallbackCandidates {
-			if _, exists := candidates[candidate.result.ID]; !exists {
-				candidates[candidate.result.ID] = candidate
-			}
-		}
-	}
-
-	scored := make([]scoredBookSearchResult, 0, len(candidates))
+	scored := make([]scoredBookSearchResult, 0, len(candidates)+1)
+	nonIDTextMatches := 0
+	exactIncluded := false
 	for _, candidate := range candidates {
 		score := scoreBookSearchCandidateWithQuery(query, queryTokens, candidate)
+		if exactIDCandidate != nil && candidate.result.ID == exactIDCandidate.result.ID {
+			if score < 45.0 {
+				score = 45.0
+			}
+			exactIncluded = true
+		} else if score >= minBookSearchScore {
+			nonIDTextMatches++
+		}
 		if score >= minBookSearchScore {
 			scored = append(scored, scoredBookSearchResult{
 				result: candidate.result,
@@ -165,7 +296,25 @@ func searchBooks(query string, libraryID string, current *AppUser, filters BookS
 		}
 	}
 
-	sortScoredBookSearchResults(scored, filters.Sort, filters.SortDir)
+	if exactIDCandidate != nil && !exactIncluded {
+		scored = append(scored, scoredBookSearchResult{
+			result: exactIDCandidate.result,
+			score:  45.0,
+		})
+	}
+
+	// For bare numeric queries (e.g. "10936"), only expand to same-series / same-author
+	// titles when there are no normal text matches, avoiding noise on years or numeric titles
+	// like "1984", "2001", or "2024".
+	if exactIDCandidate != nil && nonIDTextMatches == 0 {
+		scored = appendRelatedBookIDResults(scored, exactIDCandidate.result, libraryID, current, filters, 30.0, 15.0)
+	}
+
+	return finalizeBookSearchPage(scored, filters.Sort, filters.SortDir, offset, limit), nil
+}
+
+func finalizeBookSearchPage(scored []scoredBookSearchResult, sortBy, sortDir string, offset, limit int) SearchResultsPage {
+	sortScoredBookSearchResults(scored, sortBy, sortDir)
 
 	if len(scored) > searchMaxResults {
 		scored = scored[:searchMaxResults]
@@ -191,7 +340,269 @@ func searchBooks(query string, libraryID string, current *AppUser, filters BookS
 		Offset:  offset,
 		Limit:   limit,
 		HasMore: end < total,
-	}, nil
+	}
+}
+
+func queryBookCandidateByID(bookID int64, libraryID string, current *AppUser, filters BookSearchFilters) (*bookSearchCandidate, error) {
+	ownerClause, ownerArgs := userOwnershipClause(current, "l")
+	var libraryClause string
+	var libraryArgs []interface{}
+	if libraryID != "" {
+		libraryClause = " AND b.library_id = ?"
+		libraryArgs = append(libraryArgs, libraryID)
+	}
+	filterClause, filterArgs := buildBookSearchFilterClause(filters)
+
+	args := append([]interface{}{userIDForScopedRows(current)}, ownerArgs...)
+	args = append(args, libraryArgs...)
+	args = append(args, filterArgs...)
+	args = append(args, bookID)
+
+	var candidate bookSearchCandidate
+	err := appDB.QueryRow(`
+		SELECT b.id,
+		       COALESCE(bm.title, '') as title,
+		       COALESCE(bm.authors, '[]') as authors,
+		       COALESCE(bm.description, '') as description,
+		       COALESCE(bm.series, '') as series,
+		       COALESCE(bm.series_number, 0) as series_number,
+		       COALESCE(bm.series_number_display, '') as series_number_display,
+		       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), (SELECT bf.format FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL ORDER BY bf.format ASC LIMIT 1), '') as format,
+		       `+activeFileSearchTextSQL+` as file_path,
+		       COALESCE(bm.cover_path, '') as cover_path,
+		       COALESCE(rp.status, 'unread') as status,
+		       COALESCE(rp.percent, 0) as percent,
+		       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
+		       b.added_at,
+		       COALESCE(rp.updated_at, 0) as last_read_at,
+		       COALESCE(rp.file_id, 0) as resume_file_id,
+		       `+bookHasAudioSQL+` as has_audio
+		FROM book b
+		LEFT JOIN book_metadata bm ON bm.book_id = b.id
+		JOIN library l ON b.library_id = l.id
+			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
+		WHERE (`+ownerClause+`) AND `+bookCatalogAudioVisibilitySQL+libraryClause+filterClause+` AND b.id = ?
+		LIMIT 1
+	`, args...).Scan(
+		&candidate.result.ID,
+		&candidate.result.Title,
+		&candidate.result.Authors,
+		&candidate.result.Description,
+		&candidate.result.Series,
+		&candidate.result.SeriesNumber,
+		&candidate.result.SeriesNumberDisplay,
+		&candidate.result.Format,
+		&candidate.result.FilePath,
+		&candidate.result.CoverPath,
+		&candidate.result.Status,
+		&candidate.result.Percent,
+		&candidate.result.Opened,
+		&candidate.result.AddedAt,
+		&candidate.result.LastReadAt,
+		&candidate.result.ResumeFileID,
+		&candidate.result.HasAudio,
+	)
+	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &candidate, nil
+}
+
+func appendRelatedBookIDResults(
+	scored []scoredBookSearchResult,
+	anchor SearchResult,
+	libraryID string,
+	current *AppUser,
+	filters BookSearchFilters,
+	seriesBaseScore float64,
+	authorBaseScore float64,
+) []scoredBookSearchResult {
+	seen := make(map[int64]bool, len(scored)+1)
+	seen[anchor.ID] = true
+	for _, item := range scored {
+		seen[item.result.ID] = true
+	}
+
+	remaining := searchRelatedLimit
+
+	// Tier 2: same series (ordered by series number, then title).
+	if series := strings.TrimSpace(anchor.Series); series != "" && remaining > 0 {
+		seriesMatches, err := queryRelatedBooksByCondition(
+			"LOWER(TRIM(COALESCE(bm.series, ''))) = LOWER(TRIM(?))",
+			[]interface{}{series},
+			anchor.ID,
+			libraryID,
+			current,
+			filters,
+			remaining,
+		)
+		if err == nil && len(seriesMatches) > 0 {
+			sort.Slice(seriesMatches, func(i, j int) bool {
+				return compareSeriesSearchResults(seriesMatches[i], seriesMatches[j], false) < 0
+			})
+			for idx, match := range seriesMatches {
+				if seen[match.ID] || remaining <= 0 {
+					continue
+				}
+				seen[match.ID] = true
+				scored = append(scored, scoredBookSearchResult{
+					result: match,
+					score:  seriesBaseScore - float64(idx)*0.001,
+				})
+				remaining--
+			}
+		}
+	}
+
+	// Tier 3: same author(s) (skip publisher/genre to avoid noisy dumps).
+	if remaining > 0 {
+		authors := parseSearchAuthorsList(anchor.Authors)
+		if len(authors) > 0 {
+			var clauses []string
+			var condArgs []interface{}
+			addCond := func(sqlExpr string, args ...interface{}) {
+				clauses = append(clauses, "("+sqlExpr+")")
+				condArgs = append(condArgs, args...)
+			}
+			for _, author := range authors {
+				addAuthorFilterCondition(addCond, "bm.authors", author)
+			}
+			if len(clauses) > 0 {
+				authorMatches, err := queryRelatedBooksByCondition(
+					"("+strings.Join(clauses, " OR ")+")",
+					condArgs,
+					anchor.ID,
+					libraryID,
+					current,
+					filters,
+					remaining,
+				)
+				if err == nil && len(authorMatches) > 0 {
+					sort.Slice(authorMatches, func(i, j int) bool {
+						return compareSeriesSearchResults(authorMatches[i], authorMatches[j], false) < 0
+					})
+					for idx, match := range authorMatches {
+						if seen[match.ID] || remaining <= 0 {
+							continue
+						}
+						seen[match.ID] = true
+						scored = append(scored, scoredBookSearchResult{
+							result: match,
+							score:  authorBaseScore - float64(idx)*0.001,
+						})
+						remaining--
+					}
+				}
+			}
+		}
+	}
+
+	return scored
+}
+
+func parseSearchAuthorsList(raw string) []string {
+	var parsed []string
+	if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
+		out := make([]string, 0, len(parsed))
+		for _, a := range parsed {
+			if trimmed := strings.TrimSpace(a); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	}
+	if trimmed := strings.TrimSpace(raw); trimmed != "" && trimmed != "[]" {
+		return []string{trimmed}
+	}
+	return nil
+}
+
+func queryRelatedBooksByCondition(
+	extraCondition string,
+	extraArgs []interface{},
+	excludeBookID int64,
+	libraryID string,
+	current *AppUser,
+	filters BookSearchFilters,
+	limit int,
+) ([]SearchResult, error) {
+	ownerClause, ownerArgs := userOwnershipClause(current, "l")
+	var libraryClause string
+	var libraryArgs []interface{}
+	if libraryID != "" {
+		libraryClause = " AND b.library_id = ?"
+		libraryArgs = append(libraryArgs, libraryID)
+	}
+	filterClause, filterArgs := buildBookSearchFilterClause(filters)
+
+	args := append([]interface{}{userIDForScopedRows(current)}, ownerArgs...)
+	args = append(args, libraryArgs...)
+	args = append(args, filterArgs...)
+	args = append(args, excludeBookID)
+	args = append(args, extraArgs...)
+	args = append(args, limit)
+
+	rows, err := appDB.Query(`
+		SELECT b.id,
+		       COALESCE(bm.title, '') as title,
+		       COALESCE(bm.authors, '[]') as authors,
+		       COALESCE(bm.description, '') as description,
+		       COALESCE(bm.series, '') as series,
+		       COALESCE(bm.series_number, 0) as series_number,
+		       COALESCE(bm.series_number_display, '') as series_number_display,
+		       COALESCE((SELECT resume_bf.format FROM book_file resume_bf WHERE resume_bf.id = rp.file_id AND resume_bf.missing_at IS NULL), (SELECT bf.format FROM book_file bf WHERE bf.book_id = b.id AND bf.missing_at IS NULL ORDER BY bf.format ASC LIMIT 1), '') as format,
+		       `+activeFileSearchTextSQL+` as file_path,
+		       COALESCE(bm.cover_path, '') as cover_path,
+		       COALESCE(rp.status, 'unread') as status,
+		       COALESCE(rp.percent, 0) as percent,
+		       CASE WHEN rp.book_id IS NOT NULL THEN 1 ELSE 0 END as opened,
+		       b.added_at,
+		       COALESCE(rp.updated_at, 0) as last_read_at,
+		       COALESCE(rp.file_id, 0) as resume_file_id,
+		       `+bookHasAudioSQL+` as has_audio
+		FROM book_metadata bm
+		JOIN book b ON bm.book_id = b.id
+		JOIN library l ON b.library_id = l.id
+			LEFT JOIN reading_progress rp ON b.id = rp.book_id AND rp.owner_user_id = ?
+		WHERE (`+ownerClause+`) AND `+bookCatalogAudioVisibilitySQL+libraryClause+filterClause+` AND b.id != ? AND `+extraCondition+`
+		ORDER BY COALESCE(bm.series_number, 0) ASC, LOWER(COALESCE(bm.title, '')) ASC
+		LIMIT ?
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []SearchResult
+	for rows.Next() {
+		var result SearchResult
+		if err := rows.Scan(
+			&result.ID,
+			&result.Title,
+			&result.Authors,
+			&result.Description,
+			&result.Series,
+			&result.SeriesNumber,
+			&result.SeriesNumberDisplay,
+			&result.Format,
+			&result.FilePath,
+			&result.CoverPath,
+			&result.Status,
+			&result.Percent,
+			&result.Opened,
+			&result.AddedAt,
+			&result.LastReadAt,
+			&result.ResumeFileID,
+			&result.HasAudio,
+		); err != nil {
+			continue
+		}
+		results = append(results, result)
+	}
+	return results, rows.Err()
 }
 
 func normalizeSearchPagination(offset int, limit int) (int, int) {
