@@ -1,5 +1,9 @@
 <script lang="ts">
-	import { parseLibraryIcon } from '$lib/utils/library-icons';
+	import {
+		DEFAULT_MAGIC_SHELF_ICON,
+		DEFAULT_SHELF_ICON,
+		parseLibraryIcon
+	} from '$lib/utils/library-icons';
 
 	interface Shelf {
 		id: number;
@@ -23,7 +27,9 @@
 		onSelect
 	}: Props = $props();
 
-	let parsedIcon = $derived(parseLibraryIcon(shelf.icon || (shelf.is_magic === 1 ? 'sparkles' : 'bookmark')));
+	let parsedIcon = $derived(
+		parseLibraryIcon(shelf.icon || (shelf.is_magic === 1 ? DEFAULT_MAGIC_SHELF_ICON : DEFAULT_SHELF_ICON))
+	);
 </script>
 
 <button

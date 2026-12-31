@@ -1,7 +1,11 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import LibraryIconPicker from '$lib/components/LibraryIconPicker.svelte';
-	import { parseLibraryIcon } from '$lib/utils/library-icons';
+	import {
+		DEFAULT_MAGIC_SHELF_ICON,
+		DEFAULT_SHELF_ICON,
+		parseLibraryIcon
+	} from '$lib/utils/library-icons';
 
 	interface ShelfCondition {
 		field: string;
@@ -46,7 +50,7 @@
 	}: Props = $props();
 
 	let shelfName = $state('');
-	let shelfIcon = $state('bookmark');
+	let shelfIcon = $state(DEFAULT_SHELF_ICON);
 	let isMagicShelf = $state(false);
 	let conditions = $state<ShelfCondition[]>([
 		{ field: 'status', operator: 'equals', value: 'unread' }
@@ -150,7 +154,7 @@
 		showShelfIconPicker = false;
 		if (isEditing && shelf) {
 			shelfName = shelf.name || '';
-			shelfIcon = shelf.icon || (shelf.is_magic === 1 ? 'sparkles' : 'bookmark');
+			shelfIcon = shelf.icon || (shelf.is_magic === 1 ? DEFAULT_MAGIC_SHELF_ICON : DEFAULT_SHELF_ICON);
 			isMagicShelf = shelf.is_magic === 1;
 			conditions = parseShelfConditions(shelf.rules_json);
 			shelfSortBy = normalizeShelfSortBy(shelf.sort_by);
@@ -160,7 +164,7 @@
 
 		shelfName = '';
 		isMagicShelf = allowMagicToggle ? initialMagic : false;
-		shelfIcon = isMagicShelf ? 'sparkles' : 'bookmark';
+		shelfIcon = isMagicShelf ? DEFAULT_MAGIC_SHELF_ICON : DEFAULT_SHELF_ICON;
 		conditions = getDefaultConditions();
 		shelfSortBy = 'added_at';
 		shelfSortDir = 'desc';
@@ -221,13 +225,19 @@
 		shelfIcon = '';
 	}
 
+	function isDefaultShelfIcon(value: string, magic: boolean): boolean {
+		const target = magic ? DEFAULT_MAGIC_SHELF_ICON : DEFAULT_SHELF_ICON;
+		const legacy = magic ? 'sparkles' : 'bookmark';
+		return !value || value === target || value === legacy || value === `prime|${legacy}`;
+	}
+
 	function setShelfKind(nextIsMagic: boolean) {
 		isMagicShelf = nextIsMagic;
 		if (nextIsMagic) {
-			if (!shelfIcon || shelfIcon === 'bookmark') shelfIcon = 'sparkles';
+			if (isDefaultShelfIcon(shelfIcon, false)) shelfIcon = DEFAULT_MAGIC_SHELF_ICON;
 			return;
 		}
-		if (!shelfIcon || shelfIcon === 'sparkles') shelfIcon = 'bookmark';
+		if (isDefaultShelfIcon(shelfIcon, true)) shelfIcon = DEFAULT_SHELF_ICON;
 	}
 
 	function normalizeShelfSortBy(value: string | undefined) {
@@ -392,7 +402,7 @@
 									<div class="text-xs text-[var(--color-surface-text-muted)]">Click to choose a different icon</div>
 								</div>
 							</button>
-							{#if shelfIcon && shelfIcon !== (isMagicShelf ? 'sparkles' : 'bookmark')}
+							{#if !isDefaultShelfIcon(shelfIcon, isMagicShelf)}
 								<button
 									type="button"
 									onclick={clearShelfIcon}

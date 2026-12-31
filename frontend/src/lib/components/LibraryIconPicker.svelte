@@ -5,7 +5,6 @@
 		ICON_GRID_GAP,
 		ICON_PACK_LABELS,
 		ICON_TILE_HEIGHT,
-		PRIME_LIBRARY_ICONS,
 		SPRITE_ICON_PACKS,
 		calculateIconGridLayout,
 		getIconsForSource,
@@ -72,8 +71,6 @@
 		if (activeTab === 'all') {
 			return `Search all ${ALL_LIBRARY_ICONS.length.toLocaleString()} icons across every library`;
 		}
-		if (activeTab === 'prime') return 'Search Prime Icons';
-		if (activeTab === 'svg') return 'Search SVG Library';
 		return `Search ${ICON_PACK_LABELS[activeTab]} icons`;
 	});
 
@@ -97,8 +94,6 @@
 				? themeSvgMarkup(sanitizeSvgMarkup(customSvg))
 				: sanitizeSvgMarkup(customSvg)
 	);
-
-	const isCustomEditorVisible = $derived(activeTab === 'svg' && showCustomEditor);
 
 	function populateCustomEditor(current: ParsedLibraryIcon | null) {
 		pngLoadToken++;
@@ -136,22 +131,18 @@
 	function selectTab(tab: IconTab) {
 		activeTab = tab;
 		page = 0;
-		if (tab !== 'svg') {
-			showCustomEditor = false;
-		}
+		showCustomEditor = false;
 	}
 
 	function jumpToCurrentIcon() {
 		if (!selected) return;
 		searchQuery = '';
 		if (selected.source === 'custom' || selected.source === 'image') {
-			activeTab = 'svg';
-			page = 0;
 			showCustomEditor = true;
 			populateCustomEditor(selected);
 			return;
 		}
-		if (selected.source === 'prime' || selected.source === 'svg' || isSpriteIconSource(selected.source)) {
+		if (isSpriteIconSource(selected.source)) {
 			activeTab = selected.source;
 			showCustomEditor = false;
 			const packIcons = getIconsForSource(selected.source);
@@ -220,7 +211,7 @@
 	// Dynamically compute cols × rows from the live grid viewport box so full pages fill
 	// complete rows without scrolling and preserve approximate position across window resizes.
 	$effect(() => {
-		if (!open || !gridContainerEl || isCustomEditorVisible) return;
+		if (!open || !gridContainerEl || showCustomEditor) return;
 		const el = gridContainerEl;
 
 		const updateLayout = (width: number, height: number) => {
@@ -234,7 +225,9 @@
 			) {
 				return;
 			}
-			const firstIndex = untrack(() => Math.min(page, Math.max(0, Math.ceil(filteredIcons.length / prev.pageSize) - 1))) * prev.pageSize;
+			const firstIndex =
+				untrack(() => Math.min(page, Math.max(0, Math.ceil(filteredIcons.length / prev.pageSize) - 1))) *
+				prev.pageSize;
 			gridLayout = next;
 			if (firstIndex > 0) {
 				page = Math.floor(firstIndex / next.pageSize);
@@ -339,25 +332,6 @@
 						</svg>
 						All
 					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === 'prime'}
-						onclick={() => selectTab('prime')}
-						class="library-icon-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3.5 py-2.5 text-sm font-medium transition-colors {activeTab === 'prime' ? 'active text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-					>
-						Prime
-						<span class="text-[11px] opacity-65">{PRIME_LIBRARY_ICONS.length}</span>
-					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === 'svg'}
-						onclick={() => selectTab('svg')}
-						class="library-icon-tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3.5 py-2.5 text-sm font-medium transition-colors {activeTab === 'svg' ? 'active text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-					>
-						SVG & PNG
-					</button>
 					{#each SPRITE_ICON_PACKS as pack (pack.id)}
 						<button
 							type="button"
@@ -391,33 +365,30 @@
 						/>
 					</div>
 
-					{#if activeTab === 'svg'}
-						<div class="flex items-center gap-2">
-							<button
-								type="button"
-								onclick={() => (showCustomEditor ? (showCustomEditor = false) : openCustomEditor())}
-								class="inline-flex items-center gap-2 rounded-md border border-dashed border-[var(--color-surface-border)] px-3 py-1.5 text-sm text-[var(--color-primary-400)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)]"
-							>
-								<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									{#if showCustomEditor}
-										<path d="M18 6 6 18"></path>
-										<path d="m6 6 12 12"></path>
-									{:else}
-										<path d="M12 5v14"></path>
-										<path d="M5 12h14"></path>
-									{/if}
-								</svg>
-								{showCustomEditor ? 'Hide custom editor' : 'Add custom'}
-							</button>
-						</div>
-					{/if}
+					<button
+						type="button"
+						aria-expanded={showCustomEditor}
+						onclick={() => (showCustomEditor ? (showCustomEditor = false) : openCustomEditor())}
+						class="inline-flex shrink-0 items-center gap-2 rounded-md border border-dashed px-3 py-1.5 text-sm transition-colors {showCustomEditor ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10 text-[var(--color-primary-400)]' : 'border-[var(--color-surface-border)] text-[var(--color-primary-400)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)]'}"
+					>
+						<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							{#if showCustomEditor}
+								<path d="M18 6 6 18"></path>
+								<path d="m6 6 12 12"></path>
+							{:else}
+								<path d="M12 5v14"></path>
+								<path d="M5 12h14"></path>
+							{/if}
+						</svg>
+						{showCustomEditor ? 'Close custom' : 'Custom SVG / PNG'}
+					</button>
 				</div>
 			</div>
 
 			<div
-				class="min-h-0 flex-1 px-4 py-3 sm:px-6 {isCustomEditorVisible || gridLayout.needsScrollFallback ? 'overflow-y-auto' : 'overflow-hidden'}"
+				class="min-h-0 flex-1 px-4 py-3 sm:px-6 {showCustomEditor || gridLayout.needsScrollFallback ? 'overflow-y-auto' : 'overflow-hidden'}"
 			>
-				{#if isCustomEditorVisible}
+				{#if showCustomEditor}
 					<div class="mb-4 space-y-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-4">
 						<div class="flex gap-2" role="group" aria-label="Custom icon format">
 							<button type="button" aria-pressed={customFormat === 'svg'} onclick={() => (customFormat = 'svg')} class="format-choice">SVG</button>
@@ -510,7 +481,7 @@
 
 				<div
 					bind:this={gridContainerEl}
-					class={isCustomEditorVisible ? 'w-full' : 'h-full w-full'}
+					class={showCustomEditor ? 'w-full' : 'h-full w-full'}
 				>
 					<div
 						class="grid content-start"

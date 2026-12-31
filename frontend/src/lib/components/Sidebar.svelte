@@ -9,7 +9,13 @@
 	import ShelfModal from '$lib/components/ShelfModal.svelte';
 	import { sidebarDropPosition, reconcileSidebarItems, createSidebarOrderQueue } from '$lib/utils/sidebar-reorder';
 	import { confirmBulkAction } from '$lib/utils/bulk-confirm';
-	import { parseLibraryIcon } from '$lib/utils/library-icons';
+	import {
+		DEFAULT_AUDIO_LIBRARY_ICON,
+		DEFAULT_LIBRARY_ICON,
+		DEFAULT_MAGIC_SHELF_ICON,
+		DEFAULT_SHELF_ICON,
+		parseLibraryIcon
+	} from '$lib/utils/library-icons';
 
 	let { authDisabled = false } = $props<{ authDisabled?: boolean }>();
 
@@ -765,7 +771,7 @@
 					{@render dividerRow('libraries', entry.divider, index, libraryRows.length)}
 				{:else}
 					{@const library = entry.item}
-				{@const parsedLibraryIcon = parseLibraryIcon(library.icon || 'book')}
+				{@const parsedLibraryIcon = parseLibraryIcon(library.icon || DEFAULT_LIBRARY_ICON)}
 				<div
 					class="group/library-row relative flex items-center rounded-md transition-all duration-200 {isActive('/library?library=' + library.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
 				>
@@ -847,7 +853,7 @@
 					{@render dividerRow('audio', entry.divider, index, audioRows.length)}
 				{:else}
 					{@const library = entry.item}
-				{@const parsedAudioLibraryIcon = parseLibraryIcon(library.icon || 'music')}
+				{@const parsedAudioLibraryIcon = parseLibraryIcon(library.icon || DEFAULT_AUDIO_LIBRARY_ICON)}
 				<div class="group/audio-library-row relative flex items-center rounded-md transition-all duration-200 {isActive('/audio?library=' + library.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:translate-x-0.5 hover:bg-[var(--color-surface-base)] hover:shadow-sm'}">
 					<a draggable="false" href="/audio?library={library.id}" onclick={closeMobileNavigation} class="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5">
 						{#if isLibraryScanActive(library)}
@@ -901,7 +907,7 @@
 					{@render dividerRow('collections', entry.divider, index, shelfRows.length)}
 				{:else}
 					{@const shelf = entry.item}
-				{@const parsedShelfIcon = parseLibraryIcon(shelf.icon || (shelf.is_magic === 1 ? 'sparkles' : 'bookmark'))}
+				{@const parsedShelfIcon = parseLibraryIcon(shelf.icon || (shelf.is_magic === 1 ? DEFAULT_MAGIC_SHELF_ICON : DEFAULT_SHELF_ICON))}
 				<div
 					class="group/shelf-row relative flex items-center rounded-md transition-all duration-200 {isActive('/shelves/' + shelf.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
 				>

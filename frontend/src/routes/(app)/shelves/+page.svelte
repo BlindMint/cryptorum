@@ -2,7 +2,11 @@
 	import { onMount } from 'svelte';
 	import ShelfModal from '$lib/components/ShelfModal.svelte';
 	import { lenientSearchMatch } from '$lib/utils/search';
-	import { parseLibraryIcon } from '$lib/utils/library-icons';
+	import {
+		DEFAULT_MAGIC_SHELF_ICON,
+		DEFAULT_SHELF_ICON,
+		parseLibraryIcon
+	} from '$lib/utils/library-icons';
 
 	interface Shelf {
 		id: number;
@@ -173,7 +177,7 @@
 	{:else}
 		<div class="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
 			{#each getVisibleShelves() as shelf}
-				{@const parsedIcon = parseLibraryIcon(shelf.icon || (shelf.is_magic === 1 ? 'sparkles' : 'bookmark'))}
+				{@const parsedIcon = parseLibraryIcon(shelf.icon || (shelf.is_magic === 1 ? DEFAULT_MAGIC_SHELF_ICON : DEFAULT_SHELF_ICON))}
 				<a href="/shelves/{shelf.id}" class="group relative flex items-center overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-5 transition-colors hover:border-[var(--color-primary-500)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-base)]">
 					<div class="flex min-w-0 w-full items-center gap-4 pr-7">
 						<div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg {shelf.is_magic === 1 ? 'bg-purple-500/15 text-purple-300' : 'bg-[var(--color-primary-500)]/15 text-[var(--color-primary-400)]'}">

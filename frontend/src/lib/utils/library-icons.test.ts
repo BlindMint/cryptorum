@@ -10,6 +10,10 @@ import gameIconsSprite from '../../../static/icons/game-icons/solid.svg?raw';
 import { describe, expect, it } from 'vitest';
 import {
 	ALL_LIBRARY_ICONS,
+	DEFAULT_AUDIO_LIBRARY_ICON,
+	DEFAULT_LIBRARY_ICON,
+	DEFAULT_MAGIC_SHELF_ICON,
+	DEFAULT_SHELF_ICON,
 	ICON_GRID_GAP,
 	ICON_TILE_HEIGHT,
 	SPRITE_ICON_PACKS,
@@ -111,10 +115,30 @@ describe('Library icon packs', () => {
 		expect(typoHits.some((icon) => icon.name.includes('dragon'))).toBe(true);
 	});
 
-	it('keeps legacy and custom icons working', () => {
-		expect(parseLibraryIcon('book')?.value).toBe('prime|book');
-		expect(parseLibraryIcon('prime|book')?.svg).toContain('<svg');
-		expect(parseLibraryIcon('svg|rocket')?.svg).toContain('<svg');
+	it('maps legacy Prime, SVG, and bare icons cleanly to Tabler/Lucide replacements and keeps custom icons working', () => {
+		expect(DEFAULT_LIBRARY_ICON).toBe('tabler|book');
+		expect(DEFAULT_AUDIO_LIBRARY_ICON).toBe('tabler|music');
+		expect(DEFAULT_SHELF_ICON).toBe('tabler|bookmark');
+		expect(DEFAULT_MAGIC_SHELF_ICON).toBe('tabler|sparkles');
+
+		expect(parseLibraryIcon('book')?.value).toBe('tabler|book');
+		expect(parseLibraryIcon('bookmark')?.value).toBe('tabler|bookmark');
+		expect(parseLibraryIcon('sparkles')?.value).toBe('tabler|sparkles');
+		expect(parseLibraryIcon('music')?.value).toBe('tabler|music');
+		expect(parseLibraryIcon('fire')?.value).toBe('tabler|flame');
+		expect(parseLibraryIcon('prime|book')?.value).toBe('tabler|book');
+		expect(parseLibraryIcon('prime|library')?.value).toBe('lucide|library');
+		expect(parseLibraryIcon('prime|cog')?.value).toBe('tabler|settings');
+		expect(parseLibraryIcon('prime|sparkles')?.value).toBe('tabler|sparkles');
+		expect(parseLibraryIcon('svg|rocket')?.value).toBe('lucide|rocket');
+		expect(parseLibraryIcon('svg|chef-hat')?.value).toBe('lucide|chef-hat');
+		expect(parseLibraryIcon('svg|skull')?.value).toBe('lucide|skull');
+
+		for (const legacy of ['book', 'sparkles', 'prime|library', 'svg|rocket', 'svg|chef-hat']) {
+			expect(parseLibraryIcon(legacy)?.svg).toContain('<use href="/icons/');
+		}
+		expect(ALL_LIBRARY_ICONS.every((icon) => icon.source !== ('prime' as string) && icon.source !== ('svg' as string))).toBe(true);
+
 		const value = serializeCustomLibraryIcon('My icon', '<svg viewBox="0 0 24 24"></svg>');
 		expect(parseLibraryIcon(value)?.name).toBe('My icon');
 		expect(parseLibraryIcon(value)?.source).toBe('custom');
