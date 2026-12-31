@@ -32,7 +32,7 @@ export function classifyContinuousLink(rawHref: string): ContinuousLinkDecision 
 		return { kind: 'ignore', href, fragment: '' };
 	}
 
-	let fragment = hashIndex >= 0 ? href.slice(hashIndex + 1).trim() : '';
+	let fragment = hashIndex >= 0 ? href.slice(hashIndex + 1).split('?')[0].trim() : '';
 	if (fragment) {
 		try {
 			fragment = decodeURIComponent(fragment);
@@ -78,8 +78,14 @@ export function findContinuousAnchorTarget(
 	const label = normalizeLabel(item.label || '');
 	if (!label) return null;
 
+	const headings = Array.from(container.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6, [role="heading"]'));
+	const exactHeading = headings.find((el) => normalizeLabel(el.textContent || '') === label);
+	if (exactHeading) return exactHeading;
+
 	return (
-		Array.from(container.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6, [role="heading"]'))
-			.find((el) => normalizeLabel(el.textContent || '') === label) || null
+		headings.find((el) => {
+			const headingText = normalizeLabel(el.textContent || '');
+			return headingText.length >= 4 && (label.endsWith(headingText) || headingText.endsWith(label));
+		}) || null
 	);
 }

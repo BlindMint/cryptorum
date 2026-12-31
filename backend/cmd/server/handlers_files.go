@@ -1595,7 +1595,7 @@ func ServeContinuousBookHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Write([]byte(appendContinuousFileID(htmlContent, bookID, r.URL.Query().Get("file_id"))))
@@ -1611,10 +1611,16 @@ func appendContinuousFileID(content, bookID, fileID string) string {
 	prefix := regexp.QuoteMeta("/api/books/" + bookID + "/continuous/media/")
 	assetURL := regexp.MustCompile(prefix + `[^"'\s)]+`)
 	return assetURL.ReplaceAllStringFunc(content, func(value string) string {
-		if strings.Contains(value, "?") {
-			return value + "&file_id=" + fileID
+		base, frag, hasFrag := strings.Cut(value, "#")
+		if strings.Contains(base, "?") {
+			base = base + "&file_id=" + fileID
+		} else {
+			base = base + "?file_id=" + fileID
 		}
-		return value + "?file_id=" + fileID
+		if hasFrag {
+			return base + "#" + frag
+		}
+		return base
 	})
 }
 

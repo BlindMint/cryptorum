@@ -92,3 +92,14 @@ func TestAggregateSpineContentRewritesForwardTOCLinks(t *testing.T) {
 		t.Fatalf("unexpected /continuous/media/ link in combined HTML: %s", htmlOut)
 	}
 }
+
+func TestAppendContinuousFileIDPreservesFragment(t *testing.T) {
+	in := `<img src="/api/books/10936/continuous/media/images/00017.jpg" /><a href="/api/books/10936/continuous/media/ch15.html#filepos711423">Ch15</a>`
+	got := appendContinuousFileID(in, "10936", "10921")
+	if !strings.Contains(got, `/api/books/10936/continuous/media/images/00017.jpg?file_id=10921`) {
+		t.Fatalf("expected file_id appended to image src, got: %s", got)
+	}
+	if !strings.Contains(got, `/api/books/10936/continuous/media/ch15.html?file_id=10921#filepos711423`) {
+		t.Fatalf("expected file_id inserted before fragment, got: %s", got)
+	}
+}

@@ -379,7 +379,7 @@
 		processingMessage = 'Extracting text content...';
 		
 		try {
-			const res = await fetch(withReaderFile(`/api/books/${book.id}/continuous?format=${encodeURIComponent(bookFormat)}`, activeFile));
+			const res = await fetch(withReaderFile(`/api/books/${book.id}/continuous?format=${encodeURIComponent(bookFormat)}`, activeFile), { cache: 'no-cache' });
 			if (res.ok) {
 				const content = await res.text();
 				if (!content.trim()) {
@@ -1861,7 +1861,7 @@
 		if (!book) return;
 		continuousLoading = true;
 		try {
-			const res = await fetch(withReaderFile(`/api/books/${book.id}/continuous?format=${encodeURIComponent(bookFormat)}`, activeFile));
+			const res = await fetch(withReaderFile(`/api/books/${book.id}/continuous?format=${encodeURIComponent(bookFormat)}`, activeFile), { cache: 'no-cache' });
 			if (res.ok) {
 				const content = await res.text();
 				if (!content.trim()) {

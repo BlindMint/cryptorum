@@ -40,7 +40,9 @@ async function cacheAll(cacheName: string, assets: string[]): Promise<void> {
 
 worker.addEventListener('install', (event) => {
 	event.waitUntil(
-		Promise.all([cacheAll(APP_CACHE, appAssets), cacheAll(STATIC_CACHE, staticAssets)])
+		Promise.all([cacheAll(APP_CACHE, appAssets), cacheAll(STATIC_CACHE, staticAssets)]).then(() =>
+			worker.skipWaiting()
+		)
 	);
 });
 

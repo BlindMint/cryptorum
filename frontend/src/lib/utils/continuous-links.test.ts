@@ -15,6 +15,13 @@ describe('continuous-links', () => {
 			href: '/api/books/10936/continuous/media/The_Ultimate_split_037.html#filepos711423',
 			fragment: 'filepos711423'
 		});
+		expect(
+			classifyContinuousLink('/api/books/10936/continuous/media/The_Ultimate_split_037.html#filepos711423?file_id=10921')
+		).toEqual({
+			kind: 'internal',
+			href: '/api/books/10936/continuous/media/The_Ultimate_split_037.html#filepos711423?file_id=10921',
+			fragment: 'filepos711423'
+		});
 		expect(classifyContinuousLink('chapter15.xhtml#sec%201')).toEqual({
 			kind: 'internal',
 			href: 'chapter15.xhtml#sec%201',
