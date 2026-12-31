@@ -88,9 +88,6 @@ libraries:
     paths:
       - /audio/music
 
-bookdrop:
-  path: /bookdrop         # Drop files here for auto-import
-
 metadata:
   providers:
     - google_books
@@ -150,15 +147,14 @@ speed reader settings also include a "keep screen on" option for long mobile rea
 |------|-------------|
 | `/data` | SQLite database, covers, cache |
 | `/books` | Your book library files |
-| `/bookdrop` | Auto-import folder |
 
 ## Folders
 
 Open **Folders** beside All Books in the sidebar to browse source directories.
-The default roots are `/books`, the configured absolute Bookdrop path, and library
-paths. Library roots use the final directory name, with underscores displayed as
-spaces. Nested default roots are combined into their parent tree. To expose other
-mounted content directories or use friendly labels, configure an explicit list:
+The default roots are `/books` and configured library paths. Library roots use
+the final directory name, with underscores displayed as spaces. Nested default
+roots are combined into their parent tree. To expose other mounted content
+directories or use friendly labels, configure an explicit list:
 
 ```yaml
 folders:
@@ -167,8 +163,6 @@ folders:
       path: /books
     - name: Comics
       path: /comics
-    - name: Bookdrop
-      path: /bookdrop
 ```
 
 Paths are absolute **container paths**, so add the corresponding mounts to Docker

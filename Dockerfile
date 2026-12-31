@@ -58,9 +58,9 @@ RUN printf '%s\n' \
     '#!/bin/sh' \
     'set -eu' \
     'if [ "$(id -u)" = "0" ] && [ -n "${PUID:-}" ] && [ -n "${PGID:-}" ]; then' \
-    '  mkdir -p /data /bookdrop /tmp/cryptorum-home' \
-    '  chown "$PUID:$PGID" /app /data /bookdrop /tmp/cryptorum-home 2>/dev/null || true' \
-    '  find /data /bookdrop \( ! -uid "$PUID" -o ! -gid "$PGID" \) -exec chown -h "$PUID:$PGID" {} + 2>/dev/null || true' \
+    '  mkdir -p /data /tmp/cryptorum-home' \
+    '  chown "$PUID:$PGID" /app /data /tmp/cryptorum-home 2>/dev/null || true' \
+    '  find /data \( ! -uid "$PUID" -o ! -gid "$PGID" \) -exec chown -h "$PUID:$PGID" {} + 2>/dev/null || true' \
     '  export HOME=/tmp/cryptorum-home' \
     '  export XDG_CONFIG_HOME=/tmp/cryptorum-home/.config' \
     '  export XDG_CACHE_HOME=/tmp/cryptorum-home/.cache' \

@@ -48,7 +48,6 @@ type Config struct {
 	Server    ServerConfig    `mapstructure:"server"`
 	Auth      AuthConfig      `mapstructure:"auth"`
 	Libraries []LibraryConfig `mapstructure:"libraries"`
-	Bookdrop  BookdropConfig  `mapstructure:"bookdrop"`
 	Metadata  MetadataConfig  `mapstructure:"metadata"`
 	Email     EmailConfig     `mapstructure:"email"`
 	Tasks     TasksConfig     `mapstructure:"tasks"`
@@ -91,11 +90,6 @@ type LibraryConfig struct {
 	Paths                []string `mapstructure:"paths"`
 	AudioDefaultCategory string   `mapstructure:"audio_default_category"`
 	MediaScope           string   `mapstructure:"media_scope"`
-}
-
-// BookdropConfig holds BookDrop configuration
-type BookdropConfig struct {
-	Path string `mapstructure:"path"`
 }
 
 // MetadataConfig holds metadata configuration
@@ -151,7 +145,6 @@ func Load(configPath string) (*Config, error) {
 	viper.SetDefault("server.port", "6060")
 	viper.SetDefault("server.data_path", "./data")
 	viper.SetDefault("auth.session_duration", "720h")
-	viper.SetDefault("bookdrop.path", "./bookdrop")
 	viper.SetDefault("metadata.auto_fetch_on_import", true)
 	viper.SetDefault("metadata.providers", []string{"google_books", "open_library", "bookbrainz", "library_of_congress", "wikidata", "internet_archive"})
 	viper.SetDefault("logging.level", "info")
@@ -185,13 +178,6 @@ func Load(configPath string) (*Config, error) {
 				// Just warn, don't fail - path might be read-only
 				fmt.Printf("Warning: library path %s does not exist or cannot be created\n", path)
 			}
-		}
-	}
-
-	// Ensure bookdrop directory exists
-	if config.Bookdrop.Path != "" {
-		if err := os.MkdirAll(config.Bookdrop.Path, 0755); err != nil {
-			fmt.Printf("Warning: bookdrop path %s cannot be created\n", config.Bookdrop.Path)
 		}
 	}
 
@@ -277,19 +263,6 @@ func (c *Config) GetBackupsPath() string {
 // GetBookCachePath returns the path to the book conversion cache directory
 func (c *Config) GetBookCachePath() string {
 	return filepath.Join(c.Server.DataPath, "book-cache")
-}
-
-// UpdateBookdropPath persists the configured bookdrop path to the active config file.
-func UpdateBookdropPath(path string) error {
-	configWriteMu.Lock()
-	defer configWriteMu.Unlock()
-	previous := viper.Get("bookdrop.path")
-	viper.Set("bookdrop.path", path)
-	if err := writeConfigAtomically(); err != nil {
-		viper.Set("bookdrop.path", previous)
-		return err
-	}
-	return nil
 }
 
 // UpdateDatabaseBackupConfig persists the scheduled database backup settings to the active config file.

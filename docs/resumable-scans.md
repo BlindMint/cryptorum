@@ -1,6 +1,6 @@
 # Scan and import recovery
 
-Library scans and initial, scheduled, watcher, and BookDrop imports share a persistent SQLite job queue. One worker processes jobs serially. Within each scan, two bounded preparation workers hash and prepare new metadata/covers; one writer rechecks matches and commits files in inventory order. Heavy archive/PDF/ebook/audio extraction is limited to one operation across the shared scanner, including metadata refreshes. File imports are explicitly partial and never reconcile missing files elsewhere in a library.
+Library scans and initial, scheduled, and watcher imports share a persistent SQLite job queue. One worker processes jobs serially. Within each scan, two bounded preparation workers hash and prepare new metadata/covers; one writer rechecks matches and commits files in inventory order. Heavy archive/PDF/ebook/audio extraction is limited to one operation across the shared scanner, including metadata refreshes. File imports are explicitly partial and never reconcile missing files elsewhere in a library.
 
 In Settings → Jobs:
 
@@ -23,7 +23,7 @@ These changes are not active until the new application starts. Do not restart a 
 
 Migration 31 adds checkpoints, restart recovery tracking, follow-up scan requests, and an indexing completion marker. It does not remove library records. Existing running scan jobs have no new checkpoints yet: after upgrade they inventory again and use existing file hashes, sizes, modification times, and metadata to skip completed work. An unfinished file may be retried; this is recovery of a scan pass rather than an exact continuation of its old displayed counters.
 
-Validation uses temporary databases and library files, including an abrupt subprocess exit, pause/resume, rollback injection, incomplete inventories, missing paths, changed timestamps, and BookDrop/watcher recovery. It does not restart the deployed container.
+Validation uses temporary databases and library files, including an abrupt subprocess exit, pause/resume, rollback injection, incomplete inventories, missing paths, changed timestamps, and watcher recovery. It does not restart the deployed container.
 
 ## Scan resource limits and timings
 

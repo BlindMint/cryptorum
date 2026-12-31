@@ -17,14 +17,13 @@ type Watcher struct {
 	db             *sql.DB
 	watcher        *fsnotify.Watcher
 	dataPath       string
-	bookdropPath   string
 	debounceTimers map[string]*time.Timer
 	mu             sync.Mutex
 	onFileAdded    func(path string)
 }
 
 // New creates a new file watcher
-func New(db *sql.DB, dataPath string, bookdropPath string, onFileAdded func(path string)) (*Watcher, error) {
+func New(db *sql.DB, dataPath string, onFileAdded func(path string)) (*Watcher, error) {
 	fsWatcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err
@@ -34,7 +33,6 @@ func New(db *sql.DB, dataPath string, bookdropPath string, onFileAdded func(path
 		db:             db,
 		watcher:        fsWatcher,
 		dataPath:       dataPath,
-		bookdropPath:   bookdropPath,
 		debounceTimers: make(map[string]*time.Timer),
 		onFileAdded:    onFileAdded,
 	}
@@ -48,13 +46,6 @@ func (w *Watcher) Start(libraryPaths []string) error {
 	for _, path := range libraryPaths {
 		if err := w.addWatch(path, false); err != nil {
 			slog.Warn("Skipping unavailable library watch path", "path", path, "error", err)
-		}
-	}
-
-	// Watch bookdrop path (create local bookdrop directory if configured and missing).
-	if w.bookdropPath != "" {
-		if err := w.addWatch(w.bookdropPath, true); err != nil {
-			slog.Error("Failed to watch bookdrop path", "path", w.bookdropPath, "error", err)
 		}
 	}
 
@@ -203,60 +194,11 @@ func (w *Watcher) scheduleFile(path string, isNew bool) {
 	w.mu.Unlock()
 }
 
-func isPathWithinDir(path, dir string) bool {
-	if strings.TrimSpace(dir) == "" {
-		return false
-	}
-	cleanPath := filepath.Clean(path)
-	cleanDir := filepath.Clean(dir)
-	if cleanPath == cleanDir {
-		return true
-	}
-	return strings.HasPrefix(cleanPath, cleanDir+string(filepath.Separator))
-}
-
 // processFile processes a file after debounce
-func (w *Watcher) processFile(path string, isNew bool) {
-	// Check if it's in the bookdrop directory using a path-separator boundary
-	if isPathWithinDir(path, w.bookdropPath) {
-		w.handleBookdropFile(path)
-		return
-	}
-
-	// It's a library file change
+func (w *Watcher) processFile(path string, _ bool) {
 	if w.onFileAdded != nil {
 		w.onFileAdded(path)
 	}
-}
-
-// handleBookdropFile handles a new file in the bookdrop directory
-func (w *Watcher) handleBookdropFile(path string) {
-	filename := filepath.Base(path)
-
-	// Check if already pending in bookdrop queue (allow re-dropping previously imported/rejected filenames)
-	var existingID int64
-	err := w.db.QueryRow(`
-		SELECT id FROM bookdrop_file WHERE path = ? AND status = 'pending'
-	`, path).Scan(&existingID)
-
-	if err == nil {
-		// Already in queue, skip
-		slog.Debug("Bookdrop file already in queue", "path", path)
-		return
-	}
-
-	// Add to bookdrop queue
-	_, err = w.db.Exec(`
-		INSERT INTO bookdrop_file (filename, path, status, added_at)
-		VALUES (?, ?, 'pending', ?)
-	`, filename, path, time.Now().Unix())
-
-	if err != nil {
-		slog.Error("Failed to add bookdrop file", "path", path, "error", err)
-		return
-	}
-
-	slog.Info("New file in bookdrop", "path", path)
 }
 
 // isProcessableFile checks if a file is a supported format

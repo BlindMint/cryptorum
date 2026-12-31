@@ -199,21 +199,6 @@ INSERT INTO notebook_entry (notebook_id, book_id, content, created_at) VALUES (?
 -- name: DeleteNotebookEntry :exec
 DELETE FROM notebook_entry WHERE id = ?;
 
--- name: GetBookdropFile :one
-SELECT * FROM bookdrop_file WHERE id = ?;
-
--- name: ListBookdropFiles :many
-SELECT * FROM bookdrop_file WHERE status = 'pending' ORDER BY added_at;
-
--- name: CreateBookdropFile :exec
-INSERT INTO bookdrop_file (filename, path, status, error, added_at) VALUES (?, ?, ?, ?, ?);
-
--- name: UpdateBookdropFileStatus :exec
-UPDATE bookdrop_file SET status = ?, error = ? WHERE id = ?;
-
--- name: DeleteBookdropFile :exec
-DELETE FROM bookdrop_file WHERE id = ?;
-
 -- name: GetAppSetting :one
 SELECT * FROM app_settings WHERE key = ?;
 

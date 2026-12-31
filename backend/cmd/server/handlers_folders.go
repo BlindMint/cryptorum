@@ -112,9 +112,6 @@ func approvedFolderRoots(r *http.Request) ([]folderbrowse.Root, []folderLibrary,
 		}
 	} else {
 		add("Books", "/books")
-		if appConfig != nil && filepath.IsAbs(appConfig.Bookdrop.Path) {
-			add("Bookdrop", appConfig.Bookdrop.Path)
-		}
 		for _, library := range libraries {
 			for _, p := range library.Paths {
 				add(strings.ReplaceAll(filepath.Base(filepath.Clean(p)), "_", " "), p)

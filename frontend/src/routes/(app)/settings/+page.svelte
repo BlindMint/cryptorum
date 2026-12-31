@@ -14,10 +14,10 @@ import OpdsPanel from './OpdsPanel.svelte';
 import RemovedBooksPanel from './RemovedBooksPanel.svelte';
 import LibraryModal from '$lib/components/LibraryModal.svelte';
 import { confirmBulkAction } from '$lib/utils/bulk-confirm';
+import { DEFAULT_AUDIO_LIBRARY_ICON, DEFAULT_LIBRARY_ICON, parseLibraryIcon } from '$lib/utils/library-icons';
 	
 	let settings = $state<any>({
 		libraries: [],
-		bookdrop: null,
 		metadata: {
 			providers: [],
 			auto_fetch_on_import: false
@@ -49,9 +49,9 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	let settingsTabIndicatorStyle = $state('opacity: 0; transform: translateX(0); width: 0;');
 	let settingsSaved = $state(false);
 	const globalComicSpreadFallbackOptions = [
-		{ value: 'right', label: 'Right side' },
-		{ value: 'left', label: 'Left side' },
-		{ value: 'disabled', label: 'Disabled' }
+		{ id: 'right', name: 'Right side' },
+		{ id: 'left', name: 'Left side' },
+		{ id: 'disabled', name: 'Disabled' }
 	];
 	let bookCoverSettings = $state({
 		preserve_full_cover: true,
@@ -61,6 +61,10 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 		smart_cropping: true,
 		comic_spread_fallback: 'right'
 	});
+	let savedBookCoverSettingsSnapshot = $state('');
+	let coverSettingsDirty = $derived(
+		savedBookCoverSettingsSnapshot !== '' && JSON.stringify(bookCoverSettings) !== savedBookCoverSettingsSnapshot
+	);
 	let coverSettingsSaved = $state(false);
 	let coverSettingsSaving = $state(false);
 	let coverRegenerating = $state(false);
@@ -70,10 +74,6 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 
 	let showLibraryModal = $state(false);
 	let editingLibrary = $state<any>(null);
-	let showDirectoryModal = $state(false);
-	let currentDirectory = $state('/');
-	let directoryContents = $state<any[]>([]);
-	let directoryLoading = $state(false);
 	let anyLibraryScanning = $derived(
 		!!settings.libraries?.some((library: any) => library.is_importing)
 	);
@@ -210,9 +210,6 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	let showRemoveBgModal = $state(false);
 	let bgToRemove = $state<number | null>(null);
 
-	let showBookdropModal = $state(false);
-	let bookdropPath = $state('');
-
 	$effect(() => {
 		return readerSettings.subscribe(s => {
 			localReaderSettings = JSON.parse(JSON.stringify(s));
@@ -309,25 +306,6 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 		isValidThemeColor(customThemeBgHexInput) &&
 		isValidThemeColor(customThemeBgRgb)
 	);
-
-	async function saveBookdropLocation() {
-		const path = bookdropPath.trim();
-		if (!path) return;
-		try {
-			const response = await fetch('/api/bookdrop', {
-				method: 'PUT',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ path })
-			});
-			if (response.ok) {
-				const data = await response.json();
-				settings = { ...settings, bookdrop: data.bookdrop };
-				showBookdropModal = false;
-			}
-		} catch (e) {
-			console.error('Failed to save bookdrop path:', e);
-		}
-	}
 
 	async function openLibraryModal(library: any = null) {
 		editingLibrary = null;
@@ -483,6 +461,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 			if (response.ok) {
 				const data = await response.json();
 				bookCoverSettings = data;
+				savedBookCoverSettingsSnapshot = JSON.stringify(data);
 				settings = { ...settings, book_covers: data };
 				coverSettingsSaved = true;
 				setTimeout(() => coverSettingsSaved = false, 2000);
@@ -495,6 +474,9 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	}
 
 	async function regenerateBookCovers(mode: 'all' | 'missing') {
+		if (mode === 'all' && !confirm('Regenerate covers for all books across every library? This may take a while.')) {
+			return;
+		}
 		coverRegenerating = true;
 		coverActionMessage = '';
 		const pendingJob = appActivity.startPendingJob({
@@ -506,7 +488,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 			const response = await fetch('/api/settings/book-covers/regenerate', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ mode, settings: bookCoverSettings })
+				body: JSON.stringify({ mode })
 			});
 			if (response.ok) {
 				const job = await response.json().catch(() => null);
@@ -549,7 +531,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 			const response = await fetch('/api/settings/book-covers/regenerate', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ mode, library_id: library.id, settings: bookCoverSettings })
+				body: JSON.stringify({ mode, library_id: library.id })
 			});
 			if (!response.ok) {
 				appActivity.failPendingJob(pendingJob, 'Unable to queue cover regeneration.');
@@ -572,56 +554,6 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 			coverRegenerating = false;
 			setTimeout(() => coverActionMessage = '', 4000);
 		}
-	}
-
-	async function openDirectoryModal() {
-		showDirectoryModal = true;
-		directoryLoading = true;
-		directoryContents = [];
-		try {
-			const response = await fetch('/api/directories?path=/books');
-			if (response.ok) {
-				await loadDirectoryContents('/books');
-			} else {
-				await loadDirectoryContents('/');
-			}
-		} catch (e) {
-			await loadDirectoryContents('/');
-		}
-	}
-
-	function closeDirectoryModal() {
-		showDirectoryModal = false;
-	}
-
-	async function loadDirectoryContents(path: string) {
-		currentDirectory = path;
-		directoryLoading = true;
-		directoryContents = [];
-		try {
-			const response = await fetch(`/api/directories?path=${encodeURIComponent(path)}`);
-			if (response.ok) {
-				directoryContents = await response.json();
-			} else {
-				directoryContents = [];
-			}
-		} catch (e) {
-			directoryContents = [];
-		} finally {
-			directoryLoading = false;
-		}
-	}
-
-	function selectDirectory(item: any) {
-		if (item.type === 'directory') {
-			loadDirectoryContents(item.path);
-		}
-	}
-
-	function addSelectedDirectory() {
-		const newPath = currentDirectory;
-		bookdropPath = newPath;
-		closeDirectoryModal();
 	}
 
 	async function deleteLibrary(library: any) {
@@ -651,7 +583,6 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 			}
 			const data = await res.json();
 			settings = data;
-			bookdropPath = settings.bookdrop?.path || '';
 			bookCoverSettings = {
 				preserve_full_cover: data.book_covers?.preserve_full_cover ?? true,
 				vertical_cropping: data.book_covers?.vertical_cropping ?? true,
@@ -660,6 +591,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 				smart_cropping: data.book_covers?.smart_cropping ?? true,
 				comic_spread_fallback: data.book_covers?.comic_spread_fallback ?? 'right'
 			};
+			savedBookCoverSettingsSnapshot = JSON.stringify(bookCoverSettings);
 			return data;
 		} catch (e) {
 			console.error('Failed to fetch settings:', e);
@@ -836,6 +768,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 		if (tab === 'users' || tab === 'admin') activeTab = 'system';
 		else if (tab === 'activity' || tab === 'jobs') activeTab = 'jobs';
 		else if (tab === 'metadata') window.location.replace('/library');
+		else if (tab === 'libraries') activeTab = 'general';
 		else if (tab === 'general' || tab === 'reader' || tab === 'appearance' || tab === 'opds' || tab === 'system') activeTab = tab;
 		else activeTab = 'general';
 	}
@@ -930,7 +863,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 			data-tab-active={activeTab === 'general'}
   			class="settings-tab-button px-3.5 py-2 text-sm font-medium transition-colors {activeTab === 'general' ? 'text-[var(--color-primary-500)]' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
   		>
-  			General
+  			Libraries
   		</button>
   		<button
   			onclick={() => setActiveTab('appearance')}
@@ -2010,56 +1943,63 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 		</div>
 
 	{:else if activeTab === 'general'}
-  		<div class="space-y-6">
-  			<!-- Libraries -->
+		<div class="space-y-6">
+			<!-- Libraries -->
 			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
 				<div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-surface-border)] px-5 py-3.5">
 					<div class="flex items-center space-x-3">
-						<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center">
+						<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center flex-shrink-0">
 							<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 14v3m4-3v3m4-3v3M3 21h18M3 10h18M3 7l9-4 9 4M4 10h16v11H4V10z"></path>
 							</svg>
 						</div>
 						<div class="min-w-0 space-y-0.5">
 							<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Libraries</h2>
-							<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Configure your book libraries</p>
-							<a href="/settings?tab=system#scheduled-tasks" onclick={async (event) => { event.preventDefault(); setActiveTab('system'); await tick(); document.getElementById('scheduled-tasks')?.scrollIntoView({ block: 'start' }); }} class="text-xs text-[var(--color-primary-400)] underline hover:text-[var(--color-primary-300)]">Configure automatic scans</a>
+							<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">
+								Configure library folders and scanning
+								<span class="mx-1.5 opacity-50">&middot;</span>
+								<a href="/settings?tab=system#scheduled-tasks" onclick={async (event) => { event.preventDefault(); setActiveTab('system'); await tick(); document.getElementById('scheduled-tasks')?.scrollIntoView({ block: 'start' }); }} class="text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)] hover:underline">Automatic scans</a>
+							</p>
 						</div>
 					</div>
 					<div class="flex w-full items-center gap-2 sm:w-auto">
 						<button
+							type="button"
 							onclick={triggerScan}
-							class="inline-flex h-10 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-sm font-medium text-[var(--color-surface-text-muted)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] disabled:cursor-not-allowed disabled:opacity-70 sm:flex-none"
+							class="inline-flex h-9 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 text-sm font-medium text-[var(--color-surface-text-muted)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] disabled:cursor-not-allowed disabled:opacity-70 sm:flex-none"
 							title={scanActive ? 'View activity' : 'Scan all libraries'}
 						>
 							<svg class="h-4 w-4 {scanActive ? 'animate-scan-spin text-[var(--color-primary-400)]' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
 							</svg>
-							<span>{scanActive ? 'View Activity' : 'Scan Libraries'}</span>
+							<span>{scanActive ? 'View Activity' : 'Scan All'}</span>
 						</button>
 						<button
+							type="button"
 							onclick={() => openLibraryModal()}
-							class="inline-flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg border border-[var(--color-surface-border)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] transition-colors"
-							title="Add Library"
+							class="accent-action inline-flex h-9 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 text-sm font-medium transition-colors sm:flex-none"
 						>
-							<svg class="w-4 h-4 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
 							</svg>
+							<span>Add Library</span>
 						</button>
 					</div>
 				</div>
-				<div class="p-5">
-					<label class="mb-5 flex items-center justify-between gap-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-4 transition-colors hover:border-[var(--color-primary-500)]/60">
-						<span>
-							<span class="block text-sm font-semibold text-[var(--color-surface-text)]">Protect existing metadata in all libraries</span>
-							<span class="mt-1 block max-w-3xl text-xs leading-5 text-[var(--color-surface-text-muted)]">
-								Prevent scans, refreshes, provider lookups, and cover regeneration from replacing current values. New books still receive their initial metadata, and fields directly edited by users remain protected when this is off.
+				<div class="p-5 space-y-4">
+					<label class="flex items-center justify-between gap-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-4 py-3 transition-colors hover:border-[var(--color-primary-500)]/60">
+						<span class="min-w-0">
+							<span class="flex flex-wrap items-center gap-2">
+								<span class="text-sm font-medium text-[var(--color-surface-text)]">Protect existing metadata in all libraries</span>
+								{#if settings.libraries?.length}
+									<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-primary-400)]">
+										{protectedLibraryCount}/{settings.libraries.length} protected
+									</span>
+								{/if}
 							</span>
-							{#if settings.libraries?.length}
-								<span class="mt-2 block text-xs font-medium text-[var(--color-primary-400)]">
-									{protectedLibraryCount} of {settings.libraries.length} libraries protected
-								</span>
-							{/if}
+							<span class="mt-0.5 block max-w-3xl text-xs leading-5 text-[var(--color-surface-text-muted)]">
+								Prevent scans, refreshes, provider lookups, and cover regeneration from replacing existing values. User-edited fields stay protected individually when off.
+							</span>
 						</span>
 						<input
 							bind:this={globalMetadataProtectionCheckbox}
@@ -2072,87 +2012,118 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 						/>
 					</label>
 					{#if globalMetadataProtectionMessage}
-						<p class="mb-5 text-xs text-[var(--color-surface-text-muted)]">{globalMetadataProtectionMessage}</p>
+						<p class="text-xs text-[var(--color-surface-text-muted)]">{globalMetadataProtectionMessage}</p>
 					{/if}
 					{#if settings.libraries && settings.libraries.length > 0}
-						<div class="space-y-4">
-							{#each settings.libraries as lib}
-								<div class="bg-[var(--color-surface-overlay)] rounded-lg p-4 border transition-colors {isLibraryScanActive(lib) ? 'border-[var(--color-primary-500)]/70' : 'border-[var(--color-surface-border)]'}">
-									<div class="flex items-center justify-between mb-3">
-										<div class="flex items-center space-x-3">
+						<div class="divide-y divide-[var(--color-surface-border)] overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]">
+							{#each settings.libraries as lib (lib.id)}
+								{@const parsedIcon = parseLibraryIcon(lib.icon || (lib.media_scope === 'audio' ? DEFAULT_AUDIO_LIBRARY_ICON : DEFAULT_LIBRARY_ICON))}
+								{@const cleanPaths = (lib.paths || []).filter((p: string) => p.trim())}
+								{@const itemCount = lib.book_count ?? 0}
+								<div class="flex flex-col gap-2.5 px-4 py-3 transition-colors sm:flex-row sm:items-center sm:justify-between {isLibraryScanActive(lib) ? 'bg-[var(--color-primary-500)]/5' : 'hover:bg-[var(--color-surface-overlay)]/60'}">
+									<div class="flex min-w-0 flex-1 items-start gap-3">
+										<div class="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] text-[var(--color-primary-400)]">
 											{#if isLibraryScanActive(lib)}
-												<svg class="w-5 h-5 animate-scan-spin text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+												<svg class="h-4 w-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
 												</svg>
+											{:else if parsedIcon?.svg}
+												<div class="settings-library-icon h-4 w-4">
+													{@html parsedIcon.svg}
+												</div>
 											{:else}
-												<svg class="w-5 h-5 text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+												<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
 												</svg>
 											{/if}
-											<h3 class="font-medium text-[var(--color-surface-text)]">{lib.name}</h3>
-											{#if isLibraryScanRunning(lib)}
-												<span class="passive-status-indicator">Scanning</span>
-											{:else if isLibraryScanQueued(lib)}
-												<span class="rounded-full bg-[var(--color-surface-base)] px-2 py-0.5 text-xs font-semibold text-[var(--color-surface-text-muted)]">Queued</span>
+										</div>
+										<div class="min-w-0 flex-1">
+											<div class="flex flex-wrap items-center gap-1.5">
+												<h3 class="truncate text-sm font-semibold text-[var(--color-surface-text)]">{lib.name}</h3>
+												<span class="rounded-full bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--color-surface-text-muted)]">
+													{itemCount.toLocaleString()} {lib.media_scope === 'audio' ? (itemCount === 1 ? 'item' : 'items') : (itemCount === 1 ? 'book' : 'books')}
+												</span>
+												{#if lib.media_scope === 'audio'}
+													<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Audio</span>
+												{/if}
+												{#if lib.metadata_protection_enabled}
+													<span class="rounded-full border border-[var(--color-primary-500)]/30 bg-[var(--color-primary-500)]/10 px-1.5 py-0.5 text-[11px] text-[var(--color-primary-400)]">Protected</span>
+												{/if}
+												{#if lib.exclude_from_suggestions}
+													<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Hidden</span>
+												{/if}
+												{#if isLibraryScanRunning(lib)}
+													<span class="passive-status-indicator">Scanning</span>
+												{:else if isLibraryScanQueued(lib)}
+													<span class="rounded-full bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-surface-text-muted)]">Queued</span>
+												{/if}
+											</div>
+											{#if cleanPaths.length > 0}
+												<div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--color-surface-text-muted)]">
+													{#each cleanPaths as path}
+														<span class="inline-flex min-w-0 max-w-full items-center gap-1">
+															<svg class="h-3.5 w-3.5 flex-shrink-0 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+																<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
+															</svg>
+															<span class="truncate font-mono">{path}</span>
+														</span>
+													{/each}
+												</div>
 											{/if}
 										</div>
-										<div class="flex items-center space-x-2">
-											<button
-												onclick={() => scanLibrary(lib)}
-												disabled={isLibraryScanActive(lib)}
-												class="p-1.5 rounded text-[var(--color-surface-text-muted)] hover:text-[var(--color-primary-500)] hover:bg-[var(--color-surface-overlay)] transition-colors disabled:cursor-not-allowed disabled:opacity-70"
-												title="Scan Library"
-											>
-												<svg class="w-4 h-4 {isLibraryScanActive(lib) ? 'animate-scan-spin text-[var(--color-primary-400)]' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									</div>
+									<div class="flex items-center justify-end gap-1 sm:flex-shrink-0">
+										<button
+											type="button"
+											onclick={() => scanLibrary(lib)}
+											disabled={isLibraryScanActive(lib)}
+											class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-primary-400)] disabled:cursor-not-allowed disabled:opacity-60"
+											title="Scan Library"
+											aria-label="Scan {lib.name}"
+										>
+											<svg class="w-4 h-4 {isLibraryScanActive(lib) ? 'animate-scan-spin text-[var(--color-primary-400)]' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+											</svg>
+										</button>
+										<button
+											type="button"
+											onclick={() => openLibraryModal(lib)}
+											class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
+											title="Edit Library"
+											aria-label="Edit {lib.name}"
+										>
+											<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
+											</svg>
+										</button>
+										<button
+											type="button"
+											onclick={() => deleteLibrary(lib)}
+											disabled={deletingLibraryId === lib.id}
+											class="rounded-md p-1.5 text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:opacity-50"
+											title="Delete Library"
+											aria-label="Delete {lib.name}"
+										>
+											{#if deletingLibraryId === lib.id}
+												<svg class="w-4 h-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
 												</svg>
-											</button>
-											<button
-												onclick={() => openLibraryModal(lib)}
-												class="p-1.5 rounded text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)] transition-colors"
-												title="Edit Library"
-											>
+											{:else}
 												<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
+													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
 												</svg>
-											</button>
-											<button
-												onclick={() => deleteLibrary(lib)}
-												disabled={deletingLibraryId === lib.id}
-												class="p-1.5 rounded text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors disabled:opacity-50"
-												title="Delete Library"
-											>
-												{#if deletingLibraryId === lib.id}
-													<svg class="w-4 h-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-													</svg>
-												{:else}
-													<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
-													</svg>
-												{/if}
-											</button>
-										</div>
-									</div>
-									<div class="ml-8 space-y-2">
-										{#each lib.paths.filter((p: string) => p.trim()) as path}
-											<div class="flex items-center space-x-2 text-sm text-[var(--color-surface-text-muted)]">
-												<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
-												</svg>
-												<span class="font-mono text-[var(--color-surface-text)]">{path}</span>
-											</div>
-										{/each}
+											{/if}
+										</button>
 									</div>
 								</div>
 							{/each}
 						</div>
 					{:else}
-						<div class="text-center py-8">
-							<svg class="w-12 h-12 text-[var(--color-primary-400)] mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<div class="rounded-lg border border-dashed border-[var(--color-surface-border)] py-8 text-center">
+							<svg class="w-10 h-10 text-[var(--color-primary-400)] mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
 							</svg>
-							<p class="text-[var(--color-surface-text-muted)]">No libraries configured</p>
+							<p class="text-sm text-[var(--color-surface-text-muted)]">No libraries configured</p>
 						</div>
 					{/if}
 				</div>
@@ -2164,139 +2135,81 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 				onScanLibraries={triggerScan}
 			/>
 
-			<!-- BookDrop -->
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)] flex items-center space-x-3">
-					<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center">
-						<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path>
-						</svg>
-					</div>
-					<div class="min-w-0 flex-1 space-y-0.5">
-						<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">BookDrop</h2>
-						<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Auto-import folder for dropped books</p>
-					</div>
-					<button
-						onclick={() => { bookdropPath = settings.bookdrop?.path || ''; showBookdropModal = true; }}
-						class="p-2 rounded-lg border border-[var(--color-surface-border)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] transition-colors"
-						title="Add Bookdrop Location"
-					>
-						<svg class="w-4 h-4 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path>
-						</svg>
-					</button>
-				</div>
-				<div class="p-5">
-					{#if settings.bookdrop}
-						<div class="flex items-center justify-between">
-							<div class="flex items-center space-x-3 text-[var(--color-surface-text)]">
-								<svg class="w-5 h-5 text-[var(--color-surface-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
-								</svg>
-								<span class="font-mono text-[var(--color-surface-text)]">{settings.bookdrop.path}</span>
-							</div>
-							<span class="text-xs px-2 py-1 rounded bg-[var(--color-surface-700)] text-[var(--color-surface-text-muted)]">Active</span>
-						</div>
-						<p class="text-sm text-[var(--color-surface-text-muted)] mt-3">Drop files here to automatically import them into your library.</p>
-					{:else}
-						<div class="flex items-center justify-between">
-							<p class="text-[var(--color-surface-text-muted)]">BookDrop is not configured</p>
-							<span class="text-xs px-2 py-1 rounded bg-red-500/20 text-red-400">Inactive</span>
-						</div>
-					{/if}
-				</div>
-			</div>
-
 			<!-- Book Covers -->
 			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
 				<div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-surface-border)] px-5 py-3.5">
 					<div class="flex items-center space-x-3">
-						<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center">
+						<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center flex-shrink-0">
 							<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 20l9-5-9-5-9 5 9 5zm0-10l9-5-9-5-9 5 9 5z"></path>
 							</svg>
 						</div>
 						<div class="min-w-0 space-y-0.5">
 							<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">Book Covers</h2>
-							<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Regenerate and fit stored book covers</p>
+							<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Configure cover framing and regenerate stored thumbnails</p>
 						</div>
-					</div>
-					<div class="grid w-full grid-cols-1 gap-2 sm:w-auto sm:grid-cols-2">
-						<button
-							onclick={() => regenerateBookCovers('missing')}
-							disabled={coverRegenerating}
-							class="h-10 whitespace-nowrap px-3 py-2 rounded-lg border border-[var(--color-surface-border)] text-sm text-[var(--color-surface-text)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] transition-colors disabled:opacity-50"
-							>
-								Regenerate Missing
-							</button>
-							<button
-								onclick={() => regenerateBookCovers('all')}
-								disabled={coverRegenerating}
-								class="accent-action h-10 whitespace-nowrap rounded-lg px-3 py-2 text-sm transition-colors"
-							>
-								{coverRegenerating ? 'Starting...' : 'Regenerate All'}
-							</button>
 					</div>
 				</div>
-				<div class="p-5 space-y-5">
-					<div class="settings-subsection">
-						<div class="settings-toggle-row settings-toggle-row-description">
-							<div>
-								<div class="text-sm font-medium text-[var(--color-surface-text)]">Preserve Full Cover Art</div>
-								<div class="text-xs text-[var(--color-surface-text-muted)]">Fit the entire cover into a filled frame without trimming.</div>
-							</div>
-							<input
-								type="checkbox"
-								checked={bookCoverSettings.preserve_full_cover}
-								onchange={(e) => updateBookCoverSetting('preserve_full_cover', e.currentTarget.checked)}
-								class="settings-switch"
-							>
+				<div class="p-5 space-y-4">
+					<label class="settings-toggle-row settings-toggle-row-description">
+						<span>
+							<span class="block text-sm font-medium text-[var(--color-surface-text)]">Preserve Full Cover Art</span>
+							<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Fit the entire cover into a filled frame without trimming edges.</span>
+						</span>
+						<input
+							type="checkbox"
+							checked={bookCoverSettings.preserve_full_cover}
+							onchange={(e) => updateBookCoverSetting('preserve_full_cover', e.currentTarget.checked)}
+							class="settings-switch"
+						>
+					</label>
+
+					<div class="flex flex-col gap-3 border-t border-[var(--color-surface-border)] pt-4 sm:flex-row sm:items-center sm:justify-between">
+						<div class="min-w-0">
+							<div class="text-sm font-medium text-[var(--color-surface-text)]">Wide Comic Spread Fallback</div>
+							<p class="mt-0.5 text-xs text-[var(--color-surface-text-muted)]">Used when a comic's first page is a double-page spread. Override per library in Edit Library.</p>
 						</div>
-						<div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
-							<div>
-								<label for="comic-spread-fallback-global" class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Wide Comic Fallback Cover</label>
-								<select
-									id="comic-spread-fallback-global"
-									value={bookCoverSettings.comic_spread_fallback}
-									onchange={(e) => updateBookCoverSetting('comic_spread_fallback', e.currentTarget.value)}
-									class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-3 py-2 text-sm text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-								>
-									{#each globalComicSpreadFallbackOptions as option}
-										<option value={option.value}>{option.label}</option>
-									{/each}
-								</select>
-							</div>
+						<div class="sm:w-64 sm:flex-shrink-0">
+							<ChoiceChips
+								label="Wide Comic Spread Fallback"
+								value={bookCoverSettings.comic_spread_fallback}
+								options={globalComicSpreadFallbackOptions}
+								onchange={(value) => updateBookCoverSetting('comic_spread_fallback', value)}
+							/>
 						</div>
-						{#if !bookCoverSettings.preserve_full_cover}
-							<div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
-								<div class="settings-toggle-row settings-toggle-row-description">
-									<div>
-										<div class="text-sm font-medium text-[var(--color-surface-text)]">Vertical Cover Cropping</div>
-										<div class="text-xs text-[var(--color-surface-text-muted)]">Crop very tall covers from the top</div>
-									</div>
+					</div>
+
+					{#if !bookCoverSettings.preserve_full_cover}
+						<div class="space-y-4 border-t border-[var(--color-surface-border)] pt-4">
+							<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+								<label class="settings-toggle-row settings-toggle-row-description">
+									<span>
+										<span class="block text-sm font-medium text-[var(--color-surface-text)]">Vertical Cover Cropping</span>
+										<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Crop very tall covers from the top</span>
+									</span>
 									<input
 										type="checkbox"
 										checked={bookCoverSettings.vertical_cropping}
 										onchange={(e) => updateBookCoverSetting('vertical_cropping', e.currentTarget.checked)}
 										class="settings-switch"
 									>
-								</div>
-								<div class="settings-toggle-row settings-toggle-row-description">
-									<div>
-										<div class="text-sm font-medium text-[var(--color-surface-text)]">Horizontal Cover Cropping</div>
-										<div class="text-xs text-[var(--color-surface-text-muted)]">Crop very wide covers from the left</div>
-									</div>
+								</label>
+								<label class="settings-toggle-row settings-toggle-row-description">
+									<span>
+										<span class="block text-sm font-medium text-[var(--color-surface-text)]">Horizontal Cover Cropping</span>
+										<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Crop very wide covers from the left</span>
+									</span>
 									<input
 										type="checkbox"
 										checked={bookCoverSettings.horizontal_cropping}
 										onchange={(e) => updateBookCoverSetting('horizontal_cropping', e.currentTarget.checked)}
 										class="settings-switch"
 									>
-								</div>
+								</label>
 							</div>
-							<div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+							<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
 								<div>
-									<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Aspect Ratio Threshold</div>
+									<div class="mb-2 text-sm font-medium text-[var(--color-surface-text)]">Aspect Ratio Threshold</div>
 									<div class="flex items-center gap-3">
 										<input
 											type="range"
@@ -2305,7 +2218,7 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 											step="0.05"
 											value={bookCoverSettings.aspect_ratio_threshold}
 											oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
-											class="flex-1 h-2 bg-[var(--color-surface-700)] rounded-lg appearance-none cursor-pointer"
+											class="h-2 flex-1 cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
 										>
 										<input
 											type="number"
@@ -2314,72 +2227,58 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 											step="0.05"
 											value={bookCoverSettings.aspect_ratio_threshold}
 											oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
-											class="w-24 px-3 py-2 rounded-lg bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] font-mono"
+											class="w-24 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-1.5 font-mono text-sm text-[var(--color-surface-text)]"
 										>
 									</div>
 								</div>
-								<div class="settings-toggle-row settings-toggle-row-description">
-									<div>
-										<div class="text-sm font-medium text-[var(--color-surface-text)]">Smart Cropping</div>
-										<div class="text-xs text-[var(--color-surface-text-muted)]">Skip uniform margins when cropping</div>
-									</div>
+								<label class="settings-toggle-row settings-toggle-row-description">
+									<span>
+										<span class="block text-sm font-medium text-[var(--color-surface-text)]">Smart Cropping</span>
+										<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Skip uniform margins when cropping</span>
+									</span>
 									<input
 										type="checkbox"
 										checked={bookCoverSettings.smart_cropping}
 										onchange={(e) => updateBookCoverSetting('smart_cropping', e.currentTarget.checked)}
 										class="settings-switch"
 									>
-								</div>
+								</label>
 							</div>
+						</div>
+					{/if}
+				</div>
+				<div class="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/40 px-5 py-3.5">
+					<div class="flex flex-wrap items-center gap-2">
+						<button
+							type="button"
+							onclick={() => regenerateBookCovers('missing')}
+							disabled={coverRegenerating}
+							class="h-9 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 text-sm font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] disabled:opacity-50"
+						>
+							Regenerate Missing
+						</button>
+						<button
+							type="button"
+							onclick={() => regenerateBookCovers('all')}
+							disabled={coverRegenerating}
+							class="h-9 whitespace-nowrap rounded-lg border border-[var(--color-surface-border)] px-3 text-sm font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] disabled:opacity-50"
+						>
+							{coverRegenerating ? 'Starting...' : 'Regenerate All'}
+						</button>
+						{#if coverActionMessage}
+							<span class="text-xs text-[var(--color-primary-400)]">{coverActionMessage}</span>
+						{:else if coverSettingsDirty}
+							<span class="text-xs text-[var(--color-surface-text-muted)]">Save settings before regenerating to apply changes.</span>
 						{/if}
 					</div>
-					<div class="flex items-center justify-between gap-3">
-						<p class="text-sm text-[var(--color-surface-text-muted)]">
-							{#if coverActionMessage}
-								{coverActionMessage}
-							{:else}
-								Stored covers are regenerated from embedded image data where available.
-							{/if}
-							</p>
-							<button
-								onclick={saveBookCoverSettings}
-								disabled={coverSettingsSaving}
-								class="accent-action rounded-lg px-4 py-2 transition-colors"
-							>
-								{coverSettingsSaved ? 'Saved' : coverSettingsSaving ? 'Saving...' : 'Save Cover Settings'}
-							</button>
-					</div>
-				</div>
-			</div>
-
-			<!-- About -->
-			<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] overflow-hidden">
-				<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)] flex items-center space-x-3">
-					<div class="w-10 h-10 rounded-lg bg-[var(--color-primary-500)]/20 flex items-center justify-center">
-						<svg class="w-5 h-5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-						</svg>
-					</div>
-					<div class="min-w-0 space-y-0.5">
-						<h2 class="text-lg font-semibold leading-6 text-[var(--color-surface-text)]">About Cryptorum</h2>
-						<p class="text-sm leading-5 text-[var(--color-surface-text-muted)]">Version and system information</p>
-					</div>
-				</div>
-				<div class="p-5">
-					<p class="text-[var(--color-surface-text)] mb-4">
-						Cryptorum is a personal digital library application designed for single-user self-hosting.
-					</p>
-					<div class="flex flex-wrap items-center gap-2 text-sm text-[var(--color-surface-500)]">
-						<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--color-surface-overlay)] text-[var(--color-surface-text)] border border-[var(--color-surface-border)]">
-							Go Backend
-						</span>
-						<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--color-surface-overlay)] text-[var(--color-surface-text)] border border-[var(--color-surface-border)]">
-							SvelteKit Frontend
-						</span>
-						<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--color-surface-overlay)] text-[var(--color-surface-text)] border border-[var(--color-surface-border)]">
-							SQLite Database
-						</span>
-					</div>
+					<button
+						type="button"
+						onclick={saveBookCoverSettings}
+						disabled={coverSettingsSaving || (!coverSettingsDirty && !coverSettingsSaved)}
+						class="accent-action h-9 whitespace-nowrap rounded-lg px-4 text-sm font-medium transition-colors"
+					>
+						{coverSettingsSaved ? 'Saved' : coverSettingsSaving ? 'Saving...' : 'Save Cover Settings'}
+					</button>
 				</div>
 			</div>
 		</div>
@@ -2453,63 +2352,13 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 		transition: transform 160ms ease-out, width 160ms ease-out, opacity 120ms ease-out;
 	}
 
+	.settings-library-icon :global(svg) {
+		display: block;
+		width: 100%;
+		height: 100%;
+		overflow: visible;
+	}
 </style>
-
-<!-- Bookdrop Modal -->
-{#if showBookdropModal}
-		<div class="fixed inset-0 z-[110] flex items-center justify-center p-4">
-		<button
-			type="button"
-			class="absolute inset-0 bg-black/60"
-			aria-label="Close bookdrop modal"
-			onclick={() => showBookdropModal = false}
-		></button>
-		<div class="relative z-10 bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] w-full max-w-2xl overflow-hidden shadow-2xl">
-			<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)]">
-				<h3 class="text-lg font-semibold text-[var(--color-surface-text)]">Add Bookdrop Location</h3>
-				<p class="text-sm text-[var(--color-surface-text-muted)] mt-1">Choose the folder where dropped books should be watched for import.</p>
-			</div>
-			<div class="p-5 space-y-4">
-				<div>
-					<div class="block text-sm font-medium text-[var(--color-surface-text)] mb-2">Path</div>
-					<div class="flex items-center gap-2">
-						<input
-							type="text"
-							bind:value={bookdropPath}
-							placeholder="/path/to/bookdrop"
-							class="flex-1 px-3 py-2 rounded-lg bg-[var(--color-surface-base)] border border-[var(--color-surface-border)] text-[var(--color-surface-text)] placeholder-[var(--color-surface-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-						>
-						<button
-							onclick={openDirectoryModal}
-							class="px-3 py-2 rounded-lg border border-[var(--color-surface-border)] text-[var(--color-surface-text)] hover:border-[var(--color-primary-500)] hover:bg-[var(--color-surface-base)] transition-colors"
-						>
-							Folder
-						</button>
-					</div>
-				</div>
-				<div class="flex items-center justify-between text-sm text-[var(--color-surface-text-muted)]">
-					<span>Paths are persisted into `config.yaml`.</span>
-					<span class="font-mono">{bookdropPath || 'No path selected'}</span>
-				</div>
-			</div>
-			<div class="px-6 py-4 border-t border-[var(--color-surface-border)] flex justify-end space-x-3">
-				<button
-					onclick={() => showBookdropModal = false}
-					class="px-4 py-2 rounded-lg text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)] transition-colors"
-				>
-					Cancel
-				</button>
-				<button
-					onclick={saveBookdropLocation}
-					disabled={!bookdropPath.trim()}
-					class="accent-action rounded-lg px-4 py-2 font-medium transition-colors"
-				>
-					Save Location
-				</button>
-			</div>
-		</div>
-	</div>
-{/if}
 
 <!-- Custom Theme Modal -->
 {#if showCustomThemeEditor}
@@ -2640,69 +2489,3 @@ import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	onRegenerateCovers={(library, mode) => regenerateLibraryCovers(library, mode)}
 	onMetadataProtectionChanged={handleLibraryMetadataProtectionChanged}
 />
-
-<!-- Directory Selection Modal -->
-{#if showDirectoryModal}
-	<div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-		<div class="bg-[var(--color-surface-overlay)] rounded-lg border border-[var(--color-surface-border)] w-full max-w-lg max-h-[80vh] flex flex-col overflow-hidden">
-			<div class="px-5 py-3.5 border-b border-[var(--color-surface-border)] flex-shrink-0">
-				<h3 class="text-lg font-semibold text-[var(--color-surface-text)]">
-					Select Directory
-				</h3>
-				<p class="text-sm text-[var(--color-surface-text-muted)] mt-1">
-					Current: <span class="font-mono">{currentDirectory}</span>
-				</p>
-			</div>
-			<div class="p-6 overflow-y-auto custom-scrollbar flex-1 min-h-0">
-				{#if directoryLoading}
-					<div class="flex items-center justify-center py-8">
-						<div class="h-8 w-8 animate-spin rounded-full border-b-2 border-[var(--color-primary-500)]"></div>
-					</div>
-				{:else if directoryContents.length === 0}
-					<div class="text-center py-8">
-						<svg class="w-8 h-8 text-[var(--color-surface-text-muted)] mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
-						</svg>
-						<p class="text-[var(--color-surface-text-muted)]">No contents available</p>
-					</div>
-				{:else}
-					<div class="space-y-1">
-						{#each directoryContents as item}
-							<button
-								onclick={() => selectDirectory(item)}
-								class="w-full flex items-center space-x-3 px-3 py-2 rounded-lg text-left hover:bg-[var(--color-surface-base)] transition-colors {item.type === 'directory' ? 'cursor-pointer' : 'cursor-default'}"
-								disabled={item.type !== 'directory'}
-							>
-								{#if item.type === 'directory'}
-									<svg class="w-5 h-5 text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
-									</svg>
-								{:else}
-									<svg class="w-5 h-5 text-[var(--color-surface-text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
-									</svg>
-								{/if}
-								<span class="text-[var(--color-surface-text)]">{item.name}</span>
-							</button>
-						{/each}
-					</div>
-				{/if}
-			</div>
-			<div class="px-6 py-4 border-t border-[var(--color-surface-border)] flex justify-end space-x-3 flex-shrink-0">
-				<button
-					onclick={closeDirectoryModal}
-					class="px-4 py-2 rounded-lg text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)] transition-colors"
-				>
-					Cancel
-				</button>
-				<button
-					onclick={addSelectedDirectory}
-					disabled={!currentDirectory || currentDirectory === '/'}
-					class="accent-action rounded-lg px-4 py-2 font-medium transition-colors"
-				>
-					Select Directory
-				</button>
-			</div>
-		</div>
-	</div>
-{/if}

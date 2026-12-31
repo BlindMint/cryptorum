@@ -70,9 +70,9 @@ func changeScanJobState(w http.ResponseWriter, r *http.Request, action string) {
 
 // File imports have their own dedupe key and never perform missing-file reconciliation.
 // They run in the same serial worker as full scans.
-func queueFileImport(libraryID int64, path string, bookdropID int64) (int64, error) {
-	payload, _ := json.Marshal(map[string]any{"library_id": libraryID, "paths": []string{path}, "partial": true, "bookdrop_id": bookdropID})
-	key := fmt.Sprintf("library_scan:file:%d:%s:%d", libraryID, path, bookdropID)
+func queueFileImport(libraryID int64, path string) (int64, error) {
+	payload, _ := json.Marshal(map[string]any{"library_id": libraryID, "paths": []string{path}, "partial": true})
+	key := fmt.Sprintf("library_scan:file:%d:%s", libraryID, path)
 	tx, err := appDB.Begin()
 	if err != nil {
 		return 0, err

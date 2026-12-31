@@ -124,24 +124,18 @@ func TestShutdownCheckpointsWithoutCancellingJob(t *testing.T) {
 	}
 }
 
-func TestFileImportDoesNotReconcileAndBookdropWaitsForSuccess(t *testing.T) {
+func TestFileImportDoesNotReconcileUnrelatedBooks(t *testing.T) {
 	setupScanJobTest(t)
 	root := t.TempDir()
 	gone := filepath.Join(root, "gone.txt")
 	insertCombineTestBook(t, 10, 1, "Existing", gone, "txt")
 	path := filepath.Join(root, "drop.txt")
-	mustExec(t, `INSERT INTO bookdrop_file(id,filename,path,status,added_at) VALUES(1,'drop.txt',?,'pending',1)`, path)
-	id, err := queueFileImport(1, path, 1)
+	id, err := queueFileImport(1, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	scanShutdown.Store(false)
 	processLibraryScanJob(id, 1, "Main", []string{path}, "Import")
-	var status string
-	appDB.QueryRow(`SELECT status FROM bookdrop_file WHERE id=1`).Scan(&status)
-	if status == "imported" {
-		t.Fatal("failed import marked imported")
-	}
 	if err := os.WriteFile(path, []byte("new file"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -152,10 +146,6 @@ func TestFileImportDoesNotReconcileAndBookdropWaitsForSuccess(t *testing.T) {
 	}
 	scanShutdown.Store(false)
 	processLibraryScanJob(id, 1, "Main", []string{path}, "Import")
-	appDB.QueryRow(`SELECT status FROM bookdrop_file WHERE id=1`).Scan(&status)
-	if status != "imported" {
-		t.Fatal(status)
-	}
 	var missing bool
 	appDB.QueryRow(`SELECT missing_at IS NOT NULL FROM book_file WHERE id=10`).Scan(&missing)
 	if missing {
@@ -177,11 +167,11 @@ func TestWatcherEventsDuringImportRequestFollowupPass(t *testing.T) {
 	if err := os.WriteFile(path, []byte("content"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	first, err := queueFileImport(1, path, 0)
+	first, err := queueFileImport(1, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := queueFileImport(1, path, 0)
+	second, err := queueFileImport(1, path)
 	if err != nil || first != second {
 		t.Fatalf("event dedupe %d %d %v", first, second, err)
 	}

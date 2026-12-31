@@ -24,7 +24,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"cryptorum/internal/auth"
-	"cryptorum/internal/config"
 	"cryptorum/internal/coverprefs"
 	"cryptorum/internal/db"
 	"cryptorum/internal/folderbrowse"
@@ -552,15 +551,10 @@ func initRoutes(r *chi.Mux) {
 		r.Get("/settings/tasks", getTaskSchedulesHandler)
 		r.Put("/settings/tasks/{task}", updateTaskScheduleHandler)
 		r.Post("/settings/tasks/{task}/run", runScheduledTaskHandler)
-		r.Put("/bookdrop", updateBookdropHandler)
+		r.Get("/settings/system-info", getSystemInfoHandler)
 
 		// Directory browsing
 		r.Get("/directories", getDirectoriesHandler)
-
-		// BookDrop
-		r.Get("/bookdrop", getBookdropFilesHandler)
-		r.Post("/bookdrop/{id}/import", importBookdropFileHandler)
-		r.Delete("/bookdrop/{id}", deleteBookdropFileHandler)
 
 		// SSE
 		r.Get("/events", handleSSEHandler)
@@ -1689,7 +1683,6 @@ func deleteBookInTx(tx *sql.Tx, bookID int64) (string, error) {
 		"DELETE FROM reading_session WHERE book_id = ?",
 		"DELETE FROM reading_progress WHERE book_id = ?",
 		"DELETE FROM notebook_entry WHERE book_id = ?",
-		"DELETE FROM bookdrop_file WHERE id IN (SELECT id FROM bookdrop_file WHERE path IN (SELECT path FROM book_file WHERE book_id = ?))",
 		"DELETE FROM book_metadata WHERE book_id = ?",
 		"DELETE FROM book_file WHERE book_id = ?",
 		"DELETE FROM book WHERE id = ?",
@@ -2887,8 +2880,7 @@ func processLibraryScanJob(jobID, libraryID int64, libraryName string, paths []s
 		return
 	}
 	var options struct {
-		Partial    bool  `json:"partial"`
-		BookdropID int64 `json:"bookdrop_id"`
+		Partial bool `json:"partial"`
 	}
 	if err := json.Unmarshal([]byte(payloadRaw), &options); err != nil {
 		return
@@ -3047,10 +3039,6 @@ func processLibraryScanJob(jobID, libraryID int64, libraryName string, paths []s
 			"/settings?tab=jobs",
 		)
 		return
-	}
-
-	if options.BookdropID > 0 {
-		_, _ = appDB.Exec(`UPDATE bookdrop_file SET status='imported' WHERE id=?`, options.BookdropID)
 	}
 
 	resultPayload := buildResultPayload(lastProgress, true)
@@ -4280,15 +4268,18 @@ func getSettingsHandler(w http.ResponseWriter, r *http.Request) {
 		SELECT l.id, l.name, COALESCE(l.icon, '') as icon,
 		       COALESCE(l.exclude_from_suggestions, 0) as exclude_from_suggestions,
 		       COALESCE(l.comic_spread_fallback, 'inherit') as comic_spread_fallback,
+		       COALESCE(l.audio_default_category, 'audiobook') as audio_default_category,
+		       COALESCE(l.media_scope, 'mixed') as media_scope,
 		       COALESCE(l.metadata_protection_enabled, 0) as metadata_protection_enabled,
+		       COALESCE(l.sort_order, 0) as sort_order,
 		       COUNT(DISTINCT CASE WHEN bf.id IS NOT NULL AND `+bookCatalogAudioVisibilitySQL+` THEN b.id END) as book_count
 		FROM library l
 		LEFT JOIN book b ON l.id = b.library_id
 		LEFT JOIN book_file bf ON bf.book_id = b.id AND bf.missing_at IS NULL
 		WHERE `+ownerClause+`
 		GROUP BY l.id, l.name, l.icon, l.exclude_from_suggestions, l.comic_spread_fallback,
-		         l.metadata_protection_enabled
-		ORDER BY l.name
+		         l.audio_default_category, l.media_scope, l.metadata_protection_enabled, l.sort_order
+		ORDER BY CASE WHEN COALESCE(l.sort_order, 0) = 0 THEN 1 ELSE 0 END, l.sort_order, l.name COLLATE NOCASE
 	`, ownerArgs...)
 	if err != nil {
 		errorResponse(w, http.StatusInternalServerError, "Failed to fetch libraries")
@@ -4302,7 +4293,10 @@ func getSettingsHandler(w http.ResponseWriter, r *http.Request) {
 		Icon                   string   `json:"icon"`
 		ExcludeFromSuggestions bool     `json:"exclude_from_suggestions"`
 		ComicSpreadFallback    string   `json:"comic_spread_fallback"`
+		AudioDefaultCategory   string   `json:"audio_default_category"`
+		MediaScope             string   `json:"media_scope"`
 		MetadataProtection     bool     `json:"metadata_protection_enabled"`
+		SortOrder              int64    `json:"sort_order"`
 		BookCount              int64    `json:"book_count"`
 		Paths                  []string `json:"paths"`
 		IsImporting            bool     `json:"is_importing"`
@@ -4319,7 +4313,10 @@ func getSettingsHandler(w http.ResponseWriter, r *http.Request) {
 			&lib.Icon,
 			&excludeFromSuggestions,
 			&lib.ComicSpreadFallback,
+			&lib.AudioDefaultCategory,
+			&lib.MediaScope,
 			&metadataProtection,
+			&lib.SortOrder,
 			&lib.BookCount,
 		); err != nil {
 			continue
@@ -4355,7 +4352,6 @@ func getSettingsHandler(w http.ResponseWriter, r *http.Request) {
 
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
 		"libraries":   libraries,
-		"bookdrop":    appConfig.Bookdrop,
 		"metadata":    appConfig.Metadata,
 		"reader":      loadReaderSettingsResponse(),
 		"book_covers": loadBookCoverSettingsResponse(),
@@ -4404,51 +4400,6 @@ func isForbiddenSystemDir(path string) bool {
 		}
 	}
 	return false
-}
-
-func updateBookdropHandler(w http.ResponseWriter, r *http.Request) {
-	current := getUserFromContext(r.Context())
-	if !requirePermission(current, PermissionManageLibraries) {
-		errorResponse(w, http.StatusForbidden, "Permission denied")
-		return
-	}
-
-	var req struct {
-		Path string `json:"path"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		errorResponse(w, http.StatusBadRequest, "Invalid request body")
-		return
-	}
-
-	path := filepath.Clean(strings.TrimSpace(req.Path))
-	if path == "" || path == "." || isForbiddenSystemDir(path) {
-		errorResponse(w, http.StatusBadRequest, "Invalid bookdrop directory path")
-		return
-	}
-
-	if err := os.MkdirAll(path, 0755); err != nil {
-		errorResponse(w, http.StatusBadRequest, "Failed to create bookdrop directory")
-		return
-	}
-
-	taskSettingsMu.Lock()
-	previousPath := appConfig.Bookdrop.Path
-	appConfig.Bookdrop.Path = path
-	err := config.UpdateBookdropPath(path)
-	if err != nil {
-		appConfig.Bookdrop.Path = previousPath
-		taskSettingsMu.Unlock()
-		slog.Error("Failed to persist bookdrop path", "path", path, "error", err)
-		errorResponse(w, http.StatusInternalServerError, "Failed to save bookdrop path")
-		return
-	}
-	bookdropCfg := appConfig.Bookdrop
-	taskSettingsMu.Unlock()
-
-	jsonResponse(w, http.StatusOK, map[string]any{
-		"bookdrop": bookdropCfg,
-	})
 }
 
 // getCbxPageCountHandler returns the total page count for a CBX archive
@@ -4587,102 +4538,6 @@ func getPdfPageCountHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jsonResponse(w, http.StatusOK, map[string]int{"pages": count})
-}
-
-// BookDrop handlers
-func getBookdropFilesHandler(w http.ResponseWriter, r *http.Request) {
-	current := getUserFromContext(r.Context())
-	if !requirePermission(current, PermissionManageLibraries) {
-		errorResponse(w, http.StatusForbidden, "Permission denied")
-		return
-	}
-
-	rows, err := appDB.Query(`
-		SELECT id, filename, path, status, COALESCE(error, '') as error, added_at
-		FROM bookdrop_file
-		WHERE status = 'pending'
-		ORDER BY added_at
-	`)
-	if err != nil {
-		errorResponse(w, http.StatusInternalServerError, "Failed to fetch bookdrop files")
-		return
-	}
-	defer rows.Close()
-
-	type BookdropFile struct {
-		ID       int64  `json:"id"`
-		Filename string `json:"filename"`
-		Path     string `json:"path"`
-		Status   string `json:"status"`
-		Error    string `json:"error"`
-		AddedAt  int64  `json:"added_at"`
-	}
-
-	files := []BookdropFile{}
-	for rows.Next() {
-		var f BookdropFile
-		if err := rows.Scan(&f.ID, &f.Filename, &f.Path, &f.Status, &f.Error, &f.AddedAt); err != nil {
-			continue
-		}
-		files = append(files, f)
-	}
-
-	jsonResponse(w, http.StatusOK, files)
-}
-
-func importBookdropFileHandler(w http.ResponseWriter, r *http.Request) {
-	current := getUserFromContext(r.Context())
-	if !requirePermission(current, PermissionManageLibraries) {
-		errorResponse(w, http.StatusForbidden, "Permission denied")
-		return
-	}
-
-	fileID := chi.URLParam(r, "id")
-
-	var filePath, filename string
-	err := appDB.QueryRow("SELECT path, filename FROM bookdrop_file WHERE id = ?", fileID).Scan(&filePath, &filename)
-	if err != nil {
-		errorResponse(w, http.StatusNotFound, "BookDrop file not found")
-		return
-	}
-
-	bookdropID, parseErr := strconv.ParseInt(fileID, 10, 64)
-	if parseErr != nil {
-		errorResponse(w, 400, "Invalid BookDrop ID")
-		return
-	}
-	var request struct {
-		LibraryID int64 `json:"library_id"`
-	}
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&request)
-	}
-	if request.LibraryID == 0 {
-		_ = appDB.QueryRow(`SELECT id FROM library ORDER BY sort_order,id LIMIT 1`).Scan(&request.LibraryID)
-	}
-	var exists bool
-	if err := appDB.QueryRow(`SELECT EXISTS(SELECT 1 FROM library WHERE id=?)`, request.LibraryID).Scan(&exists); err != nil || !exists {
-		errorResponse(w, 400, "Choose a valid destination library")
-		return
-	}
-	jobID, err := queueFileImport(request.LibraryID, filePath, bookdropID)
-	if err != nil {
-		errorResponse(w, 500, "Unable to queue import")
-		return
-	}
-	jsonResponse(w, http.StatusAccepted, map[string]any{"status": "queued", "job_id": jobID})
-}
-
-func deleteBookdropFileHandler(w http.ResponseWriter, r *http.Request) {
-	current := getUserFromContext(r.Context())
-	if !requirePermission(current, PermissionManageLibraries) {
-		errorResponse(w, http.StatusForbidden, "Permission denied")
-		return
-	}
-
-	fileID := chi.URLParam(r, "id")
-	appDB.Exec("UPDATE bookdrop_file SET status = 'rejected' WHERE id = ?", fileID)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // SSE handler

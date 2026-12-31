@@ -64,12 +64,6 @@ else
     echo "❌ books directory not found"
 fi
 
-if [ -d "bookdrop" ]; then
-    echo "✅ bookdrop directory exists"
-else
-    echo "❌ bookdrop directory not found"
-fi
-
 echo -e "\n=== Test Complete ==="
 echo "Your Cryptorium setup is now ready!"
 echo -e "\nNext steps:"

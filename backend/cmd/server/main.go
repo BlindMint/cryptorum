@@ -329,7 +329,6 @@ func initializeWatcher() {
 	appWatcher, err = watcher.New(
 		appDB.DB,
 		appConfig.Server.DataPath,
-		appConfig.Bookdrop.Path,
 		func(path string) {
 			slog.Info("File changed, rescanning", "path", path)
 			rows, err := appDB.Query(`
@@ -356,7 +355,7 @@ func initializeWatcher() {
 			}
 			rows.Close()
 			if libraryID > 0 {
-				if _, err := queueFileImport(libraryID, path, 0); err != nil {
+				if _, err := queueFileImport(libraryID, path); err != nil {
 					slog.Warn("Failed to queue changed file", "error", err)
 				}
 			}

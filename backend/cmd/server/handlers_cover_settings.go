@@ -82,9 +82,8 @@ func regenerateBookCoversHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Mode      string                     `json:"mode"`
-		LibraryID int64                      `json:"library_id,omitempty"`
-		Settings  *bookCoverSettingsResponse `json:"settings,omitempty"`
+		Mode      string `json:"mode"`
+		LibraryID int64  `json:"library_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		errorResponse(w, http.StatusBadRequest, "Invalid request body")
@@ -110,23 +109,6 @@ func regenerateBookCoversHandler(w http.ResponseWriter, r *http.Request) {
 			errorResponse(w, http.StatusForbidden, "Permission denied")
 			return
 		}
-	}
-
-	settings := loadBookCoverSettingsResponse()
-	if req.Settings != nil {
-		settings = *req.Settings
-	}
-	if err := covers.SaveSettings(appDB.DB, covers.Settings{
-		PreserveFullCover:    settings.PreserveFullCover,
-		VerticalCropping:     settings.VerticalCropping,
-		HorizontalCropping:   settings.HorizontalCropping,
-		AspectRatioThreshold: settings.AspectRatioThreshold,
-		SmartCropping:        settings.SmartCropping,
-		ComicSpreadFallback:  settings.ComicSpreadFallback,
-	}); err != nil {
-		slog.Error("Failed to persist book cover settings before regeneration", "error", err)
-		errorResponse(w, http.StatusInternalServerError, "Failed to save book cover settings")
-		return
 	}
 
 	recordAppLog("info", "covers", "Started cover regeneration", map[string]any{
