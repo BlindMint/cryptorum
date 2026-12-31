@@ -215,52 +215,50 @@
 			</div>
 		</div>
 
-		<div class="p-5">
-			{#if backupsLoading && backups.length === 0}
-				<p class="text-sm text-[var(--color-surface-text-muted)]">Loading backups…</p>
-			{:else if backupError}
-				<p class="text-sm text-red-300">{backupError}</p>
-			{:else if backups.length === 0}
-				<p class="text-sm text-[var(--color-surface-text-muted)]">No backups yet. Create one manually or enable scheduled backups above.</p>
-			{:else}
-				<div class="max-h-80 divide-y divide-[var(--color-surface-border)] overflow-y-auto rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]">
-					{#each backups as item (item.name)}
-						<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--color-surface-overlay)]/60">
-							<div class="min-w-0 flex-1">
-								<div class="truncate font-mono text-sm font-medium text-[var(--color-surface-text)]">{item.name}</div>
-								<div class="text-xs text-[var(--color-surface-text-muted)]">
-									{formatFileSize(item.size)} · {formatTime(item.modified_at)}
-								</div>
-							</div>
-							<div class="flex shrink-0 items-center gap-1.5">
-								<a
-									href={item.download_url}
-									download={item.name}
-									data-sveltekit-reload
-									class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 py-1 text-xs font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/60"
-								>
-									Download
-								</a>
-								<button
-									type="button"
-									onclick={() => restoreBackup(item)}
-									class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/20"
-								>
-									Restore
-								</button>
-								<button
-									type="button"
-									onclick={() => deleteBackup(item)}
-									class="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-200 transition-colors hover:bg-red-500/20"
-								>
-									Delete
-								</button>
+		{#if backupsLoading && backups.length === 0}
+			<p class="px-5 py-4 text-sm text-[var(--color-surface-text-muted)]">Loading backups…</p>
+		{:else if backupError}
+			<p class="px-5 py-4 text-sm text-red-300">{backupError}</p>
+		{:else if backups.length === 0}
+			<p class="px-5 py-4 text-sm text-[var(--color-surface-text-muted)]">No backups yet. Create one manually or enable scheduled backups above.</p>
+		{:else}
+			<div class="max-h-80 divide-y divide-[var(--color-surface-border)] overflow-y-auto">
+				{#each backups as item (item.name)}
+					<div class="settings-list-row flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+						<div class="settings-list-row-content min-w-0 flex-1">
+							<div class="truncate font-mono text-sm font-medium text-[var(--color-surface-text)]">{item.name}</div>
+							<div class="text-xs text-[var(--color-surface-text-muted)]">
+								{formatFileSize(item.size)} · {formatTime(item.modified_at)}
 							</div>
 						</div>
-					{/each}
-				</div>
-			{/if}
-		</div>
+						<div class="settings-list-row-actions flex shrink-0 items-center gap-1.5">
+							<a
+								href={item.download_url}
+								download={item.name}
+								data-sveltekit-reload
+								class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1 text-xs font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/60"
+							>
+								Download
+							</a>
+							<button
+								type="button"
+								onclick={() => restoreBackup(item)}
+								class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/20"
+							>
+								Restore
+							</button>
+							<button
+								type="button"
+								onclick={() => deleteBackup(item)}
+								class="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-200 transition-colors hover:bg-red-500/20"
+							>
+								Delete
+							</button>
+						</div>
+					</div>
+				{/each}
+			</div>
+		{/if}
 	</section>
 
 	<section class="overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">

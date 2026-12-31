@@ -197,35 +197,47 @@
 	</div>
 
 	{#if feedbackMessage || errorMessage || (expanded && items.length > 0)}
-		<div class="p-5">
-			{#if feedbackMessage}
-				<div class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-emerald-300">
-					<span>{feedbackMessage}</span>
-					{#if onScanLibraries}
-						<button
-							type="button"
-							onclick={onScanLibraries}
-							class="rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25"
-						>
-							Scan Libraries
-						</button>
-					{/if}
-				</div>
-			{/if}
+		{#if feedbackMessage}
+			<div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-surface-border)] bg-emerald-500/10 px-5 py-2.5 text-sm text-emerald-300">
+				<span>{feedbackMessage}</span>
+				{#if onScanLibraries}
+					<button
+						type="button"
+						onclick={onScanLibraries}
+						class="rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+					>
+						Scan Libraries
+					</button>
+				{/if}
+			</div>
+		{/if}
 
-			{#if errorMessage}
-				<div class="mb-4 rounded-lg border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-sm text-red-300">
-					{errorMessage}
-				</div>
-			{/if}
+		{#if errorMessage}
+			<div class="border-b border-[var(--color-surface-border)] bg-red-500/10 px-5 py-2.5 text-sm text-red-300">
+				{errorMessage}
+			</div>
+		{/if}
 
-			{#if expanded && items.length > 0}
-				<div class="mb-3 flex flex-wrap items-center gap-2">
+		{#if expanded && items.length > 0}
+			<div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/30 px-5 py-3">
+				<div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+					<label class="inline-flex cursor-pointer items-center gap-2 pr-1 text-xs font-medium text-[var(--color-surface-text)]">
+						<input
+							type="checkbox"
+							checked={allFilteredSelected}
+							onchange={toggleSelectAll}
+							disabled={filteredItems.length === 0 || busy}
+							class="h-4 w-4 rounded accent-[var(--color-primary-500)]"
+						/>
+						<span>
+							{selectedFilteredCount > 0 ? `${selectedFilteredCount} selected` : `All (${filteredItems.length})`}
+						</span>
+					</label>
 					<input
 						type="search"
 						bind:value={searchQuery}
 						placeholder="Filter by title, author, or filename..."
-						class="min-w-[12rem] flex-1 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-1.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none"
+						class="min-w-[11rem] flex-1 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-1.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none"
 					/>
 					{#if libraries.length > 1}
 						<select
@@ -240,91 +252,78 @@
 						</select>
 					{/if}
 				</div>
+				<button
+					type="button"
+					onclick={allowSelected}
+					disabled={selectedFilteredCount === 0 || busy}
+					class="accent-action rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 disabled:cursor-not-allowed disabled:opacity-45"
+				>
+					{busy ? 'Updating...' : `Allow Selected${selectedFilteredCount > 0 ? ` (${selectedFilteredCount})` : ''}`}
+				</button>
+			</div>
 
-				<div class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2">
-					<label class="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--color-surface-text)]">
-						<input
-							type="checkbox"
-							checked={allFilteredSelected}
-							onchange={toggleSelectAll}
-							disabled={filteredItems.length === 0 || busy}
-							class="h-4 w-4 rounded accent-[var(--color-primary-500)]"
-						/>
-						<span>
-							{selectedFilteredCount > 0 ? `${selectedFilteredCount} selected` : `Select all (${filteredItems.length})`}
-						</span>
-					</label>
-					<button
-						type="button"
-						onclick={allowSelected}
-						disabled={selectedFilteredCount === 0 || busy}
-						class="accent-action rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-2 disabled:cursor-not-allowed disabled:opacity-45"
-					>
-						{busy ? 'Updating...' : `Allow Selected${selectedFilteredCount > 0 ? ` (${selectedFilteredCount})` : ''}`}
-					</button>
-				</div>
-
-				{#if filteredItems.length === 0}
-					<p class="py-4 text-center text-sm text-[var(--color-surface-text-muted)]">No matching removed books.</p>
-				{:else}
-					<div class="max-h-96 divide-y divide-[var(--color-surface-border)] overflow-y-auto rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]">
-						{#each filteredItems as item (item.id)}
-							{@const authors = parseAuthors(item.book_authors || '[]').join(', ')}
-							{@const checked = selectedIds.has(item.id)}
-							<div class="flex items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-[var(--color-surface-overlay)]/60">
-								<input
-									type="checkbox"
-									{checked}
-									onchange={() => toggleSelect(item.id)}
-									disabled={busy}
-									aria-label={`Select ${item.book_title || item.file_name}`}
-									class="h-4 w-4 shrink-0 rounded accent-[var(--color-primary-500)]"
-								/>
-								<div class="min-w-0 flex-1">
-									<div class="flex flex-wrap items-center gap-1.5">
-										<span class="truncate text-sm font-medium text-[var(--color-surface-text)]">
-											{item.book_title || item.file_name}
+			{#if filteredItems.length === 0}
+				<p class="px-5 py-6 text-center text-sm text-[var(--color-surface-text-muted)]">No matching removed books.</p>
+			{:else}
+				<div class="max-h-96 divide-y divide-[var(--color-surface-border)] overflow-y-auto">
+					{#each filteredItems as item (item.id)}
+						{@const authors = parseAuthors(item.book_authors || '[]').join(', ')}
+						{@const checked = selectedIds.has(item.id)}
+						<div class="settings-list-row flex items-center gap-3 px-5 py-3">
+							<input
+								type="checkbox"
+								{checked}
+								onchange={() => toggleSelect(item.id)}
+								disabled={busy}
+								aria-label={`Select ${item.book_title || item.file_name}`}
+								class="h-4 w-4 shrink-0 rounded accent-[var(--color-primary-500)]"
+							/>
+							<div class="settings-list-row-content min-w-0 flex-1">
+								<div class="flex flex-wrap items-center gap-1.5">
+									<span class="truncate text-sm font-medium text-[var(--color-surface-text)]">
+										{item.book_title || item.file_name}
+									</span>
+									{#if item.format}
+										<span class="rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">
+											{getFormatDisplayLabel(item.format)}
 										</span>
-										{#if item.format}
-											<span class="rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">
-												{getFormatDisplayLabel(item.format)}
-											</span>
-										{/if}
-										{#if item.library_name}
-											<span class="rounded bg-[var(--color-primary-500)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-primary-300)]">
-												{item.library_name}
-											</span>
-										{/if}
-									</div>
-									<div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--color-surface-text-muted)]">
-										{#if authors}
-											<span class="truncate">{authors}</span>
-											<span>&bull;</span>
-										{/if}
-										<span class="truncate font-mono" title={item.path}>{item.file_name || item.path}</span>
-										{#if item.file_size > 0}
-											<span>&bull;</span>
-											<span>{formatBytes(item.file_size)}</span>
-										{/if}
-										{#if item.created_at}
-											<span>&bull;</span>
-											<span>Removed {formatRemovedDate(item.created_at)}</span>
-										{/if}
-									</div>
+									{/if}
+									{#if item.library_name}
+										<span class="rounded bg-[var(--color-primary-500)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-primary-300)]">
+											{item.library_name}
+										</span>
+									{/if}
 								</div>
+								<div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--color-surface-text-muted)]">
+									{#if authors}
+										<span class="truncate">{authors}</span>
+										<span>&bull;</span>
+									{/if}
+									<span class="truncate font-mono" title={item.path}>{item.file_name || item.path}</span>
+									{#if item.file_size > 0}
+										<span>&bull;</span>
+										<span>{formatBytes(item.file_size)}</span>
+									{/if}
+									{#if item.created_at}
+										<span>&bull;</span>
+										<span>Removed {formatRemovedDate(item.created_at)}</span>
+									{/if}
+								</div>
+							</div>
+							<div class="settings-list-row-actions shrink-0">
 								<button
 									type="button"
 									onclick={() => void allowSingle(item)}
 									disabled={busy}
-									class="shrink-0 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-600)] disabled:opacity-50"
+									class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1 text-xs font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/60 disabled:opacity-50"
 								>
 									Allow
 								</button>
 							</div>
-						{/each}
-					</div>
-				{/if}
+						</div>
+					{/each}
+				</div>
 			{/if}
-		</div>
+		{/if}
 	{/if}
 </div>

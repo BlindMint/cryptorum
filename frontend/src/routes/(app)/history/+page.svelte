@@ -273,64 +273,69 @@
 			</p>
 		</div>
 	{:else}
-		<div class="space-y-6">
+		<div class="space-y-5">
 			{#each Object.entries(groupByDate(history)) as [date, items]}
-				<div>
-					<h2 class="mb-3 text-sm font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">{date}</h2>
-					<div class="space-y-2.5">
+				<section class="overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
+					<div class="flex items-center justify-between gap-2 border-b border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/30 px-5 py-2.5">
+						<h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">{date}</h2>
+						<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">
+							{items.length} {items.length === 1 ? 'session' : 'sessions'}
+						</span>
+					</div>
+					<div class="divide-y divide-[var(--color-surface-border)]">
 						{#each items as item (item.session_id)}
-							<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-3.5 transition-colors hover:border-[var(--color-primary-500)]/50">
-								<div class="flex items-start space-x-3.5">
-									<BookCoverFrame
-										src={item.cover_path ? getCoverThumbUrl(item.book_id, 'small') : null}
-										alt={item.title}
-										placeholderKind={item.reader_type === 'audio' ? 'audio' : 'book'}
-										frameClass="h-20 w-14 flex-shrink-0 rounded"
-										placeholderSize="sm"
-									/>
-									<div class="min-w-0 flex-1">
-										<div class="flex items-start justify-between gap-2">
-											<div class="min-w-0">
-												<a href="/book/{item.book_id}" class="block truncate font-medium text-[var(--color-surface-text)] transition-colors hover:text-[var(--color-primary-400)]">{item.title || 'Untitled'}</a>
-												<div class="mt-1 flex flex-wrap items-center gap-2">
-													<span class="text-xs text-[var(--color-surface-text-muted)]">
-														{formatTime(item.started_at)} → {item.ended_at ? formatTime(item.ended_at) : 'In progress'}
-													</span>
-													<span class="text-[var(--color-surface-600)]">·</span>
-													<span class="text-xs text-[var(--color-primary-400)]">
-														{formatSessionDuration(item)}{item.activity_tracked ? ' active' : ''}
-													</span>
-													<span class="passive-status-indicator">
-														{formatReaderLabel(item.reader_type)}
-													</span>
-												</div>
+							<div class="settings-list-row px-5 py-3.5">
+								<div class="flex items-start gap-3.5">
+									<div class="settings-list-row-content flex min-w-0 flex-1 items-start gap-3.5">
+										<BookCoverFrame
+											src={item.cover_path ? getCoverThumbUrl(item.book_id, 'small') : null}
+											alt={item.title}
+											placeholderKind={item.reader_type === 'audio' ? 'audio' : 'book'}
+											frameClass="h-20 w-14 flex-shrink-0 rounded"
+											placeholderSize="sm"
+										/>
+										<div class="min-w-0 flex-1">
+											<a href="/book/{item.book_id}" class="block truncate font-medium text-[var(--color-surface-text)] transition-colors hover:text-[var(--color-primary-400)]">{item.title || 'Untitled'}</a>
+											<div class="mt-1 flex flex-wrap items-center gap-2">
+												<span class="text-xs text-[var(--color-surface-text-muted)]">
+													{formatTime(item.started_at)} → {item.ended_at ? formatTime(item.ended_at) : 'In progress'}
+												</span>
+												<span class="text-[var(--color-surface-600)]">·</span>
+												<span class="text-xs text-[var(--color-primary-400)]">
+													{formatSessionDuration(item)}{item.activity_tracked ? ' active' : ''}
+												</span>
+												<span class="passive-status-indicator">
+													{formatReaderLabel(item.reader_type)}
+												</span>
 											</div>
-											<button
-												type="button"
-												onclick={() => deleteHistoryItem(item)}
-												class="flex-shrink-0 rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-red-500/10 hover:text-red-400"
-												title="Delete reading session"
-												aria-label="Delete reading session"
-											>
-												<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-												</svg>
-											</button>
+											{#if item.percent > 0}
+												<div class="mt-2.5 flex items-center gap-3">
+													<div class="h-1.5 flex-1 rounded-full bg-[var(--color-surface-base)]">
+														<div class="h-1.5 rounded-full bg-[var(--color-primary-500)]" style="width: {Math.min(100, item.percent)}%"></div>
+													</div>
+													<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{Math.round(item.percent)}%</span>
+												</div>
+											{/if}
 										</div>
-										{#if item.percent > 0}
-											<div class="mt-2.5 flex items-center gap-3">
-												<div class="h-1.5 flex-1 rounded-full bg-[var(--color-surface-base)]">
-													<div class="h-1.5 rounded-full bg-[var(--color-primary-500)]" style="width: {Math.min(100, item.percent)}%"></div>
-												</div>
-												<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{Math.round(item.percent)}%</span>
-											</div>
-										{/if}
+									</div>
+									<div class="settings-list-row-actions flex-shrink-0">
+										<button
+											type="button"
+											onclick={() => deleteHistoryItem(item)}
+											class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-red-500/10 hover:text-red-400"
+											title="Delete reading session"
+											aria-label="Delete reading session"
+										>
+											<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+											</svg>
+										</button>
 									</div>
 								</div>
 							</div>
 						{/each}
 					</div>
-				</div>
+				</section>
 			{/each}
 
 			{#if hasMore}

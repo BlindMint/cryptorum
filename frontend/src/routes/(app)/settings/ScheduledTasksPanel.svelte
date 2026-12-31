@@ -200,9 +200,9 @@
 			{#each tasks as task (task.id)}
 				{@const feedback = describeCron(scheduleCron(task))}
 				{@const dirty = isDirty(task)}
-				<article aria-label={names[task.id]} class="px-5 py-4">
+				<article aria-label={names[task.id]} class="settings-list-row px-5 py-4">
 					<div class="flex flex-wrap items-start justify-between gap-3">
-						<div class="min-w-0 flex-1 space-y-0.5">
+						<div class="settings-list-row-content min-w-0 flex-1 space-y-0.5">
 							<div class="flex flex-wrap items-center gap-2">
 								<h3 class="text-sm font-semibold text-[var(--color-surface-text)]">{names[task.id]}</h3>
 								<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[11px] font-medium {task.saved.enabled ? 'text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)]'}">
@@ -212,7 +212,7 @@
 							<p class="text-xs leading-5 text-[var(--color-surface-text-muted)]">{descriptions[task.id]}</p>
 						</div>
 
-						<div class="flex shrink-0 items-center gap-3">
+						<div class="settings-list-row-actions flex shrink-0 items-center gap-3">
 							<button
 								type="button"
 								onclick={() => run(task)}

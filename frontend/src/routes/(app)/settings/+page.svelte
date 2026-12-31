@@ -678,147 +678,147 @@
 							</button>
 						</div>
 					</div>
-					<div class="space-y-4 p-5">
-						<label class="flex items-center justify-between gap-4 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-4 py-3 transition-colors hover:border-[var(--color-primary-500)]/60">
-							<span class="min-w-0">
-								<span class="flex flex-wrap items-center gap-2">
-									<span class="text-sm font-medium text-[var(--color-surface-text)]">Protect existing metadata in all libraries</span>
-									{#if settings.libraries?.length}
-										<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-primary-400)]">
-											{protectedLibraryCount}/{settings.libraries.length} protected
-										</span>
-									{/if}
-								</span>
-								<span class="mt-0.5 block max-w-3xl text-xs leading-5 text-[var(--color-surface-text-muted)]">
-									Prevent scans, refreshes, provider lookups, and cover regeneration from replacing existing values. User-edited fields stay protected individually when off.
-								</span>
+					<label class="flex items-center justify-between gap-4 border-b border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/30 px-5 py-3 transition-colors hover:bg-[var(--color-surface-base)]/50">
+						<span class="min-w-0">
+							<span class="flex flex-wrap items-center gap-2">
+								<span class="text-sm font-medium text-[var(--color-surface-text)]">Protect existing metadata in all libraries</span>
+								{#if settings.libraries?.length}
+									<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-primary-400)]">
+										{protectedLibraryCount}/{settings.libraries.length} protected
+									</span>
+								{/if}
 							</span>
-							<input
-								bind:this={globalMetadataProtectionCheckbox}
-								type="checkbox"
-								checked={allLibrariesProtected}
-								disabled={globalMetadataProtectionSaving || !settings.libraries?.length}
-								onchange={updateAllLibraryMetadataProtection}
-								aria-label="Protect existing metadata in all libraries"
-								class="settings-switch"
-							/>
-						</label>
-						{#if globalMetadataProtectionMessage}
-							<p class="text-xs text-[var(--color-surface-text-muted)]">{globalMetadataProtectionMessage}</p>
-						{/if}
-						{#if settings.libraries && settings.libraries.length > 0}
-							<div class="divide-y divide-[var(--color-surface-border)] overflow-hidden rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]">
-								{#each settings.libraries as lib (lib.id)}
-									{@const parsedIcon = parseLibraryIcon(lib.icon || (lib.media_scope === 'audio' ? DEFAULT_AUDIO_LIBRARY_ICON : DEFAULT_LIBRARY_ICON))}
-									{@const cleanPaths = (lib.paths || []).filter((p: string) => p.trim())}
-									{@const itemCount = lib.book_count ?? 0}
-									<div class="flex flex-col gap-2.5 px-4 py-3 transition-colors sm:flex-row sm:items-center sm:justify-between {isLibraryScanActive(lib) ? 'bg-[var(--color-primary-500)]/5' : 'hover:bg-[var(--color-surface-overlay)]/60'}">
-										<div class="flex min-w-0 flex-1 items-start gap-3">
-											<div class="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] text-[var(--color-primary-400)]">
-												{#if isLibraryScanActive(lib)}
-													<svg class="h-4 w-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-													</svg>
-												{:else if parsedIcon?.svg}
-													<div class="settings-library-icon h-4 w-4">
-														{@html parsedIcon.svg}
-													</div>
-												{:else}
-													<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
-													</svg>
-												{/if}
-											</div>
-											<div class="min-w-0 flex-1">
-												<div class="flex flex-wrap items-center gap-1.5">
-													<h3 class="truncate text-sm font-semibold text-[var(--color-surface-text)]">{lib.name}</h3>
-													<span class="rounded-full bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--color-surface-text-muted)]">
-														{itemCount.toLocaleString()} {lib.media_scope === 'audio' ? (itemCount === 1 ? 'item' : 'items') : (itemCount === 1 ? 'book' : 'books')}
-													</span>
-													{#if lib.media_scope === 'audio'}
-														<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Audio</span>
-													{/if}
-													{#if lib.metadata_protection_enabled}
-														<span class="rounded-full border border-[var(--color-primary-500)]/30 bg-[var(--color-primary-500)]/10 px-1.5 py-0.5 text-[11px] text-[var(--color-primary-400)]">Protected</span>
-													{/if}
-													{#if lib.exclude_from_suggestions}
-														<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Hidden</span>
-													{/if}
-													{#if isLibraryScanRunning(lib)}
-														<span class="passive-status-indicator">Scanning</span>
-													{:else if isLibraryScanQueued(lib)}
-														<span class="rounded-full bg-[var(--color-surface-overlay)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-surface-text-muted)]">Queued</span>
-													{/if}
-												</div>
-												{#if cleanPaths.length > 0}
-													<div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--color-surface-text-muted)]">
-														{#each cleanPaths as path}
-															<span class="inline-flex min-w-0 max-w-full items-center gap-1">
-																<svg class="h-3.5 w-3.5 flex-shrink-0 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-																	<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
-																</svg>
-																<span class="truncate font-mono">{path}</span>
-															</span>
-														{/each}
-													</div>
-												{/if}
-											</div>
-										</div>
-										<div class="flex items-center justify-end gap-1 sm:flex-shrink-0">
-											<button
-												type="button"
-												onclick={() => scanLibrary(lib)}
-												disabled={isLibraryScanActive(lib)}
-												class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-primary-400)] disabled:cursor-not-allowed disabled:opacity-60"
-												title="Scan Library"
-												aria-label="Scan {lib.name}"
-											>
-												<svg class="h-4 w-4 {isLibraryScanActive(lib) ? 'animate-scan-spin text-[var(--color-primary-400)]' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<span class="mt-0.5 block max-w-3xl text-xs leading-5 text-[var(--color-surface-text-muted)]">
+								Prevent scans, refreshes, provider lookups, and cover regeneration from replacing existing values. User-edited fields stay protected individually when off.
+							</span>
+						</span>
+						<input
+							bind:this={globalMetadataProtectionCheckbox}
+							type="checkbox"
+							checked={allLibrariesProtected}
+							disabled={globalMetadataProtectionSaving || !settings.libraries?.length}
+							onchange={updateAllLibraryMetadataProtection}
+							aria-label="Protect existing metadata in all libraries"
+							class="settings-switch"
+						/>
+					</label>
+					{#if globalMetadataProtectionMessage}
+						<div class="border-b border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/20 px-5 py-2 text-xs text-[var(--color-surface-text-muted)]">
+							{globalMetadataProtectionMessage}
+						</div>
+					{/if}
+					{#if settings.libraries && settings.libraries.length > 0}
+						<div class="divide-y divide-[var(--color-surface-border)]">
+							{#each settings.libraries as lib (lib.id)}
+								{@const parsedIcon = parseLibraryIcon(lib.icon || (lib.media_scope === 'audio' ? DEFAULT_AUDIO_LIBRARY_ICON : DEFAULT_LIBRARY_ICON))}
+								{@const cleanPaths = (lib.paths || []).filter((p: string) => p.trim())}
+								{@const itemCount = lib.book_count ?? 0}
+								<div class="settings-list-row flex flex-col gap-2.5 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between {isLibraryScanActive(lib) ? 'bg-[var(--color-primary-500)]/5' : ''}">
+									<div class="settings-list-row-content flex min-w-0 flex-1 items-start gap-3">
+										<div class="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-primary-400)]">
+											{#if isLibraryScanActive(lib)}
+												<svg class="h-4 w-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
 												</svg>
-											</button>
-											<button
-												type="button"
-												onclick={() => openLibraryModal(lib)}
-												class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]"
-												title="Edit Library"
-												aria-label="Edit {lib.name}"
-											>
+											{:else if parsedIcon?.svg}
+												<div class="settings-library-icon h-4 w-4">
+													{@html parsedIcon.svg}
+												</div>
+											{:else}
 												<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
+													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
 												</svg>
-											</button>
-											<button
-												type="button"
-												onclick={() => deleteLibrary(lib)}
-												disabled={deletingLibraryId === lib.id}
-												class="rounded-md p-1.5 text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:opacity-50"
-												title="Delete Library"
-												aria-label="Delete {lib.name}"
-											>
-												{#if deletingLibraryId === lib.id}
-													<svg class="h-4 w-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-													</svg>
-												{:else}
-													<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
-													</svg>
+											{/if}
+										</div>
+										<div class="min-w-0 flex-1">
+											<div class="flex flex-wrap items-center gap-1.5">
+												<h3 class="truncate text-sm font-semibold text-[var(--color-surface-text)]">{lib.name}</h3>
+												<span class="rounded-full bg-[var(--color-surface-base)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--color-surface-text-muted)]">
+													{itemCount.toLocaleString()} {lib.media_scope === 'audio' ? (itemCount === 1 ? 'item' : 'items') : (itemCount === 1 ? 'book' : 'books')}
+												</span>
+												{#if lib.media_scope === 'audio'}
+													<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Audio</span>
 												{/if}
-											</button>
+												{#if lib.metadata_protection_enabled}
+													<span class="rounded-full border border-[var(--color-primary-500)]/30 bg-[var(--color-primary-500)]/10 px-1.5 py-0.5 text-[11px] text-[var(--color-primary-400)]">Protected</span>
+												{/if}
+												{#if lib.exclude_from_suggestions}
+													<span class="rounded-full border border-[var(--color-surface-border)] px-1.5 py-0.5 text-[11px] text-[var(--color-surface-text-muted)]">Hidden</span>
+												{/if}
+												{#if isLibraryScanRunning(lib)}
+													<span class="passive-status-indicator">Scanning</span>
+												{:else if isLibraryScanQueued(lib)}
+													<span class="rounded-full bg-[var(--color-surface-base)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-surface-text-muted)]">Queued</span>
+												{/if}
+											</div>
+											{#if cleanPaths.length > 0}
+												<div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--color-surface-text-muted)]">
+													{#each cleanPaths as path}
+														<span class="inline-flex min-w-0 max-w-full items-center gap-1">
+															<svg class="h-3.5 w-3.5 flex-shrink-0 opacity-70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+																<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
+															</svg>
+															<span class="truncate font-mono">{path}</span>
+														</span>
+													{/each}
+												</div>
+											{/if}
 										</div>
 									</div>
-								{/each}
-							</div>
-						{:else}
-							<div class="rounded-lg border border-dashed border-[var(--color-surface-border)] py-8 text-center">
-								<svg class="mx-auto mb-2 h-10 w-10 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
-								</svg>
-								<p class="text-sm text-[var(--color-surface-text-muted)]">No libraries configured</p>
-							</div>
-						{/if}
-					</div>
+									<div class="settings-list-row-actions flex items-center justify-end gap-1 sm:flex-shrink-0">
+										<button
+											type="button"
+											onclick={() => scanLibrary(lib)}
+											disabled={isLibraryScanActive(lib)}
+											class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-primary-400)] disabled:cursor-not-allowed disabled:opacity-60"
+											title="Scan Library"
+											aria-label="Scan {lib.name}"
+										>
+											<svg class="h-4 w-4 {isLibraryScanActive(lib) ? 'animate-scan-spin text-[var(--color-primary-400)]' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+											</svg>
+										</button>
+										<button
+											type="button"
+											onclick={() => openLibraryModal(lib)}
+											class="rounded-md p-1.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
+											title="Edit Library"
+											aria-label="Edit {lib.name}"
+										>
+											<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
+											</svg>
+										</button>
+										<button
+											type="button"
+											onclick={() => deleteLibrary(lib)}
+											disabled={deletingLibraryId === lib.id}
+											class="rounded-md p-1.5 text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:opacity-50"
+											title="Delete Library"
+											aria-label="Delete {lib.name}"
+										>
+											{#if deletingLibraryId === lib.id}
+												<svg class="h-4 w-4 animate-scan-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+												</svg>
+											{:else}
+												<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+												</svg>
+											{/if}
+										</button>
+									</div>
+								</div>
+							{/each}
+						</div>
+					{:else}
+						<div class="px-5 py-10 text-center">
+							<svg class="mx-auto mb-2 h-10 w-10 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
+							</svg>
+							<p class="text-sm text-[var(--color-surface-text-muted)]">No libraries configured</p>
+						</div>
+					{/if}
 				</div>
 
 				<!-- Removed Books (Re-Import Prevention) -->

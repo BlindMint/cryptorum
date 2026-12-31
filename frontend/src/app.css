@@ -317,6 +317,71 @@ label.settings-toggle-row { cursor: pointer; }
 	.settings-switch-track::after { transition: none; }
 }
 
+/* Flat full-bleed divided list rows inside settings & history cards */
+.settings-list-row {
+	position: relative;
+	transition: background-color 150ms ease;
+}
+
+.settings-list-row::before {
+	content: '';
+	position: absolute;
+	left: 0;
+	top: 0.375rem;
+	bottom: 0.375rem;
+	width: 2.5px;
+	border-radius: 0 2px 2px 0;
+	background: var(--color-primary-500);
+	opacity: 0;
+	transform: scaleY(0.45);
+	transition: opacity 150ms ease, transform 180ms cubic-bezier(0.2, 0, 0, 1);
+	pointer-events: none;
+}
+
+.settings-list-row:hover,
+.settings-list-row:focus-within {
+	background: color-mix(in srgb, var(--color-primary-500) 4%, color-mix(in srgb, var(--color-surface-base) 52%, transparent));
+}
+
+.settings-list-row:hover::before,
+.settings-list-row:focus-within::before {
+	opacity: 1;
+	transform: scaleY(1);
+}
+
+.settings-list-row-content {
+	transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (hover: hover) {
+	.settings-list-row:hover .settings-list-row-content {
+		transform: translateX(2px);
+	}
+
+	.settings-list-row-actions {
+		opacity: 0.78;
+		transition: opacity 150ms ease;
+	}
+
+	.settings-list-row:hover .settings-list-row-actions,
+	.settings-list-row:focus-within .settings-list-row-actions {
+		opacity: 1;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.settings-list-row,
+	.settings-list-row::before,
+	.settings-list-row-content,
+	.settings-list-row-actions {
+		transition: none;
+	}
+
+	.settings-list-row:hover .settings-list-row-content {
+		transform: none;
+	}
+}
+
 /* Menus and popovers sit above content without adding a modal scrim. */
 .floating-surface {
 	background: color-mix(in srgb, var(--color-surface-overlay) 88%, var(--color-surface-base));

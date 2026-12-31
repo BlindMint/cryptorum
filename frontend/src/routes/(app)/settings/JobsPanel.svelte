@@ -355,20 +355,20 @@
 					{activeJobs.length} active
 				</div>
 			</div>
-			<div class="space-y-2 p-5">
-				{#each activeJobs as job}
-					<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/70 p-3">
+			<div class="divide-y divide-[var(--color-surface-border)]">
+				{#each activeJobs as job (job.id)}
+					<div class="settings-list-row px-5 py-3.5">
 						<div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
-							<button type="button" onclick={() => openJobDetails(job)} class="block min-w-0 text-left">
+							<button type="button" onclick={() => openJobDetails(job)} class="settings-list-row-content block min-w-0 text-left">
 								<JobListItem {job} bare />
 							</button>
-							<div class="flex flex-wrap gap-2 lg:justify-end">
-								<button onclick={() => openJobDetails(job)} class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-xs text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]">Details</button>
+							<div class="settings-list-row-actions flex flex-wrap gap-2 lg:justify-end">
+								<button type="button" onclick={() => openJobDetails(job)} class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/60">Details</button>
 								<ScanJobControls {job} onchanged={() => loadActivity(true)} />
 								{#if canCancelJob(job)}
-									<button onclick={() => cancelJob(job)} class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 hover:bg-amber-500/20">Cancel</button>
+									<button type="button" onclick={() => cancelJob(job)} class="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/20">Cancel</button>
 								{:else}
-									<span class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-xs text-[var(--color-surface-text-muted)]">Active</span>
+									<span class="rounded-md border border-[var(--color-surface-border)] px-2.5 py-1.5 text-xs text-[var(--color-surface-text-muted)]">Active</span>
 								{/if}
 							</div>
 						</div>
@@ -529,78 +529,80 @@
 			{/if}
 		</div>
 
-		<div class={(activityExpanded ? 'min-h-[24rem]' : 'min-h-[24rem] md:min-h-0 md:flex-1 md:overflow-auto') + ' flex flex-col p-5 space-y-3'}>
+		<div class={(activityExpanded ? 'min-h-[24rem]' : 'min-h-[24rem] md:min-h-0 md:flex-1 md:overflow-auto') + ' flex flex-col'}>
 			{#if loading}
-				<div class="flex min-h-[16rem] flex-1 items-center justify-center text-sm text-[var(--color-surface-text-muted)]">Loading activity...</div>
+				<div class="flex min-h-[16rem] flex-1 items-center justify-center px-5 text-sm text-[var(--color-surface-text-muted)]">Loading activity...</div>
 			{:else if error}
-				<div class="text-sm text-red-300">{error}</div>
+				<div class="px-5 py-4 text-sm text-red-300">{error}</div>
 			{:else if getActivityItems().length === 0}
-				<div class="flex min-h-[16rem] flex-1 items-center justify-center text-sm text-[var(--color-surface-text-muted)]">No matching activity.</div>
+				<div class="flex min-h-[16rem] flex-1 items-center justify-center px-5 text-sm text-[var(--color-surface-text-muted)]">No matching activity.</div>
 			{:else}
-				{#each getActivityItems() as item (`${item.source}-${item.id}`)}
-					{#if item.source === 'job' && item.job}
-						<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/70 p-3 {isAttentionItem(item) ? 'ring-1 ring-amber-500/30' : ''}">
-							<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-								<div class="flex flex-wrap items-center gap-2">
-									<span class="passive-status-indicator uppercase">Job</span>
-									<span class="text-xs text-[var(--color-surface-text-muted)]">ID {item.job.id}</span>
-									<span class="text-xs text-[var(--color-surface-text-muted)]">{formatTime(item.created_at)}</span>
-								</div>
-								{#if isAttentionItem(item)}
-									<span class="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-200">Needs attention</span>
-								{/if}
-							</div>
-							<div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
-								<button type="button" onclick={() => openJobDetails(item.job as AdminJob)} class="block min-w-0 text-left">
-									<JobListItem job={item.job} bare />
-								</button>
-								<div class="flex flex-wrap gap-2 lg:justify-end">
-									<button onclick={() => openJobDetails(item.job as AdminJob)} class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-xs text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]">Details</button>
-									<ScanJobControls job={item.job} onchanged={() => loadActivity(true)} />
-									{#if canReviewJob(item.job)}
-										<button onclick={() => openMetadataReview(item.job as AdminJob)} class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-xs text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]">Review</button>
-									{/if}
-									{#if activeStatuses.includes(item.job.status)}
-										{#if canCancelJob(item.job)}
-											<button onclick={() => cancelJob(item.job as AdminJob)} class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 hover:bg-amber-500/20">Cancel</button>
-										{/if}
-									{:else}
-										<button onclick={() => deleteJob(item.job as AdminJob)} class="rounded-lg border border-[var(--color-surface-border)] px-3 py-2 text-xs text-red-300 hover:border-red-500/50">Delete</button>
-									{/if}
-								</div>
-							</div>
-						</div>
-					{:else}
-						<div class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-5">
-							<div class="flex items-start justify-between gap-3">
-								<button onclick={() => openEvent(item)} class="min-w-0 flex-1 text-left">
-									<div class="flex flex-wrap items-center gap-2">
-										<span class="rounded-full border border-[var(--color-surface-border)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--color-surface-text-muted)]">
-											{item.source === 'log' ? 'Event' : 'Notification'}
-										</span>
-										<span class="text-xs uppercase tracking-wide text-[var(--color-surface-text-muted)]">{item.kind}</span>
-										{#if !item.read_at}
-											<span class="passive-status-indicator">New</span>
-										{/if}
+				<div class="divide-y divide-[var(--color-surface-border)]">
+					{#each getActivityItems() as item (`${item.source}-${item.id}`)}
+						{#if item.source === 'job' && item.job}
+							<div class="settings-list-row px-5 py-3.5 {isAttentionItem(item) ? 'bg-amber-500/[0.04]' : ''}">
+								<div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+									<div class="settings-list-row-content flex flex-wrap items-center gap-2">
+										<span class="passive-status-indicator uppercase">Job</span>
+										<span class="text-xs text-[var(--color-surface-text-muted)]">ID {item.job.id}</span>
 										<span class="text-xs text-[var(--color-surface-text-muted)]">{formatTime(item.created_at)}</span>
 									</div>
-									<div class="mt-1 text-sm font-medium text-[var(--color-surface-text)]">{item.title}</div>
-									{#if item.message}
-										<div class="mt-1 text-xs text-[var(--color-surface-text-muted)]">{item.message}</div>
-									{/if}
-								</button>
-								<div class="flex flex-col gap-2">
-									{#if item.source === 'notification'}
-										{#if !item.read_at}
-											<button onclick={() => markNotificationRead(item.id)} class="rounded-lg border border-[var(--color-surface-border)] px-2 py-1 text-xs text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]">Read</button>
-										{/if}
-										<button onclick={() => deleteNotification(item.id)} class="rounded-lg border border-[var(--color-surface-border)] px-2 py-1 text-xs text-red-300 hover:border-red-500/50">Dismiss</button>
+									{#if isAttentionItem(item)}
+										<span class="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-200">Needs attention</span>
 									{/if}
 								</div>
+								<div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
+									<button type="button" onclick={() => openJobDetails(item.job as AdminJob)} class="settings-list-row-content block min-w-0 text-left">
+										<JobListItem job={item.job} bare />
+									</button>
+									<div class="settings-list-row-actions flex flex-wrap gap-1.5 lg:justify-end">
+										<button type="button" onclick={() => openJobDetails(item.job as AdminJob)} class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/60">Details</button>
+										<ScanJobControls job={item.job} onchanged={() => loadActivity(true)} />
+										{#if canReviewJob(item.job)}
+											<button type="button" onclick={() => openMetadataReview(item.job as AdminJob)} class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/60">Review</button>
+										{/if}
+										{#if activeStatuses.includes(item.job.status)}
+											{#if canCancelJob(item.job)}
+												<button type="button" onclick={() => cancelJob(item.job as AdminJob)} class="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/20">Cancel</button>
+											{/if}
+										{:else}
+											<button type="button" onclick={() => deleteJob(item.job as AdminJob)} class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1.5 text-xs font-medium text-red-300 transition-colors hover:border-red-500/50 hover:bg-red-500/10">Delete</button>
+										{/if}
+									</div>
+								</div>
 							</div>
-						</div>
-					{/if}
-				{/each}
+						{:else}
+							<div class="settings-list-row px-5 py-3.5 {isAttentionItem(item) ? 'bg-amber-500/[0.04]' : ''}">
+								<div class="flex items-start justify-between gap-3">
+									<button type="button" onclick={() => openEvent(item)} class="settings-list-row-content min-w-0 flex-1 text-left">
+										<div class="flex flex-wrap items-center gap-2">
+											<span class="rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--color-surface-text-muted)]">
+												{item.source === 'log' ? 'Event' : 'Notification'}
+											</span>
+											<span class="text-xs uppercase tracking-wide text-[var(--color-surface-text-muted)]">{item.kind}</span>
+											{#if !item.read_at}
+												<span class="passive-status-indicator">New</span>
+											{/if}
+											<span class="text-xs text-[var(--color-surface-text-muted)]">{formatTime(item.created_at)}</span>
+										</div>
+										<div class="mt-1 text-sm font-medium text-[var(--color-surface-text)]">{item.title}</div>
+										{#if item.message}
+											<div class="mt-1 text-xs text-[var(--color-surface-text-muted)]">{item.message}</div>
+										{/if}
+									</button>
+									<div class="settings-list-row-actions flex shrink-0 items-center gap-1.5">
+										{#if item.source === 'notification'}
+											{#if !item.read_at}
+												<button type="button" onclick={() => markNotificationRead(item.id)} class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1 text-xs font-medium text-[var(--color-surface-text-muted)] transition-colors hover:border-[var(--color-primary-500)]/60 hover:text-[var(--color-surface-text)]">Read</button>
+											{/if}
+											<button type="button" onclick={() => deleteNotification(item.id)} class="rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1 text-xs font-medium text-red-300 transition-colors hover:border-red-500/50 hover:bg-red-500/10">Dismiss</button>
+										{/if}
+									</div>
+								</div>
+							</div>
+						{/if}
+					{/each}
+				</div>
 			{/if}
 		</div>
 	</section>
