@@ -250,12 +250,15 @@
 
 {#if open}
 	<div
-		class="fixed inset-0 z-[130] flex items-center justify-center bg-black/70 p-3 sm:p-4"
+		class="fixed inset-0 z-[13000] flex items-center justify-center bg-black/70 p-3 sm:p-4"
 		role="dialog"
 		aria-modal="true"
 		tabindex="0"
 		onkeydown={(e) => {
-			if (e.key === 'Escape') closePicker();
+			if (e.key === 'Escape') {
+				e.stopPropagation();
+				closePicker();
+			}
 		}}
 	>
 		<button

@@ -292,7 +292,9 @@
 		role="dialog"
 		aria-modal="true"
 		tabindex="-1"
-		onkeydown={(event) => { if (event.key === 'Escape') closeModal(); }}
+		onkeydown={(event) => {
+			if (event.key === 'Escape' && !showIconPicker && !showDirectoryModal) closeModal();
+		}}
 	>
 		<button
 			type="button"

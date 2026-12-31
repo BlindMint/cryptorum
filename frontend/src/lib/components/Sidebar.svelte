@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { appActivity, desktopSidebarCollapsed, mobileMenuOpen } from '$lib/stores';
 	import LibraryModal from '$lib/components/LibraryModal.svelte';
@@ -52,10 +53,13 @@
 	let activeResizePointerId: number | null = null;
 	let activeLibraryMenu = $state<Library | null>(null);
 	let libraryMenuPosition = $state({ top: 0, left: 0 });
+	let activeShelfMenu = $state<Shelf | null>(null);
+	let shelfMenuPosition = $state({ top: 0, left: 0 });
 	let librarySortMode = $state<'name' | 'count' | 'length'>('name');
 	let librarySortDir = $state<'asc' | 'desc'>('asc');
 	let showLibrarySortMenu = $state(false);
 	let showShelfModal = $state(false);
+	let editingShelf = $state<Shelf | null>(null);
 	let libraryModalInitialScope = $state<'mixed' | 'books' | 'audio'>('mixed');
 
 	// Library modal state
@@ -353,12 +357,21 @@
 	}
 
 	function openShelfModal() {
+		editingShelf = null;
 		showShelfModal = true;
 	}
 
-	async function handleShelfSaved() {
+	function closeShelfModal() {
 		showShelfModal = false;
+		editingShelf = null;
+	}
+
+	async function handleShelfSaved(saved?: any) {
+		closeShelfModal();
 		await loadData();
+		if (saved?.id && typeof window !== 'undefined') {
+			window.dispatchEvent(new CustomEvent('cryptorum:collection-updated', { detail: saved }));
+		}
 	}
 
 	function closeLibraryModal() {
@@ -368,6 +381,7 @@
 
 	function closeLibraryMenu() {
 		activeLibraryMenu = null;
+		activeShelfMenu = null;
 		showLibrarySortMenu = false;
 	}
 
@@ -385,11 +399,60 @@
 		const menuHeight = 178;
 		const margin = 8;
 
+		activeShelfMenu = null;
 		libraryMenuPosition = {
 			top: Math.min(Math.max(margin, rect.bottom + 4), window.innerHeight - menuHeight - margin),
 			left: Math.min(Math.max(margin, rect.right - menuWidth), window.innerWidth - menuWidth - margin)
 		};
 		activeLibraryMenu = activeLibraryMenu?.id === library.id ? null : library;
+	}
+
+	function openShelfMenu(event: MouseEvent, shelf: Shelf) {
+		event.preventDefault();
+		event.stopPropagation();
+
+		const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+		const menuWidth = 196;
+		const menuHeight = 148;
+		const margin = 8;
+
+		activeLibraryMenu = null;
+		shelfMenuPosition = {
+			top: Math.min(Math.max(margin, rect.bottom + 4), window.innerHeight - menuHeight - margin),
+			left: Math.min(Math.max(margin, rect.right - menuWidth), window.innerWidth - menuWidth - margin)
+		};
+		activeShelfMenu = activeShelfMenu?.id === shelf.id ? null : shelf;
+	}
+
+	async function openEditShelf(shelf: Shelf | null) {
+		if (!shelf) return;
+		closeLibraryMenu();
+		try {
+			const response = await fetch(`/api/shelves/${shelf.id}`, { cache: 'no-store' });
+			editingShelf = response.ok ? await response.json() : shelf;
+			showShelfModal = true;
+		} catch (e) {
+			console.error('Failed to load collection for editing:', e);
+			editingShelf = shelf;
+			showShelfModal = true;
+		}
+	}
+
+	async function deleteShelfFromSidebar(shelf: Shelf | null) {
+		if (!shelf?.id) return;
+		closeLibraryMenu();
+		if (!confirm(`Delete collection "${shelf.name}"? Items will remain in your libraries.`)) return;
+		try {
+			const response = await fetch(`/api/shelves/${shelf.id}`, { method: 'DELETE' });
+			if (response.ok) {
+				await loadData();
+				if ($page.url.pathname === `/shelves/${shelf.id}`) {
+					void goto('/shelves');
+				}
+			}
+		} catch (e) {
+			console.error('Failed to delete collection:', e);
+		}
 	}
 
 	async function openEditLibrary(library: Library | null) {
@@ -598,7 +661,7 @@
 
 <svelte:window onpointermove={moveSidebarPointer} onpointerup={finishSidebarPointer}
 	onpointercancel={cancelSidebarDrag} onblur={cancelSidebarDrag} onclickcapture={suppressDragClick}
-	onkeydown={(event) => { if (event.key === 'Escape') cancelSidebarDrag(); }} />
+	onkeydown={(event) => { if (event.key === 'Escape') { cancelSidebarDrag(); closeLibraryMenu(); } }} />
 
 {#snippet dividerRow(section: SidebarSection, divider: Divider, index: number, total: number)}
 	<SidebarDivider {divider} dragging={sidebarDrag?.key === 'divider:' + divider.id && sidebarDrag.section === section} first={index === 0} last={index === total - 1} startEditing={newDividerId === divider.id}
@@ -947,9 +1010,22 @@
 							</span>
 						{/if}
 					</a>
-					<span class="mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)]">
-						{shelf.book_count}
-					</span>
+					<button
+						type="button"
+						class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/50 hover:bg-[var(--color-surface-600)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]"
+						aria-haspopup="menu"
+						aria-expanded={activeShelfMenu?.id === shelf.id}
+						aria-label="Open actions for {shelf.name}"
+						title="Collection actions"
+						onclick={(event) => openShelfMenu(event, shelf)}
+					>
+						<span class="transition-opacity group-hover/count:opacity-0 group-focus/count:opacity-0 {activeShelfMenu?.id === shelf.id ? 'opacity-0' : ''}">{shelf.book_count}</span>
+						<svg class="absolute h-4 w-4 opacity-0 transition-opacity group-hover/count:opacity-100 group-focus/count:opacity-100 {activeShelfMenu?.id === shelf.id ? 'opacity-100' : ''}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+							<circle cx="12" cy="5" r="2"></circle>
+							<circle cx="12" cy="12" r="2"></circle>
+							<circle cx="12" cy="19" r="2"></circle>
+						</svg>
+					</button>
 				</div>
 
 				{/if}
@@ -1052,11 +1128,58 @@
 	</div>
 {/if}
 
+{#if activeShelfMenu}
+	<div
+		class="floating-surface fixed z-[90] w-[196px] overflow-hidden rounded-lg border py-1"
+		style:top={`${shelfMenuPosition.top}px`}
+		style:left={`${shelfMenuPosition.left}px`}
+		role="menu"
+		tabindex="-1"
+		aria-label="Actions for {activeShelfMenu.name}"
+		onclick={(event) => event.stopPropagation()}
+		onkeydown={(event) => event.stopPropagation()}
+	>
+		<a draggable="false"
+			href="/shelves/{activeShelfMenu.id}"
+			class="block px-2.5 py-1.5 text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)]"
+			role="menuitem"
+			onclick={() => { closeLibraryMenu(); $mobileMenuOpen = false; }}
+		>
+			Open Collection
+		</a>
+		<button
+			type="button"
+			class="block w-full px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)]"
+			role="menuitem"
+			onclick={() => openEditShelf(activeShelfMenu)}
+		>
+			Edit Collection
+		</button>
+		<a draggable="false"
+			href="/shelves"
+			class="block px-2.5 py-1.5 text-sm text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
+			role="menuitem"
+			onclick={() => { closeLibraryMenu(); $mobileMenuOpen = false; }}
+		>
+			Manage Collections
+		</a>
+		<button
+			type="button"
+			class="block w-full px-2.5 py-1.5 text-left text-sm text-red-400 hover:bg-red-500/15 hover:text-red-300"
+			role="menuitem"
+			onclick={() => deleteShelfFromSidebar(activeShelfMenu)}
+		>
+			Delete Collection
+		</button>
+	</div>
+{/if}
+
 <ShelfModal
 	open={showShelfModal}
-	mode="create"
+	mode={editingShelf ? 'edit' : 'create'}
+	shelf={editingShelf}
 	initialMagic={false}
-	onClose={() => showShelfModal = false}
+	onClose={closeShelfModal}
 	onSaved={handleShelfSaved}
 />
 

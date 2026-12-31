@@ -25,9 +25,15 @@
 	let sortBy = $state<'custom' | 'name' | 'count' | 'type'>('custom');
 	const SHELF_SUMMARY_CACHE_KEY = 'cryptorumShelfSummaries';
 
-	onMount(async () => {
+	onMount(() => {
 		seedShelvesFromCache();
-		await fetchShelves();
+		void fetchShelves();
+
+		const handleCollectionUpdated = () => {
+			void fetchShelves();
+		};
+		window.addEventListener('cryptorum:collection-updated', handleCollectionUpdated);
+		return () => window.removeEventListener('cryptorum:collection-updated', handleCollectionUpdated);
 	});
 
 	async function fetchShelves() {
@@ -195,7 +201,7 @@
 									<svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"></path>
 									</svg>
-									<span>Magic</span>
+									<span>Smart</span>
 								{:else}
 									<span>Manual</span>
 								{/if}
