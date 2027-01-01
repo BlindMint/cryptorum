@@ -1467,7 +1467,6 @@
 		<ReaderBookmarkRibbon
 			bookmarked={isCurrentPageBookmarked}
 			hidden={leftSidebarOpen}
-			topBarVisible={topBarVisible}
 			disabled={bookmarkSaving}
 			onclick={() => void toggleCurrentPageBookmark()}
 		/>

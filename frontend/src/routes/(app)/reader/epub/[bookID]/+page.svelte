@@ -2284,7 +2284,6 @@
 		<ReaderBookmarkRibbon
 			bookmarked={isBookmarked}
 			hidden={leftSidebarOpen}
-			topBarVisible={topBarVisible}
 			disabled={bookmarkSaving}
 			onclick={() => void toggleBookmark()}
 		/>

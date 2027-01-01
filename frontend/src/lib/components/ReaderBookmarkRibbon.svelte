@@ -2,7 +2,6 @@
 	interface Props {
 		bookmarked?: boolean;
 		hidden?: boolean;
-		topBarVisible?: boolean;
 		disabled?: boolean;
 		title?: string;
 		onclick: () => void;
@@ -11,7 +10,6 @@
 	let {
 		bookmarked = false,
 		hidden = false,
-		topBarVisible = true,
 		disabled = false,
 		title,
 		onclick
@@ -27,7 +25,6 @@
 	class="reader-bookmark-ribbon"
 	class:bookmarked
 	class:ribbon-hidden={hidden}
-	class:bar-visible={topBarVisible}
 	{disabled}
 	aria-pressed={bookmarked}
 	aria-label={resolvedTitle}
@@ -46,7 +43,7 @@
 	.reader-bookmark-ribbon {
 		position: absolute;
 		left: 0;
-		top: 14px;
+		top: calc(var(--reader-top-bar-height, 52px) + 12px);
 		z-index: 95;
 		display: inline-flex;
 		align-items: center;
@@ -59,15 +56,10 @@
 		opacity: 0.34;
 		cursor: pointer;
 		transition:
-			top 0.22s ease,
 			width 0.18s ease,
 			opacity 0.18s ease,
 			color 0.18s ease,
 			transform 0.2s ease;
-	}
-
-	.reader-bookmark-ribbon.bar-visible {
-		top: calc(var(--reader-top-bar-height, 52px) + 12px);
 	}
 
 	.reader-bookmark-ribbon:hover:not(:disabled),

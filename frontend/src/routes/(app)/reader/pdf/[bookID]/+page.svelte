@@ -1244,7 +1244,6 @@
 		<ReaderBookmarkRibbon
 			bookmarked={isCurrentPageBookmarked}
 			hidden={embedPdfSidebarOpen}
-			topBarVisible={topBarVisible}
 			disabled={bookmarkSaving}
 			onclick={toggleCurrentPageBookmark}
 		/>
