@@ -6,7 +6,18 @@
 	import LibraryModal from '$lib/components/LibraryModal.svelte';
 	import SidebarDivider from '$lib/components/SidebarDivider.svelte';
 	import SidebarSectionMenu from '$lib/components/SidebarSectionMenu.svelte';
-	import { parseSidebarDividers, withSidebarDividers, moveSidebarDivider, reorderSidebarEntry, sidebarEntryKey, type SidebarSection, type SidebarDivider as Divider, type SidebarDividers } from '$lib/utils/sidebar-dividers';
+	import {
+		parseSidebarDividers,
+		normalizeSidebarDividers,
+		hasAnySidebarDividers,
+		withSidebarDividers,
+		moveSidebarDivider,
+		reorderSidebarEntry,
+		sidebarEntryKey,
+		type SidebarSection,
+		type SidebarDivider as Divider,
+		type SidebarDividers
+	} from '$lib/utils/sidebar-dividers';
 	import ShelfModal from '$lib/components/ShelfModal.svelte';
 	import { sidebarDropPosition, reconcileSidebarItems, createSidebarOrderQueue } from '$lib/utils/sidebar-reorder';
 	import { confirmBulkAction } from '$lib/utils/bulk-confirm';
@@ -182,12 +193,59 @@
 	}
 	let newDividerId = $state<string | null>(null);
 	let dividerError = $state('');
-	function saveDividers(section: SidebarSection, next: Divider[]) {
-		dividers = { ...dividers, [section]: next };
+	let dividerRevision = 0;
+	const queueDividerSave = createSidebarOrderQueue();
+
+	async function persistDividersToServer(snapshot: SidebarDividers) {
 		try {
-			localStorage.setItem(DIVIDERS_STORAGE_KEY, JSON.stringify(dividers));
+			await queueDividerSave(async () => {
+				const response = await fetch('/api/settings/sidebar-dividers', {
+					method: 'PUT',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ dividers: snapshot })
+				});
+				if (!response.ok) throw new Error('Failed to save sidebar dividers');
+			});
 			dividerError = '';
-		} catch { dividerError = 'Sidebar dividers could not be saved on this device.'; }
+		} catch {
+			dividerError = 'Sidebar dividers could not be synced to the server.';
+		}
+	}
+
+	async function loadSidebarDividersFromServer() {
+		const startRevision = dividerRevision;
+		try {
+			const response = await fetch('/api/settings/sidebar-dividers', { cache: 'no-store' });
+			if (!response.ok) return;
+			const payload = await response.json();
+			if (dividerRevision !== startRevision) return;
+			if (payload?.dividers && typeof payload.dividers === 'object') {
+				const remote = normalizeSidebarDividers(payload.dividers);
+				dividers = remote;
+				try {
+					localStorage.setItem(DIVIDERS_STORAGE_KEY, JSON.stringify(remote));
+				} catch {
+					// Ignore local cache write errors.
+				}
+				dividerError = '';
+			} else if (hasAnySidebarDividers(dividers)) {
+				void persistDividersToServer(dividers);
+			}
+		} catch {
+			// Fall back silently to local cache when offline.
+		}
+	}
+
+	function saveDividers(section: SidebarSection, next: Divider[]) {
+		const snapshot: SidebarDividers = { ...dividers, [section]: next };
+		dividers = snapshot;
+		dividerRevision++;
+		try {
+			localStorage.setItem(DIVIDERS_STORAGE_KEY, JSON.stringify(snapshot));
+		} catch {
+			// Still sync to SQLite even if browser storage is restricted.
+		}
+		void persistDividersToServer(snapshot);
 	}
 	function addDivider(section: SidebarSection) {
 		const id = crypto.randomUUID();
@@ -204,6 +262,7 @@
 	}
 	let standardLibraries = $derived(libraries.filter((library) => library.media_scope !== 'audio'));
 	let audioLibraries = $derived(libraries.filter((library) => library.media_scope === 'audio'));
+	let showAudioSection = $derived(audioLibraries.length > 0 || dividers.audio.length > 0);
 
 	const libraryRows = $derived(withSidebarDividers(standardLibraries, dividers.libraries));
 	const audioRows = $derived(withSidebarDividers(audioLibraries, dividers.audio));
@@ -318,6 +377,7 @@
 	onMount(async () => {
 		try { dividers = parseSidebarDividers(localStorage.getItem(DIVIDERS_STORAGE_KEY)); }
 		catch { dividerError = 'Sidebar dividers could not be loaded on this device.'; }
+		void loadSidebarDividersFromServer();
 		const storedWidth = localStorage.getItem(SIDEBAR_STORAGE_KEY);
 		if (storedWidth !== null) {
 			const parsedWidth = Number.parseInt(storedWidth, 10);
@@ -396,10 +456,11 @@
 
 		const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
 		const menuWidth = 196;
-		const menuHeight = 178;
+		const menuHeight = 166;
 		const margin = 8;
 
 		activeShelfMenu = null;
+		showLibrarySortMenu = false;
 		libraryMenuPosition = {
 			top: Math.min(Math.max(margin, rect.bottom + 4), window.innerHeight - menuHeight - margin),
 			left: Math.min(Math.max(margin, rect.right - menuWidth), window.innerWidth - menuWidth - margin)
@@ -413,10 +474,11 @@
 
 		const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
 		const menuWidth = 196;
-		const menuHeight = 148;
+		const menuHeight = 124;
 		const margin = 8;
 
 		activeLibraryMenu = null;
+		showLibrarySortMenu = false;
 		shelfMenuPosition = {
 			top: Math.min(Math.max(margin, rect.bottom + 4), window.innerHeight - menuHeight - margin),
 			left: Math.min(Math.max(margin, rect.right - menuWidth), window.innerWidth - menuWidth - margin)
@@ -632,11 +694,11 @@
 	function librarySortLabel() {
 		switch (librarySortMode) {
 			case 'count':
-				return 'Count';
+				return 'Book Count';
 			case 'length':
-				return 'Length';
+				return 'Name Length';
 			default:
-				return 'Sort';
+				return 'Name';
 		}
 	}
 
@@ -693,9 +755,10 @@
 		<a draggable="false"
 			href="/"
 			onclick={closeMobileNavigation}
-			class="flex items-center gap-2 rounded-md px-2.5 py-1.5 transition-all duration-200 {isActive('/') ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
+			aria-current={isActive('/') ? 'page' : undefined}
+			class="sidebar-nav-item {isActive('/') ? 'is-active' : ''}"
 		>
-			<svg class="h-[1.125rem] w-[1.125rem] shrink-0 transition-transform duration-200 {isActive('/') ? '' : 'group-hover:scale-110'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+			<svg class="h-[1.125rem] w-[1.125rem] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path>
 			</svg>
 			<span>Dashboard</span>
@@ -704,26 +767,46 @@
 		<a draggable="false"
 			href="/library"
 			onclick={closeMobileNavigation}
-			class="flex items-center gap-2 rounded-md px-2.5 py-1.5 transition-all duration-200 {isActive('/library') ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
+			aria-current={isActive('/library') ? 'page' : undefined}
+			class="sidebar-nav-item {isActive('/library') ? 'is-active' : ''}"
 		>
-			<svg class="h-[1.125rem] w-[1.125rem] shrink-0 transition-transform duration-200 {isActive('/library') ? '' : 'group-hover:scale-110'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
+			<svg class="h-[1.125rem] w-[1.125rem] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
 			</svg>
 			<span>All Books</span>
 		</a>
 
-		<a draggable="false" href="/folders" onclick={closeMobileNavigation}
-			class="order-2 flex items-center gap-2 rounded-md px-2.5 py-1.5 transition-all duration-200 {isActive('/folders') ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}" aria-current={isActive('/folders') ? 'page' : undefined}>
-			<svg class="h-[1.125rem] w-[1.125rem] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>
+		<a draggable="false"
+			href="/audio"
+			onclick={closeMobileNavigation}
+			aria-current={isActive('/audio') ? 'page' : undefined}
+			class="sidebar-nav-item {isActive('/audio') ? 'is-active' : ''}"
+		>
+			<svg class="h-[1.125rem] w-[1.125rem] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 18V5l11-2v12M9 18c0 1.1-1.34 2-3 2s-3-.9-3-2 1.34-2 3-2 3 .9 3 2Zm11-3c0 1.1-1.34 2-3 2s-3-.9-3-2 1.34-2 3-2 3 .9 3 2Z" />
+			</svg>
+			<span>All Audio</span>
+		</a>
+
+		<a draggable="false"
+			href="/folders"
+			onclick={closeMobileNavigation}
+			aria-current={isActive('/folders') ? 'page' : undefined}
+			class="sidebar-nav-item {isActive('/folders') ? 'is-active' : ''}"
+		>
+			<svg class="h-[1.125rem] w-[1.125rem] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+				<path stroke-linecap="round" stroke-linejoin="round" d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+			</svg>
 			<span>Folders</span>
 		</a>
 
 		<a draggable="false"
 			href="/authors"
 			onclick={closeMobileNavigation}
-			class="order-3 flex items-center gap-2 rounded-md px-2.5 py-1.5 transition-all duration-200 {isActive('/authors') ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
+			aria-current={isActive('/authors') ? 'page' : undefined}
+			class="sidebar-nav-item {isActive('/authors') ? 'is-active' : ''}"
 		>
-			<svg class="h-[1.125rem] w-[1.125rem] shrink-0 transition-transform duration-200 {isActive('/authors') ? '' : 'group-hover:scale-110'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+			<svg class="h-[1.125rem] w-[1.125rem] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
 			</svg>
 			<span>Authors</span>
@@ -732,96 +815,117 @@
 		<a draggable="false"
 			href="/series"
 			onclick={closeMobileNavigation}
-			class="order-4 flex items-center gap-2 rounded-md px-2.5 py-1.5 transition-all duration-200 {isActive('/series') ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
+			aria-current={isActive('/series') ? 'page' : undefined}
+			class="sidebar-nav-item {isActive('/series') ? 'is-active' : ''}"
 		>
-			<svg class="h-[1.125rem] w-[1.125rem] shrink-0 transition-transform duration-200 {isActive('/series') ? '' : 'group-hover:scale-110'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+			<svg class="h-[1.125rem] w-[1.125rem] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
 			</svg>
 			<span>Series</span>
-		</a>
-
-		<a draggable="false"
-			href="/audio"
-			onclick={closeMobileNavigation}
-			class="order-2 flex items-center gap-2 rounded-md px-2.5 py-1.5 transition-all duration-200 {isActive('/audio') ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
-		>
-			<svg class="h-[1.125rem] w-[1.125rem] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 18V5l11-2v12M9 18c0 1.1-1.34 2-3 2s-3-.9-3-2 1.34-2 3-2 3 .9 3 2Zm11-3c0 1.1-1.34 2-3 2s-3-.9-3-2 1.34-2 3-2 3 .9 3 2Z"/></svg>
-			<span>All Audio</span>
 		</a>
 	</div>
 
 	<div class="mx-2.5 h-px bg-[var(--color-surface-border)]"></div>
 
-	<nav class="custom-scrollbar min-h-0 flex-1 space-y-2.5 overflow-x-hidden overflow-y-auto p-2.5 text-[0.9375rem] leading-[1.375rem]">
+	<nav class="custom-scrollbar min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto p-2.5 text-[0.9375rem] leading-[1.375rem]">
 		{#if orderError}<p role="alert" class="px-2.5 text-xs text-[var(--color-surface-text-muted)]">{orderError}</p>{/if}
 		{#if dividerError}<p role="alert" class="px-2.5 text-xs text-[var(--color-surface-text-muted)]">{dividerError}</p>{/if}
 		<div>
-			<div class="flex items-center justify-between px-2.5 py-1.5">
+			<div class="flex items-center justify-between px-2.5 py-1">
 				<a draggable="false"
 					href="/libraries"
 					onclick={closeMobileNavigation}
 					class="flex items-center gap-1.5 rounded-md text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)] transition-colors hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]"
 					aria-label="View libraries"
 				>
-					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 14v3m4-3v3m4-3v3M3 21h18M3 10h18M3 7l9-4 9 4M4 10h16v11H4V10z"></path>
 					</svg>
 					<span>Libraries</span>
 				</a>
 				<div class="flex items-center gap-0.5">
 					<div class="relative">
-						<div class="inline-flex h-7 overflow-hidden rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-700)]">
-							<button
-								type="button"
-								onclick={(event) => { event.stopPropagation(); showLibrarySortMenu = !showLibrarySortMenu; }}
-								class="min-w-0 px-2 text-xs font-medium text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-600)] focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--color-primary-500)]"
-								aria-haspopup="menu"
-								aria-expanded={showLibrarySortMenu}
-								aria-label="Sort libraries by {librarySortLabel()}"
-								title="Sort libraries by {librarySortLabel()}"
-							>
-								{librarySortLabel()}
-							</button>
-							<button
-								type="button"
-								onclick={(event) => { event.stopPropagation(); toggleLibrarySortDirection(); }}
-								class="flex w-7 items-center justify-center border-l border-[var(--color-surface-border)] text-[var(--color-primary-400)] transition-colors hover:bg-[var(--color-surface-600)] focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--color-primary-500)]"
-								title={librarySortDir === 'asc' ? 'Sort ascending' : 'Sort descending'}
-								aria-label={librarySortDir === 'asc' ? 'Sort libraries ascending' : 'Sort libraries descending'}
-							>
-								<span class="text-sm leading-none">{librarySortDir === 'asc' ? '↑' : '↓'}</span>
-							</button>
-						</div>
+						<button
+							type="button"
+							onclick={(event) => {
+								event.stopPropagation();
+								activeLibraryMenu = null;
+								activeShelfMenu = null;
+								showLibrarySortMenu = !showLibrarySortMenu;
+							}}
+							class="flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] {showLibrarySortMenu ? 'bg-[var(--color-surface-base)] text-[var(--color-primary-400)]' : ''}"
+							aria-haspopup="menu"
+							aria-expanded={showLibrarySortMenu}
+							aria-label="Sort libraries ({librarySortLabel()}, {librarySortDir === 'asc' ? 'ascending' : 'descending'})"
+							title="Sort libraries ({librarySortLabel()} {librarySortDir === 'asc' ? '↑' : '↓'})"
+						>
+							<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7h11M3 12h8M3 17h5m9-10v10m0 0l-3-3m3 3l3-3"></path>
+							</svg>
+						</button>
 						{#if showLibrarySortMenu}
-							<div class="floating-surface absolute right-0 top-full z-[85] mt-1 w-28 overflow-hidden rounded-md border py-0.5" role="menu">
+							<div
+								class="floating-surface absolute right-0 top-full z-[85] mt-1 w-44 rounded-md border border-[var(--color-surface-border)] p-1 shadow-lg"
+								role="menu"
+								tabindex="-1"
+								onclick={(event) => event.stopPropagation()}
+								onkeydown={(event) => event.stopPropagation()}
+							>
 								<button
 									type="button"
-									class="block w-full px-2.5 py-1.5 text-left text-xs text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-base)] {librarySortMode === 'name' ? 'text-[var(--color-primary-300)]' : ''}"
-									onclick={(event) => { event.stopPropagation(); showLibrarySortMenu = false; applyLibrarySort('name'); }}
+									role="menuitemradio"
+									aria-checked={librarySortMode === 'name'}
+									class="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--color-surface-base)] {librarySortMode === 'name' ? 'font-medium text-[var(--color-primary-300)]' : 'text-[var(--color-surface-text)]'}"
+									onclick={() => { showLibrarySortMenu = false; applyLibrarySort('name'); }}
 								>
-									Name
+									<span>Name</span>
+									{#if librarySortMode === 'name'}<span aria-hidden="true">✓</span>{/if}
 								</button>
 								<button
 									type="button"
-									class="block w-full px-2.5 py-1.5 text-left text-xs text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-base)] {librarySortMode === 'count' ? 'text-[var(--color-primary-300)]' : ''}"
-									onclick={(event) => { event.stopPropagation(); showLibrarySortMenu = false; applyLibrarySort('count'); }}
+									role="menuitemradio"
+									aria-checked={librarySortMode === 'count'}
+									class="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--color-surface-base)] {librarySortMode === 'count' ? 'font-medium text-[var(--color-primary-300)]' : 'text-[var(--color-surface-text)]'}"
+									onclick={() => { showLibrarySortMenu = false; applyLibrarySort('count'); }}
 								>
-									Count
+									<span>Book Count</span>
+									{#if librarySortMode === 'count'}<span aria-hidden="true">✓</span>{/if}
 								</button>
 								<button
 									type="button"
-									class="block w-full px-2.5 py-1.5 text-left text-xs text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-base)] {librarySortMode === 'length' ? 'text-[var(--color-primary-300)]' : ''}"
-									onclick={(event) => { event.stopPropagation(); showLibrarySortMenu = false; applyLibrarySort('length'); }}
+									role="menuitemradio"
+									aria-checked={librarySortMode === 'length'}
+									class="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--color-surface-base)] {librarySortMode === 'length' ? 'font-medium text-[var(--color-primary-300)]' : 'text-[var(--color-surface-text)]'}"
+									onclick={() => { showLibrarySortMenu = false; applyLibrarySort('length'); }}
 								>
-									Length
+									<span>Name Length</span>
+									{#if librarySortMode === 'length'}<span aria-hidden="true">✓</span>{/if}
+								</button>
+								<div class="my-1 border-t border-[var(--color-surface-border)]/70"></div>
+								<button
+									type="button"
+									role="menuitem"
+									class="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-base)]"
+									onclick={() => { toggleLibrarySortDirection(); }}
+								>
+									<span>Direction</span>
+									<span class="font-medium text-[var(--color-primary-400)]">{librarySortDir === 'asc' ? 'Asc ↑' : 'Desc ↓'}</span>
 								</button>
 							</div>
 						{/if}
 					</div>
-					<SidebarSectionMenu label="Libraries" createLabel="Add Library" oncreate={() => openLibraryModal()} onadd={() => addDivider('libraries')} />
+					<SidebarSectionMenu
+						label="Libraries"
+						createLabel="Add Library"
+						secondaryLabel={showAudioSection ? undefined : 'Add Audio Library'}
+						oncreate={() => openLibraryModal()}
+						onsecondary={showAudioSection ? undefined : () => { openLibraryModal('audio'); closeMobileNavigation(); }}
+						onadd={() => addDivider('libraries')}
+					/>
 				</div>
 			</div>
 
+			<div class="space-y-0.5">
 			{#each libraryRows as entry, index (entry.type === 'divider' ? 'divider:' + entry.divider.id : 'item:' + entry.item.id)}
 				<div role="listitem" class="sidebar-reorder-row relative" class:sidebar-row-dragging={sidebarDrag?.section === 'libraries' && sidebarDrag.key === sidebarEntryKey(entry)}
 					data-sidebar-section="libraries" data-sidebar-row={sidebarEntryKey(entry)}
@@ -835,66 +939,59 @@
 				{:else}
 					{@const library = entry.item}
 				{@const parsedLibraryIcon = parseLibraryIcon(library.icon || DEFAULT_LIBRARY_ICON)}
-				<div
-					class="group/library-row relative flex items-center rounded-md transition-all duration-200 {isActive('/library?library=' + library.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
-				>
-
+				{@const active = isActive('/library?library=' + library.id)}
+				{@const menuOpen = activeLibraryMenu?.id === library.id}
+				<div class="sidebar-item-row {active ? 'is-active' : ''} {menuOpen ? 'menu-open' : ''}">
 					<a draggable="false"
 						href="/library?library={library.id}"
 						onclick={closeMobileNavigation}
-						class="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5"
+						aria-current={active ? 'page' : undefined}
+						class="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2.5 pr-1"
 					>
-							{#if isLibraryScanActive(library)}
-								<svg class="animate-scan-spin h-[1.125rem] w-[1.125rem] flex-shrink-0 text-[var(--color-primary-500)] transition-transform duration-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
-								</svg>
-							{:else}
-								<div class="sidebar-icon-svg h-[1.125rem] w-[1.125rem] flex-shrink-0 text-[var(--color-primary-500)] transition-transform duration-200 group-hover/library-row:hidden">
-									{#if parsedLibraryIcon?.svg}
-										{@html parsedLibraryIcon.svg}
-									{:else}
-										<svg class="h-full w-full" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-											<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
-										</svg>
-									{/if}
-								</div>
-								<svg class="hidden h-[1.125rem] w-[1.125rem] flex-shrink-0 cursor-grab text-[var(--color-surface-text-muted)] group-hover/library-row:block" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-									<circle cx="9" cy="7" r="1.5"></circle>
-									<circle cx="15" cy="7" r="1.5"></circle>
-									<circle cx="9" cy="12" r="1.5"></circle>
-									<circle cx="15" cy="12" r="1.5"></circle>
-									<circle cx="9" cy="17" r="1.5"></circle>
-									<circle cx="15" cy="17" r="1.5"></circle>
-								</svg>
-							{/if}
-							<span class="min-w-0 flex-1 truncate">{library.name}</span>
+						{#if isLibraryScanActive(library)}
+							<svg class="animate-scan-spin h-[1.125rem] w-[1.125rem] flex-shrink-0 text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+							</svg>
+						{:else}
+							<div class="sidebar-icon-svg h-[1.125rem] w-[1.125rem] flex-shrink-0 text-[var(--color-primary-500)]">
+								{#if parsedLibraryIcon?.svg}
+									{@html parsedLibraryIcon.svg}
+								{:else}
+									<svg class="h-full w-full" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+									</svg>
+								{/if}
+							</div>
+						{/if}
+						<span class="min-w-0 flex-1 truncate">{library.name}</span>
 					</a>
 					<button
 						type="button"
-						class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/50 hover:bg-[var(--color-surface-600)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]"
+						class="sidebar-row-action-btn"
 						aria-haspopup="menu"
-						aria-expanded={activeLibraryMenu?.id === library.id}
+						aria-expanded={menuOpen}
 						aria-label="Open actions for {library.name}"
 						title="Library actions"
 						onclick={(event) => openLibraryMenu(event, library)}
 					>
-						<span class="transition-opacity group-hover/count:opacity-0 group-focus/count:opacity-0 {activeLibraryMenu?.id === library.id ? 'opacity-0' : ''}">{library.book_count}</span>
-						<svg class="absolute h-4 w-4 opacity-0 transition-opacity group-hover/count:opacity-100 group-focus/count:opacity-100 {activeLibraryMenu?.id === library.id ? 'opacity-100' : ''}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+						<span class="sidebar-row-count">{library.book_count}</span>
+						<svg class="sidebar-row-dots" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
 							<circle cx="12" cy="5" r="2"></circle>
 							<circle cx="12" cy="12" r="2"></circle>
 							<circle cx="12" cy="19" r="2"></circle>
 						</svg>
 					</button>
 				</div>
-
 				{/if}
 
 				</div>
 			{/each}
+			</div>
 		</div>
 
+		{#if showAudioSection}
 		<div>
-			<div class="flex items-center justify-between px-2.5 py-1.5">
+			<div class="flex items-center justify-between px-2.5 py-1">
 				<a draggable="false" href="/audio" onclick={closeMobileNavigation} class="flex items-center gap-1.5 rounded-md text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)] transition-colors hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]" aria-label="View all audio">
 					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 18V5l11-2v12M9 18c0 1.1-1.34 2-3 2s-3-.9-3-2 1.34-2 3-2 3 .9 3 2Zm11-3c0 1.1-1.34 2-3 2s-3-.9-3-2 1.34-2 3-2 3 .9 3 2Z"/></svg>
 					<span>Audio Libraries</span>
@@ -904,6 +1001,7 @@
 				</div>
 			</div>
 
+			<div class="space-y-0.5">
 			{#each audioRows as entry, index (entry.type === 'divider' ? 'divider:' + entry.divider.id : 'item:' + entry.item.id)}
 				<div role="listitem" class="sidebar-reorder-row relative" class:sidebar-row-dragging={sidebarDrag?.section === 'audio' && sidebarDrag.key === sidebarEntryKey(entry)}
 					data-sidebar-section="audio" data-sidebar-row={sidebarEntryKey(entry)}
@@ -917,38 +1015,41 @@
 				{:else}
 					{@const library = entry.item}
 				{@const parsedAudioLibraryIcon = parseLibraryIcon(library.icon || DEFAULT_AUDIO_LIBRARY_ICON)}
-				<div class="group/audio-library-row relative flex items-center rounded-md transition-all duration-200 {isActive('/audio?library=' + library.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:translate-x-0.5 hover:bg-[var(--color-surface-base)] hover:shadow-sm'}">
-					<a draggable="false" href="/audio?library={library.id}" onclick={closeMobileNavigation} class="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5">
+				{@const active = isActive('/audio?library=' + library.id)}
+				{@const menuOpen = activeLibraryMenu?.id === library.id}
+				<div class="sidebar-item-row {active ? 'is-active' : ''} {menuOpen ? 'menu-open' : ''}">
+					<a draggable="false" href="/audio?library={library.id}" onclick={closeMobileNavigation} aria-current={active ? 'page' : undefined} class="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2.5 pr-1">
 						{#if isLibraryScanActive(library)}
-							<svg class="h-[1.125rem] w-[1.125rem] flex-none animate-scan-spin text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 0 0 4.582 9M4 4v5h5m11 11v-5h-.581m0 0A8.003 8.003 0 0 1 4.062 13M20 20v-5h-5"/></svg>
+							<svg class="h-[1.125rem] w-[1.125rem] flex-none animate-scan-spin text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 0 0 4.582 9M4 4v5h5m11 11v-5h-.581m0 0A8.003 8.003 0 0 1 4.062 13M20 20v-5h-5"/></svg>
 						{:else if parsedAudioLibraryIcon?.svg}
 							<div class="sidebar-icon-svg h-[1.125rem] w-[1.125rem] flex-none text-[var(--color-primary-400)]">{@html parsedAudioLibraryIcon.svg}</div>
 						{:else}
-							<svg class="h-[1.125rem] w-[1.125rem] flex-none text-[var(--color-primary-400)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="15" r="3"/></svg>
+							<svg class="h-[1.125rem] w-[1.125rem] flex-none text-[var(--color-primary-400)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 18V5l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="15" r="3"/></svg>
 						{/if}
 						<span class="min-w-0 flex-1 truncate">{library.name}</span>
 					</a>
-					<button type="button" class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-none items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/50 hover:bg-[var(--color-surface-600)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]" aria-haspopup="menu" aria-expanded={activeLibraryMenu?.id === library.id} aria-label="Open actions for {library.name}" title="Audio library actions" onclick={(event) => openLibraryMenu(event, library)}>
-						<span class="transition-opacity group-hover/count:opacity-0 {activeLibraryMenu?.id === library.id ? 'opacity-0' : ''}">{library.book_count}</span>
-						<svg class="absolute h-4 w-4 opacity-0 transition-opacity group-hover/count:opacity-100 {activeLibraryMenu?.id === library.id ? 'opacity-100' : ''}" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+					<button type="button" class="sidebar-row-action-btn" aria-haspopup="menu" aria-expanded={menuOpen} aria-label="Open actions for {library.name}" title="Audio library actions" onclick={(event) => openLibraryMenu(event, library)}>
+						<span class="sidebar-row-count">{library.book_count}</span>
+						<svg class="sidebar-row-dots" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
 					</button>
 				</div>
-
 				{/if}
 
 				</div>
 			{/each}
+			</div>
 		</div>
+		{/if}
 
 		<div>
-			<div class="flex items-center justify-between px-2.5 py-1.5">
+			<div class="flex items-center justify-between px-2.5 py-1">
 				<a draggable="false"
 					href="/shelves"
 					onclick={closeMobileNavigation}
 					class="flex items-center gap-1.5 rounded-md text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)] transition-colors hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]"
 					aria-label="View collections"
 				>
-					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"></path>
 					</svg>
 					<span>Collections</span>
@@ -958,6 +1059,7 @@
 				</div>
 			</div>
 
+			<div class="space-y-0.5">
 			{#each shelfRows as entry, index (entry.type === 'divider' ? 'divider:' + entry.divider.id : 'item:' + entry.item.id)}
 				<div role="listitem" class="sidebar-reorder-row relative" class:sidebar-row-dragging={sidebarDrag?.section === 'collections' && sidebarDrag.key === sidebarEntryKey(entry)}
 					data-sidebar-section="collections" data-sidebar-row={sidebarEntryKey(entry)}
@@ -971,32 +1073,24 @@
 				{:else}
 					{@const shelf = entry.item}
 				{@const parsedShelfIcon = parseLibraryIcon(shelf.icon || (shelf.is_magic === 1 ? DEFAULT_MAGIC_SHELF_ICON : DEFAULT_SHELF_ICON))}
-				<div
-					class="group/shelf-row relative flex items-center rounded-md transition-all duration-200 {isActive('/shelves/' + shelf.id) ? 'bg-[var(--color-primary-500)]/20 text-[var(--color-primary-500)] shadow-sm' : 'text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] hover:translate-x-0.5 hover:shadow-sm'}"
-				>
-
+				{@const active = isActive('/shelves/' + shelf.id)}
+				{@const menuOpen = activeShelfMenu?.id === shelf.id}
+				<div class="sidebar-item-row {active ? 'is-active' : ''} {menuOpen ? 'menu-open' : ''}">
 					<a draggable="false"
 						href="/shelves/{shelf.id}"
-						class="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5"
+						aria-current={active ? 'page' : undefined}
+						class="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2.5 pr-1"
 						onclick={closeMobileNavigation}
 					>
-						<div class="sidebar-icon-svg h-[1.125rem] w-[1.125rem] flex-shrink-0 text-[var(--color-primary-400)] transition-transform duration-200 group-hover/shelf-row:hidden">
+						<div class="sidebar-icon-svg h-[1.125rem] w-[1.125rem] flex-shrink-0 text-[var(--color-primary-400)]">
 							{#if parsedShelfIcon?.svg}
 								{@html parsedShelfIcon.svg}
 							{:else}
-								<svg class="h-full w-full" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<svg class="h-full w-full" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"></path>
 								</svg>
 							{/if}
 						</div>
-						<svg class="hidden h-[1.125rem] w-[1.125rem] flex-shrink-0 cursor-grab text-[var(--color-surface-text-muted)] group-hover/shelf-row:block" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-							<circle cx="9" cy="7" r="1.5"></circle>
-							<circle cx="15" cy="7" r="1.5"></circle>
-							<circle cx="9" cy="12" r="1.5"></circle>
-							<circle cx="15" cy="12" r="1.5"></circle>
-							<circle cx="9" cy="17" r="1.5"></circle>
-							<circle cx="15" cy="17" r="1.5"></circle>
-						</svg>
 						<span class="min-w-0 flex-1 truncate">{shelf.name}</span>
 						{#if shelf.is_magic === 1}
 							<span
@@ -1012,26 +1106,26 @@
 					</a>
 					<button
 						type="button"
-						class="group/count relative mr-1.5 inline-flex h-6 min-w-7 flex-shrink-0 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-700)] px-1.5 text-xs font-semibold tabular-nums text-[var(--color-surface-text)] transition-colors hover:border-[var(--color-primary-500)]/50 hover:bg-[var(--color-surface-600)] hover:text-[var(--color-surface-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)]"
+						class="sidebar-row-action-btn"
 						aria-haspopup="menu"
-						aria-expanded={activeShelfMenu?.id === shelf.id}
+						aria-expanded={menuOpen}
 						aria-label="Open actions for {shelf.name}"
 						title="Collection actions"
 						onclick={(event) => openShelfMenu(event, shelf)}
 					>
-						<span class="transition-opacity group-hover/count:opacity-0 group-focus/count:opacity-0 {activeShelfMenu?.id === shelf.id ? 'opacity-0' : ''}">{shelf.book_count}</span>
-						<svg class="absolute h-4 w-4 opacity-0 transition-opacity group-hover/count:opacity-100 group-focus/count:opacity-100 {activeShelfMenu?.id === shelf.id ? 'opacity-100' : ''}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+						<span class="sidebar-row-count">{shelf.book_count}</span>
+						<svg class="sidebar-row-dots" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
 							<circle cx="12" cy="5" r="2"></circle>
 							<circle cx="12" cy="12" r="2"></circle>
 							<circle cx="12" cy="19" r="2"></circle>
 						</svg>
 					</button>
 				</div>
-
 				{/if}
 
 				</div>
 			{/each}
+			</div>
 		</div>
 
 	</nav>
@@ -1067,7 +1161,7 @@
 
 {#if activeLibraryMenu}
 	<div
-		class="floating-surface fixed z-[90] w-[196px] overflow-hidden rounded-lg border py-1"
+		class="floating-surface fixed z-[90] w-[196px] overflow-hidden rounded-lg border p-1 shadow-lg"
 		style:top={`${libraryMenuPosition.top}px`}
 		style:left={`${libraryMenuPosition.left}px`}
 		role="menu"
@@ -1076,17 +1170,9 @@
 		onclick={(event) => event.stopPropagation()}
 		onkeydown={(event) => event.stopPropagation()}
 	>
-		<a draggable="false"
-			href={activeLibraryMenu.media_scope === 'audio' ? `/audio?library=${activeLibraryMenu.id}` : `/library?library=${activeLibraryMenu.id}`}
-			class="block px-2.5 py-1.5 text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)]"
-			role="menuitem"
-			onclick={() => { closeLibraryMenu(); $mobileMenuOpen = false; }}
-		>
-			Open {activeLibraryMenu.media_scope === 'audio' ? 'Audio Library' : 'Library'}
-		</a>
 		<button
 			type="button"
-			class="block w-full px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)]"
+			class="block w-full rounded px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-base)]"
 			role="menuitem"
 			onclick={() => openEditLibrary(activeLibraryMenu)}
 		>
@@ -1094,16 +1180,17 @@
 		</button>
 		<button
 			type="button"
-			class="block w-full px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)] disabled:cursor-not-allowed disabled:opacity-60"
+			class="block w-full rounded px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-base)] disabled:cursor-not-allowed disabled:opacity-60"
 			role="menuitem"
 			disabled={isLibraryScanActive(activeLibraryMenu)}
 			onclick={() => scanLibrary(activeLibraryMenu)}
 		>
 			{isLibraryScanActive(activeLibraryMenu) ? 'Scan Running' : 'Scan Library'}
 		</button>
+		<div class="my-1 border-t border-[var(--color-surface-border)]/70"></div>
 		<button
 			type="button"
-			class="block w-full px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)]"
+			class="block w-full rounded px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-base)]"
 			role="menuitem"
 			onclick={() => regenerateLibraryCovers(activeLibraryMenu, 'all')}
 		>
@@ -1111,15 +1198,16 @@
 		</button>
 		<button
 			type="button"
-			class="block w-full px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)]"
+			class="block w-full rounded px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-base)]"
 			role="menuitem"
 			onclick={() => regenerateLibraryCovers(activeLibraryMenu, 'missing')}
 		>
 			Regenerate Missing Covers
 		</button>
+		<div class="my-1 border-t border-[var(--color-surface-border)]/70"></div>
 		<a draggable="false"
 			href="/settings?tab=general"
-			class="block px-2.5 py-1.5 text-sm text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
+			class="block rounded px-2.5 py-1.5 text-sm text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
 			role="menuitem"
 			onclick={() => { closeLibraryMenu(); $mobileMenuOpen = false; }}
 		>
@@ -1130,7 +1218,7 @@
 
 {#if activeShelfMenu}
 	<div
-		class="floating-surface fixed z-[90] w-[196px] overflow-hidden rounded-lg border py-1"
+		class="floating-surface fixed z-[90] w-[196px] overflow-hidden rounded-lg border p-1 shadow-lg"
 		style:top={`${shelfMenuPosition.top}px`}
 		style:left={`${shelfMenuPosition.left}px`}
 		role="menu"
@@ -1139,17 +1227,9 @@
 		onclick={(event) => event.stopPropagation()}
 		onkeydown={(event) => event.stopPropagation()}
 	>
-		<a draggable="false"
-			href="/shelves/{activeShelfMenu.id}"
-			class="block px-2.5 py-1.5 text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)]"
-			role="menuitem"
-			onclick={() => { closeLibraryMenu(); $mobileMenuOpen = false; }}
-		>
-			Open Collection
-		</a>
 		<button
 			type="button"
-			class="block w-full px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] hover:bg-[var(--color-surface-base)]"
+			class="block w-full rounded px-2.5 py-1.5 text-left text-sm text-[var(--color-surface-text)] transition-colors hover:bg-[var(--color-surface-base)]"
 			role="menuitem"
 			onclick={() => openEditShelf(activeShelfMenu)}
 		>
@@ -1157,15 +1237,16 @@
 		</button>
 		<a draggable="false"
 			href="/shelves"
-			class="block px-2.5 py-1.5 text-sm text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
+			class="block rounded px-2.5 py-1.5 text-sm text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
 			role="menuitem"
 			onclick={() => { closeLibraryMenu(); $mobileMenuOpen = false; }}
 		>
 			Manage Collections
 		</a>
+		<div class="my-1 border-t border-[var(--color-surface-border)]/70"></div>
 		<button
 			type="button"
-			class="block w-full px-2.5 py-1.5 text-left text-sm text-red-400 hover:bg-red-500/15 hover:text-red-300"
+			class="block w-full rounded px-2.5 py-1.5 text-left text-sm text-red-400 transition-colors hover:bg-red-500/15 hover:text-red-300"
 			role="menuitem"
 			onclick={() => deleteShelfFromSidebar(activeShelfMenu)}
 		>
@@ -1204,4 +1285,114 @@
 		overflow: visible;
 	}
 
+	.sidebar-nav-item,
+	.sidebar-item-row {
+		position: relative;
+		display: flex;
+		align-items: center;
+		border-radius: 6px;
+		color: var(--color-surface-text);
+		transition: background-color 140ms ease, color 140ms ease;
+	}
+
+	.sidebar-nav-item {
+		gap: 8px;
+		padding: 6px 10px;
+	}
+
+	.sidebar-nav-item:hover,
+	.sidebar-item-row:hover {
+		background: color-mix(in srgb, var(--color-surface-base) 85%, transparent);
+	}
+
+	.sidebar-nav-item.is-active,
+	.sidebar-item-row.is-active {
+		background: color-mix(in srgb, var(--color-primary-500) 15%, transparent);
+		color: var(--color-primary-400);
+		font-weight: 500;
+	}
+
+	.sidebar-nav-item.is-active::before,
+	.sidebar-item-row.is-active::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		top: 5px;
+		bottom: 5px;
+		width: 2.5px;
+		border-radius: 999px;
+		background: var(--color-primary-500);
+	}
+
+	.sidebar-row-action-btn {
+		position: relative;
+		margin-right: 4px;
+		display: inline-flex;
+		height: 26px;
+		min-width: 26px;
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		padding: 0 6px;
+		color: var(--color-surface-text-muted);
+		font-size: 12px;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		cursor: pointer;
+		transition: background-color 140ms ease, color 140ms ease;
+	}
+
+	.sidebar-item-row.is-active .sidebar-row-action-btn {
+		color: var(--color-primary-300, var(--color-primary-400));
+	}
+
+	.sidebar-row-action-btn:hover,
+	.sidebar-item-row.menu-open .sidebar-row-action-btn {
+		background: color-mix(in srgb, var(--color-surface-base) 92%, transparent);
+		color: var(--color-surface-text);
+	}
+
+	.sidebar-row-action-btn:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: -1px;
+	}
+
+	.sidebar-row-dots {
+		width: 15px;
+		height: 15px;
+		flex-shrink: 0;
+	}
+
+	/* On hover-capable devices, swap count -> ⋮ smoothly on whole-row hover, focus, or open menu. */
+	@media (hover: hover) {
+		.sidebar-row-count {
+			transition: opacity 130ms ease;
+		}
+		.sidebar-row-dots {
+			position: absolute;
+			opacity: 0;
+			transition: opacity 130ms ease;
+		}
+		.sidebar-item-row:hover .sidebar-row-count,
+		.sidebar-item-row.menu-open .sidebar-row-count,
+		.sidebar-row-action-btn:focus-visible .sidebar-row-count {
+			opacity: 0;
+		}
+		.sidebar-item-row:hover .sidebar-row-dots,
+		.sidebar-item-row.menu-open .sidebar-row-dots,
+		.sidebar-row-action-btn:focus-visible .sidebar-row-dots {
+			opacity: 1;
+		}
+	}
+
+	/* On touch devices, keep the count visible alongside a subtle ⋮ affordance. */
+	@media (hover: none) {
+		.sidebar-row-dots {
+			opacity: 0.7;
+		}
+	}
 </style>

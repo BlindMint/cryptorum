@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	appThemeSettingsKey        = "app_theme"
-	notificationPrefsSettingID = "notification_preferences"
-	maxThemeSettingsBodyBytes  = 8 << 20 // 8 MiB to accommodate optional custom background images
-	maxNotifPrefsBodyBytes     = 64 << 10
+	appThemeSettingsKey         = "app_theme"
+	notificationPrefsSettingID  = "notification_preferences"
+	sidebarDividersSettingKey   = "sidebar_dividers"
+	maxThemeSettingsBodyBytes   = 8 << 20 // 8 MiB to accommodate optional custom background images
+	maxNotifPrefsBodyBytes      = 64 << 10
+	maxSidebarDividersBodyBytes = 64 << 10
 )
 
 func loadJSONAppSetting(key string) (map[string]interface{}, error) {
@@ -100,5 +102,35 @@ func updateNotificationPreferencesHandler(w http.ResponseWriter, r *http.Request
 	jsonResponse(w, http.StatusOK, map[string]interface{}{
 		"status":      "ok",
 		"preferences": req.Preferences,
+	})
+}
+
+func getSidebarDividersHandler(w http.ResponseWriter, r *http.Request) {
+	dividers, err := loadJSONAppSetting(sidebarDividersSettingKey)
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to load sidebar dividers")
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]interface{}{
+		"dividers": dividers,
+	})
+}
+
+func updateSidebarDividersHandler(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxSidebarDividersBodyBytes)
+	var req struct {
+		Dividers map[string]interface{} `json:"dividers"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Dividers == nil {
+		errorResponse(w, http.StatusBadRequest, "Invalid sidebar dividers payload")
+		return
+	}
+	if err := saveJSONAppSetting(sidebarDividersSettingKey, req.Dividers); err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to save sidebar dividers")
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]interface{}{
+		"status":   "ok",
+		"dividers": req.Dividers,
 	})
 }

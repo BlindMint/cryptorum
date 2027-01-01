@@ -7,22 +7,42 @@ export interface SidebarDivider {
 export type SidebarDividers = Record<SidebarSection, SidebarDivider[]>;
 export type SidebarEntry<T> = { type: 'item'; item: T } | { type: 'divider'; divider: SidebarDivider };
 
-export function parseSidebarDividers(raw: string | null): SidebarDividers {
+export function normalizeSidebarDividers(raw: unknown): SidebarDividers {
 	const result: SidebarDividers = { libraries: [], audio: [], collections: [] };
-	try {
-		const value = JSON.parse(raw ?? '{}');
-		for (const section of Object.keys(result) as SidebarSection[]) {
-			if (!Array.isArray(value?.[section])) continue;
-			const ids = new Set<string>();
-			result[section] = value[section].filter((entry: SidebarDivider) => {
-				if (!entry || typeof entry.id !== 'string' || ids.has(entry.id) || typeof entry.label !== 'string'
-					|| !(entry.beforeId === null || Number.isSafeInteger(entry.beforeId))) return false;
-				ids.add(entry.id);
-				return true;
-			});
-		}
-	} catch { /* Ignore malformed browser preferences. */ }
+	if (!raw || typeof raw !== 'object') return result;
+	const value = raw as Record<string, unknown>;
+	for (const section of Object.keys(result) as SidebarSection[]) {
+		if (!Array.isArray(value[section])) continue;
+		const ids = new Set<string>();
+		result[section] = value[section].filter((entry: unknown): entry is SidebarDivider => {
+			if (!entry || typeof entry !== 'object') return false;
+			const candidate = entry as Partial<SidebarDivider>;
+			if (
+				typeof candidate.id !== 'string' ||
+				!candidate.id ||
+				ids.has(candidate.id) ||
+				typeof candidate.label !== 'string' ||
+				!(candidate.beforeId === null || Number.isSafeInteger(candidate.beforeId))
+			) {
+				return false;
+			}
+			ids.add(candidate.id);
+			return true;
+		});
+	}
 	return result;
+}
+
+export function parseSidebarDividers(raw: string | null): SidebarDividers {
+	try {
+		return normalizeSidebarDividers(JSON.parse(raw ?? '{}'));
+	} catch {
+		return { libraries: [], audio: [], collections: [] };
+	}
+}
+
+export function hasAnySidebarDividers(dividers: SidebarDividers): boolean {
+	return dividers.libraries.length > 0 || dividers.audio.length > 0 || dividers.collections.length > 0;
 }
 
 export function withSidebarDividers<T extends { id: number }>(items: T[], dividers: SidebarDivider[]): SidebarEntry<T>[] {

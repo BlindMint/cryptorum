@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { parseSidebarDividers, withSidebarDividers, moveSidebarDivider, dropSidebarDivider, type SidebarDivider } from './sidebar-dividers';
+import {
+	parseSidebarDividers,
+	normalizeSidebarDividers,
+	hasAnySidebarDividers,
+	withSidebarDividers,
+	moveSidebarDivider,
+	dropSidebarDivider,
+	type SidebarDivider
+} from './sidebar-dividers';
 
 const items = [{ id: 1 }, { id: 2 }, { id: 3 }];
 const divider: SidebarDivider = { id: 'd1', label: 'Reference', beforeId: null };
@@ -39,6 +47,9 @@ describe('sidebar dividers', () => {
 		expect(parseSidebarDividers('broken')).toEqual({ libraries: [], audio: [], collections: [] });
 		const invalid = { libraries: [divider, divider, null, { id: 'bad', label: 'Bad', beforeId: '2' }] };
 		expect(parseSidebarDividers(JSON.stringify(invalid)).libraries).toEqual([divider]);
+		expect(normalizeSidebarDividers({ libraries: [{ id: '', label: 'Empty ID', beforeId: null }, divider] }).libraries).toEqual([divider]);
+		expect(hasAnySidebarDividers({ libraries: [], audio: [], collections: [] })).toBe(false);
+		expect(hasAnySidebarDividers({ libraries: [divider], audio: [], collections: [] })).toBe(true);
 	});
 });
 

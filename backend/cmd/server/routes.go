@@ -547,6 +547,8 @@ func initRoutes(r *chi.Mux) {
 		r.Put("/settings/theme", updateThemeSettingsHandler)
 		r.Get("/settings/notifications", getNotificationPreferencesHandler)
 		r.Put("/settings/notifications", updateNotificationPreferencesHandler)
+		r.Get("/settings/sidebar-dividers", getSidebarDividersHandler)
+		r.Put("/settings/sidebar-dividers", updateSidebarDividersHandler)
 		r.Get("/settings/opds", getOPDSSettingsHandler)
 		r.Put("/settings/opds", updateOPDSSettingsHandler)
 		r.Put("/settings/book-covers", updateBookCoverSettingsHandler)

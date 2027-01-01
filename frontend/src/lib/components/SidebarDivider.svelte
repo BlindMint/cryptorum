@@ -40,16 +40,31 @@
 		</form>
 	{:else}
 		<div class="divider-row flex min-h-6 items-center gap-2">
-			<span class="h-px min-w-2 flex-1 bg-[var(--color-surface-border)]" aria-hidden="true"></span>
-			{#if divider.label}<span class="max-w-[75%] truncate text-[11px] font-medium text-[var(--color-surface-text-muted)]" title={divider.label}>{divider.label}</span>{/if}
-			{#if divider.label}<span class="h-px min-w-2 flex-1 bg-[var(--color-surface-border)]" aria-hidden="true"></span>{/if}
+			<span class="h-px min-w-2 flex-1 bg-[var(--color-surface-border)]/80" aria-hidden="true"></span>
+			{#if divider.label}
+				<span class="max-w-[72%] truncate text-[10.5px] font-semibold uppercase tracking-[0.08em] text-[var(--color-surface-text-muted)]" title={divider.label}>
+					{divider.label}
+				</span>
+				<span class="h-px min-w-2 flex-1 bg-[var(--color-surface-border)]/80" aria-hidden="true"></span>
+			{/if}
 			<details bind:this={menu}>
-				<summary class="divider-actions flex h-6 w-5 cursor-pointer list-none items-center justify-center rounded text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-base)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary-500)]" aria-label="Actions for {divider.label || 'divider'}" title="Divider actions">⋯</summary>
-				<div class="floating-surface absolute right-0 top-full z-[85] w-36 rounded-md border border-[var(--color-surface-border)] p-1 text-xs text-[var(--color-surface-text)]">
+				<summary
+					class="divider-actions flex h-6 w-6 cursor-pointer list-none items-center justify-center rounded-md text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-primary-500)]"
+					aria-label="Actions for {divider.label || 'divider'}"
+					title="Divider actions"
+				>
+					<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+						<circle cx="5" cy="12" r="2" />
+						<circle cx="12" cy="12" r="2" />
+						<circle cx="19" cy="12" r="2" />
+					</svg>
+				</summary>
+				<div class="floating-surface absolute right-0 top-full z-[85] mt-1 w-36 rounded-md border border-[var(--color-surface-border)] p-1 text-xs text-[var(--color-surface-text)] shadow-lg">
 					<button type="button" onclick={rename}>Rename</button>
 					<button type="button" disabled={first} onclick={() => { if (menu) menu.open = false; onmove(-1); menu?.querySelector('summary')?.focus(); }}>Move up</button>
 					<button type="button" disabled={last} onclick={() => { if (menu) menu.open = false; onmove(1); menu?.querySelector('summary')?.focus(); }}>Move down</button>
-					<button type="button" onclick={onremove}>Remove divider</button>
+					<div class="my-1 border-t border-[var(--color-surface-border)]/70"></div>
+					<button type="button" class="divider-remove-btn" onclick={onremove}>Remove divider</button>
 				</div>
 			</details>
 		</div>
@@ -57,16 +72,18 @@
 </div>
 
 <style>
-	.compact { margin-top: 0; margin-bottom: 0; }
-	.compact .divider-row { height: 12px; min-height: 12px; }
+	.compact { margin-top: 2px; margin-bottom: 2px; }
+	.compact .divider-row { height: 14px; min-height: 14px; }
 	.compact details { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
 	.compact .divider-actions { background: var(--color-surface-overlay); }
 	.can-drag { cursor: grab; user-select: none; }
 	.dragging { opacity: 0.5; cursor: grabbing; }
 	summary::-webkit-details-marker { display: none; }
-	details button { display: block; width: 100%; padding: 6px 8px; border-radius: 4px; text-align: left; }
-	details button:hover { background: var(--color-surface-base); }
+	details button { display: block; width: 100%; padding: 6px 8px; border-radius: 4px; text-align: left; transition: background-color 140ms ease, color 140ms ease; }
+	details button:hover:not(:disabled) { background: var(--color-surface-base); }
 	details button:disabled { opacity: 0.4; cursor: default; }
+	.divider-remove-btn { color: #f87171; }
+	.divider-remove-btn:hover:not(:disabled) { background: rgb(239 68 68 / 0.14); color: #fca5a5; }
 	@media (hover: hover) {
 		.divider-actions { opacity: 0; }
 		.sidebar-divider:hover .divider-actions, .sidebar-divider:focus-within .divider-actions { opacity: 1; }

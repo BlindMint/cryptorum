@@ -72,6 +72,62 @@ func TestThemeAndNotificationPreferenceHandlers(t *testing.T) {
 	}
 }
 
+func TestSidebarDividersHandlers(t *testing.T) {
+	setupShelfHandlerTestDB(t)
+
+	// Initially unset -> null
+	rec := httptest.NewRecorder()
+	getSidebarDividersHandler(rec, httptest.NewRequest(http.MethodGet, "/api/settings/sidebar-dividers", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET sidebar-dividers status = %d, want 200", rec.Code)
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode initial GET sidebar-dividers: %v", err)
+	}
+	if resp["dividers"] != nil {
+		t.Fatalf("initial dividers = %#v, want nil", resp["dividers"])
+	}
+
+	// Reject malformed / missing dividers payload
+	rec = httptest.NewRecorder()
+	updateSidebarDividersHandler(rec, httptest.NewRequest(http.MethodPut, "/api/settings/sidebar-dividers", bytes.NewBufferString(`{}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT empty payload status = %d, want 400", rec.Code)
+	}
+
+	// Save dividers
+	body := `{"dividers":{"libraries":[{"id":"d1","label":"Comics","beforeId":2}],"audio":[],"collections":[{"id":"d2","label":"","beforeId":null}]}}`
+	rec = httptest.NewRecorder()
+	updateSidebarDividersHandler(rec, httptest.NewRequest(http.MethodPut, "/api/settings/sidebar-dividers", bytes.NewBufferString(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT sidebar-dividers status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// Read back dividers
+	rec = httptest.NewRecorder()
+	getSidebarDividersHandler(rec, httptest.NewRequest(http.MethodGet, "/api/settings/sidebar-dividers", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET sidebar-dividers after PUT status = %d", rec.Code)
+	}
+	resp = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode GET sidebar-dividers after PUT: %v", err)
+	}
+	saved, ok := resp["dividers"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("saved dividers = %#v, want map", resp["dividers"])
+	}
+	libs, ok := saved["libraries"].([]interface{})
+	if !ok || len(libs) != 1 {
+		t.Fatalf("saved libraries dividers = %#v, want len 1", saved["libraries"])
+	}
+	cols, ok := saved["collections"].([]interface{})
+	if !ok || len(cols) != 1 {
+		t.Fatalf("saved collections dividers = %#v, want len 1", saved["collections"])
+	}
+}
+
 func TestGetReadingHistoryFiltersAndPagination(t *testing.T) {
 	setupShelfHandlerTestDB(t)
 
