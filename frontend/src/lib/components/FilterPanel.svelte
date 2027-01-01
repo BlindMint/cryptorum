@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
 	import { filterPanelWidth } from '$lib/stores';
 	import {
 		fuzzyFilterIndicesWithExports,
@@ -14,6 +15,7 @@
 	type FilterOptionSort = 'count' | 'alpha';
 	type FilterOption = { name: string; value?: string; book_count?: number };
 	type StatusFilterOption = { value: string; label: string };
+	type MetadataCategoryId = 'authors' | 'series' | 'tags' | 'publishers' | 'languages';
 
 	type Props = {
 		authors: FilterOption[];
@@ -81,68 +83,159 @@
 		showBackdrop = false
 	}: Props = $props();
 
-	const FILTER_MODES: FilterMode[] = ['AND', 'OR', 'NOT'];
-	const FILTER_OPTION_SORTS: { value: FilterOptionSort; label: string }[] = [
-		{ value: 'alpha', label: 'A-Z' },
-		{ value: 'count', label: 'Count' }
-	];
+	const PREFS_STORAGE_KEY = 'cryptorumFilterPanelPrefs';
+	const FILTER_MODE_OPTIONS = [
+		{ id: 'AND', name: 'AND' },
+		{ id: 'OR', name: 'OR' },
+		{ id: 'NOT', name: 'NOT' }
+	] as const;
+	const FILTER_SORT_OPTIONS = [
+		{ id: 'alpha', name: 'A–Z' },
+		{ id: 'count', name: 'Count' }
+	] as const;
 	const STATUS_FILTER_OPTIONS: StatusFilterOption[] = [
 		{ value: 'unread', label: 'Unread' },
 		{ value: 'reading', label: 'Reading' },
 		{ value: 'finished', label: 'Finished' }
 	];
-	const OPTION_RENDER_STEP = 100;
+	const PREVIEW_LIMIT = 10;
+	const SEARCH_PREVIEW_LIMIT = 40;
+	const INLINE_EXPAND_STEP = 50;
+	const FOCUSED_RENDER_STEP = 100;
+	const SEARCH_THRESHOLD = 8;
+
 	const filterOptionCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 	let showSettings = $state(false);
 	let wasmExports = $state<BloodWasmExports | null>(getLoadedBloodWasm());
 	let filterOptionSort = $state<FilterOptionSort>('alpha');
-	let authorsOpen = $state(true);
-	let seriesOpen = $state(true);
-	let tagsOpen = $state(true);
-	let formatsOpen = $state(true);
-	let publishersOpen = $state(false);
-	let languagesOpen = $state(false);
-	let authorSearch = $state('');
-	let seriesSearch = $state('');
-	let tagSearch = $state('');
-	let formatSearch = $state('');
-	let publisherSearch = $state('');
-	let languageSearch = $state('');
-	let authorRenderLimit = $state(OPTION_RENDER_STEP);
-	let seriesRenderLimit = $state(OPTION_RENDER_STEP);
-	let tagRenderLimit = $state(OPTION_RENDER_STEP);
-	let formatRenderLimit = $state(OPTION_RENDER_STEP);
-	let publisherRenderLimit = $state(OPTION_RENDER_STEP);
-	let languageRenderLimit = $state(OPTION_RENDER_STEP);
+	let focusedCategory = $state<MetadataCategoryId | null>(null);
+	let focusedRenderLimit = $state(FOCUSED_RENDER_STEP);
+	let openSections = $state<Record<MetadataCategoryId, boolean>>({
+		authors: true,
+		series: true,
+		tags: true,
+		publishers: false,
+		languages: false
+	});
+	let searchQueries = $state<Record<MetadataCategoryId, string>>({
+		authors: '',
+		series: '',
+		tags: '',
+		publishers: '',
+		languages: ''
+	});
+	let renderLimits = $state<Record<MetadataCategoryId, number>>({
+		authors: PREVIEW_LIMIT,
+		series: PREVIEW_LIMIT,
+		tags: PREVIEW_LIMIT,
+		publishers: PREVIEW_LIMIT,
+		languages: PREVIEW_LIMIT
+	});
+
+	let scrollContainer = $state<HTMLDivElement | null>(null);
+	let focusedSentinel = $state<HTMLDivElement | null>(null);
 	let isResizing = $state(false);
 	let activeResizePointerId: number | null = null;
 	let tooltip = $state<{ text: string; top: number; right: number } | null>(null);
 	let tooltipTimer: number | null = null;
+	let prefsLoaded = false;
 
-	$effect(() => { authorSearch; authorRenderLimit = OPTION_RENDER_STEP; });
-	$effect(() => { seriesSearch; seriesRenderLimit = OPTION_RENDER_STEP; });
-	$effect(() => { tagSearch; tagRenderLimit = OPTION_RENDER_STEP; });
-	$effect(() => { formatSearch; formatRenderLimit = OPTION_RENDER_STEP; });
-	$effect(() => { publisherSearch; publisherRenderLimit = OPTION_RENDER_STEP; });
-	$effect(() => { languageSearch; languageRenderLimit = OPTION_RENDER_STEP; });
+	function persistPrefs() {
+		if (!prefsLoaded || typeof window === 'undefined') return;
+		try {
+			localStorage.setItem(
+				PREFS_STORAGE_KEY,
+				JSON.stringify({
+					sort: filterOptionSort,
+					openSections
+				})
+			);
+		} catch {
+			// Ignore storage errors in restricted environments.
+		}
+	}
 
-	let visibleAuthors = $derived(open && authorsOpen ? visibleFilterOptions(authors, authorSearch, filterOptionSort) : []);
-	let visibleSeries = $derived(open && seriesOpen ? visibleFilterOptions(series, seriesSearch, filterOptionSort) : []);
-	let visibleTags = $derived(open && tagsOpen ? visibleFilterOptions(tags, tagSearch, filterOptionSort) : []);
-	let visibleFormats = $derived(open && formatsOpen ? visibleFilterOptions(formats, formatSearch, filterOptionSort) : []);
-	let visiblePublishers = $derived(open && publishersOpen ? visibleFilterOptions(publishers, publisherSearch, filterOptionSort) : []);
-	let visibleLanguages = $derived(open && languagesOpen ? visibleFilterOptions(languages, languageSearch, filterOptionSort) : []);
+	function loadPrefs() {
+		if (typeof window === 'undefined') return;
+		try {
+			const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+			if (raw) {
+				const parsed = JSON.parse(raw);
+				if (parsed?.sort === 'alpha' || parsed?.sort === 'count') {
+					filterOptionSort = parsed.sort;
+				}
+				if (parsed?.openSections && typeof parsed.openSections === 'object') {
+					openSections = {
+						authors: typeof parsed.openSections.authors === 'boolean' ? parsed.openSections.authors : true,
+						series: typeof parsed.openSections.series === 'boolean' ? parsed.openSections.series : true,
+						tags: typeof parsed.openSections.tags === 'boolean' ? parsed.openSections.tags : true,
+						publishers: typeof parsed.openSections.publishers === 'boolean' ? parsed.openSections.publishers : false,
+						languages: typeof parsed.openSections.languages === 'boolean' ? parsed.openSections.languages : false
+					};
+				}
+			}
+		} catch {
+			// Ignore invalid stored preferences.
+		} finally {
+			prefsLoaded = true;
+		}
+	}
 
-	let renderedAuthors = $derived(sliceFilterOptions(visibleAuthors, authorRenderLimit, (option) => isAuthorSelected(filterOptionValue(option)) || isAuthorSelected(option.name)));
-	let renderedSeries = $derived(sliceFilterOptions(visibleSeries, seriesRenderLimit, (option) => isSeriesSelected(option.name)));
-	let renderedTags = $derived(sliceFilterOptions(visibleTags, tagRenderLimit, (option) => isTagSelected(option.name)));
-	let renderedFormats = $derived(sliceFilterOptions(visibleFormats, formatRenderLimit, (option) => isFormatSelected(option.name)));
-	let renderedPublishers = $derived(sliceFilterOptions(visiblePublishers, publisherRenderLimit, (option) => isPublisherSelected(option.name)));
-	let renderedLanguages = $derived(sliceFilterOptions(visibleLanguages, languageRenderLimit, (option) => isLanguageSelected(option.name)));
+	function setFilterSort(sort: FilterOptionSort) {
+		filterOptionSort = sort;
+		persistPrefs();
+	}
 
-	function getModeIndex(mode: FilterMode): number {
-		return FILTER_MODES.indexOf(mode);
+	function toggleSection(id: MetadataCategoryId) {
+		openSections = { ...openSections, [id]: !openSections[id] };
+		persistPrefs();
+	}
+
+	function openFocusedCategory(id: MetadataCategoryId) {
+		focusedCategory = id;
+		focusedRenderLimit = FOCUSED_RENDER_STEP;
+		hideTooltip();
+		if (scrollContainer) {
+			scrollContainer.scrollTop = 0;
+		}
+	}
+
+	function closeFocusedCategory() {
+		focusedCategory = null;
+		hideTooltip();
+		if (scrollContainer) {
+			scrollContainer.scrollTop = 0;
+		}
+	}
+
+	function updateCategorySearch(id: MetadataCategoryId, value: string) {
+		searchQueries = { ...searchQueries, [id]: value };
+		renderLimits = {
+			...renderLimits,
+			[id]: value.trim() ? SEARCH_PREVIEW_LIMIT : PREVIEW_LIMIT
+		};
+		if (focusedCategory === id) {
+			focusedRenderLimit = FOCUSED_RENDER_STEP;
+		}
+	}
+
+	function expandCategoryLimit(id: MetadataCategoryId) {
+		renderLimits = {
+			...renderLimits,
+			[id]: renderLimits[id] + INLINE_EXPAND_STEP
+		};
+	}
+
+	function collapseCategoryLimit(id: MetadataCategoryId) {
+		renderLimits = {
+			...renderLimits,
+			[id]: searchQueries[id].trim() ? SEARCH_PREVIEW_LIMIT : PREVIEW_LIMIT
+		};
+	}
+
+	function filterOptionValue(option: FilterOption): string {
+		return option.value || option.name;
 	}
 
 	function sortedFilterOptions<T extends FilterOption>(options: T[], sort: FilterOptionSort): T[] {
@@ -159,25 +252,15 @@
 		return [...options].sort((a, b) => filterOptionCollator.compare(a.name, b.name));
 	}
 
-	function sliceFilterOptions<T extends FilterOption>(
-		options: T[],
-		limit: number,
-		isSelected: (option: T) => boolean
-	): T[] {
-		if (options.length <= limit) return options;
-		const head = options.slice(0, limit);
-		const extraSelected: T[] = [];
-		for (let i = limit; i < options.length; i++) {
-			if (isSelected(options[i])) {
-				extraSelected.push(options[i]);
-			}
-		}
-		return extraSelected.length > 0 ? [...extraSelected, ...head] : head;
-	}
-
-	function visibleFilterOptions<T extends FilterOption>(options: T[], query: string, sort: FilterOptionSort): T[] {
+	function computeVisibleOptions(
+		options: FilterOption[],
+		query: string,
+		sort: FilterOptionSort,
+		isSelected: (option: FilterOption) => boolean,
+		pinSelected: boolean
+	): FilterOption[] {
 		const trimmed = query.trim();
-		let filtered: T[];
+		let filtered: FilterOption[];
 		if (!trimmed) {
 			filtered = options;
 		} else if (wasmExports && options.length > 0) {
@@ -192,36 +275,202 @@
 		} else {
 			filtered = options.filter((option) => lenientSearchMatch(trimmed, option.name));
 		}
-		return sortedFilterOptions(filtered, sort);
+
+		const sorted = sortedFilterOptions(filtered, sort);
+		if (!pinSelected) return sorted;
+		// In compact overview mode, pin selected options at the top so active choices stay visible.
+		const selectedItems: FilterOption[] = [];
+		const unselectedItems: FilterOption[] = [];
+		for (const item of sorted) {
+			if (isSelected(item)) {
+				selectedItems.push(item);
+			} else {
+				unselectedItems.push(item);
+			}
+		}
+		return selectedItems.length > 0 ? [...selectedItems, ...unselectedItems] : sorted;
 	}
 
-	function filterOptionValue(option: FilterOption): string {
-		return option.value || option.name;
-	}
+	type CategoryConfig = {
+		id: MetadataCategoryId;
+		label: string;
+		placeholder: string;
+		emptyLabel: string;
+		noMatchLabel: string;
+		options: FilterOption[];
+		isSelected: (option: FilterOption) => boolean;
+		onToggle: (option: FilterOption) => void;
+	};
+
+	const categories = $derived<CategoryConfig[]>([
+		{
+			id: 'authors',
+			label: 'Author',
+			placeholder: 'Search authors…',
+			emptyLabel: 'No authors found',
+			noMatchLabel: 'No matching authors',
+			options: authors,
+			isSelected: (option) => isAuthorSelected(filterOptionValue(option)) || isAuthorSelected(option.name),
+			onToggle: (option) => onToggleAuthor(filterOptionValue(option))
+		},
+		{
+			id: 'series',
+			label: 'Series',
+			placeholder: 'Search series…',
+			emptyLabel: 'No series found',
+			noMatchLabel: 'No matching series',
+			options: series,
+			isSelected: (option) => isSeriesSelected(option.name),
+			onToggle: (option) => onToggleSeries(option.name)
+		},
+		{
+			id: 'tags',
+			label: 'Tags',
+			placeholder: 'Search tags…',
+			emptyLabel: 'No tags found',
+			noMatchLabel: 'No matching tags',
+			options: tags,
+			isSelected: (option) => isTagSelected(option.name),
+			onToggle: (option) => onToggleTag(option.name)
+		},
+		{
+			id: 'publishers',
+			label: 'Publisher',
+			placeholder: 'Search publishers…',
+			emptyLabel: 'No publishers found',
+			noMatchLabel: 'No matching publishers',
+			options: publishers,
+			isSelected: (option) => isPublisherSelected(option.name),
+			onToggle: (option) => onTogglePublisher(option.name)
+		},
+		{
+			id: 'languages',
+			label: 'Language',
+			placeholder: 'Search languages…',
+			emptyLabel: 'No languages found',
+			noMatchLabel: 'No matching languages',
+			options: languages,
+			isSelected: (option) => isLanguageSelected(option.name),
+			onToggle: (option) => onToggleLanguage(option.name)
+		}
+	]);
+
+	const sortedFormats = $derived(open ? sortedFilterOptions(formats, filterOptionSort) : []);
+
+	const visibleByCategory = $derived.by(() => {
+		const map = {} as Record<MetadataCategoryId, FilterOption[]>;
+		for (const cat of categories) {
+			const shouldCompute = open && (focusedCategory === cat.id || (focusedCategory === null && openSections[cat.id]));
+			map[cat.id] = shouldCompute
+				? computeVisibleOptions(cat.options, searchQueries[cat.id], filterOptionSort, cat.isSelected, focusedCategory !== cat.id)
+				: [];
+		}
+		return map;
+	});
+
+	const selectedCountByCategory = $derived.by(() => {
+		const counts = {} as Record<MetadataCategoryId, number>;
+		for (const cat of categories) {
+			let n = 0;
+			for (const opt of cat.options) {
+				if (cat.isSelected(opt)) n++;
+			}
+			counts[cat.id] = n;
+		}
+		return counts;
+	});
+
+	type ActiveChip = {
+		key: string;
+		category: string;
+		label: string;
+		onRemove: () => void;
+	};
+
+	const activeChips = $derived.by(() => {
+		if (!open || !hasActiveFilters) return [] as ActiveChip[];
+		const chips: ActiveChip[] = [];
+		for (const st of STATUS_FILTER_OPTIONS) {
+			if (isStatusSelected(st.value)) {
+				chips.push({
+					key: `status:${st.value}`,
+					category: 'Status',
+					label: st.label,
+					onRemove: () => onToggleStatus(st.value)
+				});
+			}
+		}
+		for (const fmt of formats) {
+			if (isFormatSelected(fmt.name)) {
+				chips.push({
+					key: `format:${fmt.name}`,
+					category: 'Format',
+					label: fmt.name.toUpperCase(),
+					onRemove: () => onToggleFormat(fmt.name)
+				});
+			}
+		}
+		for (const cat of categories) {
+			for (const opt of cat.options) {
+				if (cat.isSelected(opt)) {
+					chips.push({
+						key: `${cat.id}:${filterOptionValue(opt)}`,
+						category: cat.label,
+						label: opt.name,
+						onRemove: () => cat.onToggle(opt)
+					});
+				}
+			}
+		}
+		return chips;
+	});
+
+	const focusedConfig = $derived(
+		focusedCategory ? categories.find((c) => c.id === focusedCategory) ?? null : null
+	);
+
+	// Auto-load additional items while scrolling in Focused ("Browse all") mode.
+	$effect(() => {
+		if (!open || !focusedCategory || !focusedSentinel || !scrollContainer) return;
+		const total = visibleByCategory[focusedCategory]?.length ?? 0;
+		if (focusedRenderLimit >= total) return;
+
+		const observer = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((entry) => entry.isIntersecting)) {
+					focusedRenderLimit += FOCUSED_RENDER_STEP;
+				}
+			},
+			{ root: scrollContainer, rootMargin: '240px 0px' }
+		);
+		observer.observe(focusedSentinel);
+		return () => observer.disconnect();
+	});
+
+	$effect(() => {
+		if (!open && focusedCategory) {
+			focusedCategory = null;
+		}
+	});
 
 	function statusChipClass(value: string, selected: boolean): string {
 		if (!selected) {
-			return 'border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text-muted)] hover:border-[var(--color-primary-500)]/60 hover:bg-[var(--color-surface-overlay)] hover:text-[var(--color-surface-text)]';
+			return 'border-[var(--color-surface-border)] bg-transparent text-[var(--color-surface-text-muted)] hover:border-[var(--color-primary-500)]/60 hover:bg-[var(--color-primary-500)]/6 hover:text-[var(--color-surface-text)]';
 		}
 		if (value === 'reading') {
-			return 'border-blue-500/60 bg-blue-500/20 text-blue-200 hover:bg-blue-500/30';
+			return 'border-blue-500/60 bg-blue-500/18 text-blue-200 hover:bg-blue-500/26';
 		}
 		if (value === 'finished') {
-			return 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30';
+			return 'border-emerald-500/60 bg-emerald-500/18 text-emerald-200 hover:bg-emerald-500/26';
 		}
-		return 'border-[var(--color-primary-500)]/60 bg-[var(--color-primary-500)]/20 text-[var(--color-surface-text)] hover:bg-[var(--color-primary-500)]/30';
+		return 'border-[var(--color-primary-500)]/65 bg-[var(--color-primary-500)]/16 text-[var(--color-primary-300)] hover:bg-[var(--color-primary-500)]/24';
 	}
 
-	function filterRowClass(selected: boolean, extra = ''): string {
-		const selectedClasses = 'filter-option-selected border-l-2 border-[var(--color-primary-400)] bg-[var(--color-primary-500)]/25 hover:bg-[var(--color-primary-500)]/35';
-		const unselectedClasses = 'border-l-2 border-transparent';
-		return `filter-option-row grid w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-[var(--color-surface-text)] transition-colors ${selected ? selectedClasses : unselectedClasses} ${extra}`;
-	}
-
-	function countClass(selected: boolean): string {
-		return selected
-			? 'text-xs font-semibold text-[var(--color-primary-300)]'
-			: 'text-xs text-[var(--color-surface-text-muted)]';
+	function formatChipClass(selected: boolean): string {
+		if (selected) {
+			return 'border-[var(--color-primary-500)]/70 bg-[var(--color-primary-500)]/16 text-[var(--color-primary-300)] hover:bg-[var(--color-primary-500)]/24';
+		}
+		return 'border-[var(--color-surface-border)] bg-transparent text-[var(--color-surface-text)] hover:border-[var(--color-primary-500)]/55 hover:bg-[var(--color-primary-500)]/6';
 	}
 
 	function clearTooltipTimer() {
@@ -236,10 +485,16 @@
 		tooltip = null;
 	}
 
-	function showTooltip(event: Event, text: string, delay = 300) {
+	function showTruncatedTooltip(event: Event, text: string, delay = 320) {
 		clearTooltipTimer();
 		const target = event.currentTarget;
 		if (!(target instanceof HTMLElement)) return;
+		const labelEl = target.querySelector<HTMLElement>('[data-filter-label]');
+		// Only show tooltip when the label is actually truncated.
+		if (labelEl && labelEl.scrollWidth <= labelEl.clientWidth + 1) {
+			tooltip = null;
+			return;
+		}
 		tooltipTimer = window.setTimeout(() => {
 			const rect = target.getBoundingClientRect();
 			tooltip = {
@@ -287,8 +542,17 @@
 		window.addEventListener('pointercancel', stopResize);
 	}
 
+	function handleKeydown(event: KeyboardEvent) {
+		if (!open) return;
+		if (event.key === 'Escape' && focusedCategory) {
+			event.preventDefault();
+			closeFocusedCategory();
+		}
+	}
+
 	onMount(() => {
 		filterPanelWidth.init();
+		loadPrefs();
 		if (!wasmExports) {
 			void loadBloodWasm().then((exports) => {
 				if (exports) {
@@ -304,6 +568,8 @@
 	});
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 {#if open && showBackdrop}
 	<button
 		type="button"
@@ -311,6 +577,396 @@
 		aria-label="Close filters"
 		onclick={onClose}
 	></button>
+{/if}
+
+{#snippet optionRow(cat: CategoryConfig, option: FilterOption)}
+	{@const selected = cat.isSelected(option)}
+	<li class="reader-list-row" class:active={selected}>
+		<button
+			type="button"
+			onclick={() => cat.onToggle(option)}
+			onmouseenter={(event) => showTruncatedTooltip(event, option.name)}
+			onfocus={(event) => showTruncatedTooltip(event, option.name, 0)}
+			onmouseleave={hideTooltip}
+			onblur={hideTooltip}
+			class="filter-option-btn"
+		>
+			<span class="filter-check" aria-hidden="true">
+				{#if selected}
+					<svg class="h-3.5 w-3.5 text-[var(--color-primary-400)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path>
+					</svg>
+				{/if}
+			</span>
+			<span
+				data-filter-label
+				class="reader-list-row-content min-w-0 flex-1 truncate {selected ? 'font-medium text-[var(--color-primary-300)]' : 'text-[var(--color-surface-text)]'}"
+			>
+				{option.name}
+			</span>
+			<span class="flex-shrink-0 text-xs tabular-nums {selected ? 'font-semibold text-[var(--color-primary-300)]' : 'text-[var(--color-surface-text-muted)]'}">
+				{option.book_count ?? 0}
+			</span>
+		</button>
+	</li>
+{/snippet}
+
+<aside
+	class="filter-panel-shell fixed right-0 top-[var(--app-topbar-height)] z-40 flex h-[calc(100dvh-var(--app-topbar-height))] max-w-[calc(100vw-1rem)] flex-col overflow-hidden border-l border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] shadow-xl transition-transform duration-200 ease-out {open ? 'translate-x-0' : 'translate-x-full pointer-events-none'}"
+	style={`--filter-panel-width: ${$filterPanelWidth}px;`}
+	aria-label="Filters"
+	aria-hidden={!open}
+	inert={!open}
+>
+	<div
+		class="group absolute inset-y-0 left-0 z-20 hidden w-3 cursor-col-resize touch-none select-none lg:flex"
+		title="Drag to resize filters"
+		role="separator"
+		aria-orientation="vertical"
+		aria-label="Resize filters"
+		onpointerdown={startResize}
+	>
+		<div class="h-full w-px bg-transparent transition-colors group-hover:bg-[var(--color-primary-500)]/55 {isResizing ? 'bg-[var(--color-primary-500)]/70' : ''}"></div>
+	</div>
+
+	<!-- Pinned Top Header -->
+	<div class="flex-shrink-0 border-b border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
+		<div class="flex min-h-12 items-center justify-between gap-2 px-3.5 py-2">
+			<div class="flex min-w-0 items-center gap-1.5">
+				{#if focusedConfig}
+					<button
+						type="button"
+						onclick={closeFocusedCategory}
+						class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
+						aria-label="Back to all filters"
+					>
+						<svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
+						</svg>
+						<span>Filters</span>
+					</button>
+					<span class="text-[var(--color-surface-border)]">/</span>
+					<h2 class="truncate text-sm font-semibold text-[var(--color-surface-text)]">{focusedConfig.label}</h2>
+					<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">({focusedConfig.options.length.toLocaleString()})</span>
+				{:else}
+					<h2 class="text-sm font-semibold text-[var(--color-surface-text)]">Filters</h2>
+					<button
+						type="button"
+						onclick={() => showSettings = !showSettings}
+						aria-label="Filter settings"
+						aria-expanded={showSettings}
+						title="Filter matching & sort options"
+						class="inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] {showSettings ? 'bg-[var(--color-surface-base)] text-[var(--color-primary-300)]' : ''}"
+					>
+						<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.607 2.296.07 2.572-1.065z"></path>
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
+						</svg>
+						<svg class="h-3 w-3 transition-transform {showSettings ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"></path>
+						</svg>
+					</button>
+				{/if}
+			</div>
+			<div class="flex flex-shrink-0 items-center gap-1">
+				<button
+					type="button"
+					onclick={onClear}
+					disabled={!hasActiveFilters}
+					class="rounded-md px-2 py-1 text-xs font-medium text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--color-surface-text-muted)]"
+				>
+					Clear
+				</button>
+				<button
+					type="button"
+					onclick={onClose}
+					aria-label="Close filters"
+					class="rounded-md p-1 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-base)] hover:text-[var(--color-surface-text)]"
+				>
+					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+					</svg>
+				</button>
+			</div>
+		</div>
+
+		{#if showSettings && !focusedConfig}
+			<div class="space-y-3 border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/40 px-3.5 py-3">
+				<div>
+					<div class="reader-section-title mb-1.5">Across categories</div>
+					<ChoiceChips
+						label="Match across categories"
+						columns={3}
+						value={filterMode}
+						options={FILTER_MODE_OPTIONS}
+						onchange={(value) => onSetFilterMode(value as FilterMode)}
+					/>
+				</div>
+				<div>
+					<div class="reader-section-title mb-1.5">Within categories</div>
+					<ChoiceChips
+						label="Match within categories"
+						columns={3}
+						value={valueFilterMode}
+						options={FILTER_MODE_OPTIONS}
+						onchange={(value) => onSetValueFilterMode(value as FilterMode)}
+					/>
+				</div>
+				<div>
+					<div class="reader-section-title mb-1.5">Option sort</div>
+					<ChoiceChips
+						label="Filter option sort"
+						columns={2}
+						value={filterOptionSort}
+						options={FILTER_SORT_OPTIONS}
+						onchange={(value) => setFilterSort(value as FilterOptionSort)}
+					/>
+				</div>
+			</div>
+		{/if}
+
+		<!-- Pinned search bar when browsing a single category in Focus mode -->
+		{#if focusedConfig}
+			<div class="border-t border-[var(--color-surface-border)] px-3.5 py-2.5">
+				<input
+					type="search"
+					value={searchQueries[focusedConfig.id]}
+					oninput={(e) => updateCategorySearch(focusedConfig.id, e.currentTarget.value)}
+					placeholder={focusedConfig.placeholder}
+					class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none"
+				/>
+			</div>
+		{/if}
+	</div>
+
+	<!-- Single Unified Scroll Container (zero nested scroll traps) -->
+	{#if open}
+		<div
+			bind:this={scrollContainer}
+			class="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(24px+env(safe-area-inset-bottom))]"
+			onscroll={hideTooltip}
+		>
+			{#if focusedConfig}
+				{@const visible = visibleByCategory[focusedConfig.id]}
+				{@const rendered = visible.slice(0, focusedRenderLimit)}
+				{#if focusedConfig.options.length === 0}
+					<p class="px-4 py-6 text-center text-sm text-[var(--color-surface-text-muted)]">
+						{loading ? `Loading ${focusedConfig.label.toLowerCase()}…` : focusedConfig.emptyLabel}
+					</p>
+				{:else if visible.length === 0}
+					<p class="px-4 py-6 text-center text-sm text-[var(--color-surface-text-muted)]">{focusedConfig.noMatchLabel}</p>
+				{:else}
+					<ul class="reader-list">
+						{#each rendered as option (`${focusedConfig.id}:${filterOptionValue(option)}`)}
+							{@render optionRow(focusedConfig, option)}
+						{/each}
+					</ul>
+					{#if visible.length > rendered.length}
+						<div bind:this={focusedSentinel} class="border-t border-[var(--color-surface-border)]/60 px-3.5 py-2.5 text-center">
+							<button
+								type="button"
+								onclick={() => focusedRenderLimit += FOCUSED_RENDER_STEP}
+								class="text-xs font-medium text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)]"
+							>
+								Show more ({rendered.length.toLocaleString()} of {visible.length.toLocaleString()})
+							</button>
+						</div>
+					{/if}
+				{/if}
+			{:else}
+				<div class="divide-y divide-[var(--color-surface-border)]/70">
+					{#if loading && authors.length === 0 && formats.length === 0}
+						<p class="px-3.5 py-2.5 text-xs text-[var(--color-surface-text-muted)]">Loading filter options…</p>
+					{/if}
+
+					<!-- Active Filters Summary Strip -->
+					{#if activeChips.length > 0}
+						<section class="bg-[var(--color-surface-base)]/40 px-3.5 py-2.5" aria-label="Active filters">
+							<div class="mb-1.5 flex items-center justify-between gap-2">
+								<span class="reader-section-title">Active ({activeChips.length})</span>
+								<button
+									type="button"
+									onclick={onClear}
+									class="text-[11px] font-medium text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)]"
+								>
+									Clear all
+								</button>
+							</div>
+							<div class="flex flex-wrap gap-1.5">
+								{#each activeChips as chip (chip.key)}
+									<button
+										type="button"
+										onclick={chip.onRemove}
+										title={`Remove ${chip.category}: ${chip.label}`}
+										class="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--color-primary-500)]/50 bg-[var(--color-primary-500)]/14 px-2 py-0.5 text-xs text-[var(--color-primary-300)] transition-colors hover:bg-[var(--color-primary-500)]/24"
+									>
+										<span class="truncate">{chip.label}</span>
+										<span class="flex-shrink-0 text-[11px] opacity-80" aria-hidden="true">×</span>
+									</button>
+								{/each}
+							</div>
+						</section>
+					{/if}
+
+					<!-- Reading Status (compact chips) -->
+					<section class="px-3.5 py-3" aria-labelledby="reading-status-filter-label">
+						<div id="reading-status-filter-label" class="reader-section-title mb-2">Reading Status</div>
+						<div class="flex flex-wrap gap-1.5">
+							{#each STATUS_FILTER_OPTIONS as statusOption}
+								{@const selected = isStatusSelected(statusOption.value)}
+								<button
+									type="button"
+									onclick={() => onToggleStatus(statusOption.value)}
+									aria-pressed={selected}
+									class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] {statusChipClass(statusOption.value, selected)}"
+								>
+									{#if selected}
+										<svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+											<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path>
+										</svg>
+									{/if}
+									{statusOption.label}
+								</button>
+							{/each}
+						</div>
+					</section>
+
+					<!-- Format (compact chips — no search box or scroll box needed) -->
+					<section class="px-3.5 py-3" aria-labelledby="format-filter-label">
+						<div class="mb-2 flex items-center justify-between gap-2">
+							<span id="format-filter-label" class="reader-section-title">Format</span>
+							<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{formats.length}</span>
+						</div>
+						{#if sortedFormats.length === 0}
+							<p class="text-xs text-[var(--color-surface-text-muted)]">{loading ? 'Loading formats…' : 'No formats found'}</p>
+						{:else}
+							<div class="flex flex-wrap gap-1.5">
+								{#each sortedFormats as format (format.name)}
+									{@const selected = isFormatSelected(format.name)}
+									<button
+										type="button"
+										onclick={() => onToggleFormat(format.name)}
+										aria-pressed={selected}
+										class="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] {formatChipClass(selected)}"
+									>
+										<span class="uppercase tracking-[0.06em]">{format.name}</span>
+										<span class="text-[11px] tabular-nums opacity-75">{format.book_count ?? 0}</span>
+									</button>
+								{/each}
+							</div>
+						{/if}
+					</section>
+
+					<!-- Flat Single-Scroll Metadata Accordions -->
+					{#each categories as cat (cat.id)}
+						{@const isOpen = openSections[cat.id]}
+						{@const visible = visibleByCategory[cat.id]}
+						{@const limit = renderLimits[cat.id]}
+						{@const rendered = visible.slice(0, limit)}
+						{@const selectedCount = selectedCountByCategory[cat.id]}
+						{@const hasQuery = searchQueries[cat.id].trim().length > 0}
+						<section aria-label={cat.label}>
+							<button
+								type="button"
+								onclick={() => toggleSection(cat.id)}
+								aria-expanded={isOpen}
+								class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--color-surface-base)]/60"
+							>
+								<div class="flex min-w-0 items-center gap-2">
+									<span class="reader-section-title">{cat.label}</span>
+									{#if selectedCount > 0}
+										<span class="rounded-full bg-[var(--color-primary-500)]/16 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--color-primary-300)]">
+											{selectedCount}
+										</span>
+									{/if}
+								</div>
+								<div class="flex flex-shrink-0 items-center gap-2">
+									<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{cat.options.length.toLocaleString()}</span>
+									<svg class="h-3.5 w-3.5 text-[var(--color-surface-text-muted)] transition-transform {isOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+									</svg>
+								</div>
+							</button>
+
+							{#if isOpen}
+								{#if cat.options.length > SEARCH_THRESHOLD || hasQuery}
+									<div class="px-3.5 pb-2">
+										<input
+											type="search"
+											value={searchQueries[cat.id]}
+											oninput={(e) => updateCategorySearch(cat.id, e.currentTarget.value)}
+											placeholder={cat.placeholder}
+											class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 text-xs text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none"
+										/>
+									</div>
+								{/if}
+
+								{#if cat.options.length === 0}
+									<p class="px-3.5 pb-3 text-xs text-[var(--color-surface-text-muted)]">{loading ? `Loading ${cat.label.toLowerCase()}…` : cat.emptyLabel}</p>
+								{:else if visible.length === 0}
+									<p class="px-3.5 pb-3 text-xs text-[var(--color-surface-text-muted)]">{cat.noMatchLabel}</p>
+								{:else}
+									<ul class="reader-list border-t border-[var(--color-surface-border)]/45">
+										{#each rendered as option (`${cat.id}:${filterOptionValue(option)}`)}
+											{@render optionRow(cat, option)}
+										{/each}
+									</ul>
+
+									{#if visible.length > rendered.length || limit > (hasQuery ? SEARCH_PREVIEW_LIMIT : PREVIEW_LIMIT)}
+										<div class="flex items-center justify-between gap-2 border-t border-[var(--color-surface-border)]/45 bg-[var(--color-surface-base)]/25 px-3.5 py-2 text-xs">
+											<div class="flex items-center gap-3">
+												{#if visible.length > rendered.length}
+													<button
+														type="button"
+														onclick={() => expandCategoryLimit(cat.id)}
+														class="font-medium text-[var(--color-primary-400)] hover:text-[var(--color-primary-300)]"
+													>
+														+{Math.min(INLINE_EXPAND_STEP, visible.length - rendered.length)} more
+													</button>
+												{/if}
+												{#if limit > (hasQuery ? SEARCH_PREVIEW_LIMIT : PREVIEW_LIMIT)}
+													<button
+														type="button"
+														onclick={() => collapseCategoryLimit(cat.id)}
+														class="text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]"
+													>
+														Show less
+													</button>
+												{/if}
+											</div>
+											{#if visible.length > PREVIEW_LIMIT}
+												<button
+													type="button"
+													onclick={() => openFocusedCategory(cat.id)}
+													class="inline-flex items-center gap-1 font-medium text-[var(--color-surface-text-muted)] hover:text-[var(--color-primary-300)]"
+													title={`Browse all ${visible.length.toLocaleString()} ${cat.label.toLowerCase()} options`}
+												>
+													<span>Browse all ({visible.length.toLocaleString()})</span>
+													<svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+														<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+													</svg>
+												</button>
+											{/if}
+										</div>
+									{/if}
+								{/if}
+							{/if}
+						</section>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	{/if}
+</aside>
+
+{#if tooltip}
+	<div
+		class="pointer-events-none fixed z-[70] max-w-[min(28rem,calc(100vw-2rem))] rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-xs leading-snug text-[var(--color-surface-text)] shadow-2xl"
+		style={`top: ${tooltip.top}px; right: ${tooltip.right}px;`}
+		role="tooltip"
+	>
+		{tooltip.text}
+	</div>
 {/if}
 
 <style>
@@ -325,460 +981,37 @@
 		}
 	}
 
-	.filter-option-row:not(.filter-option-selected):hover,
-	.filter-option-row:not(.filter-option-selected):focus-visible {
-		background: color-mix(in srgb, var(--color-surface-text, #e2e8f0) 8%, transparent);
+	.filter-option-btn {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		padding: 7px 14px;
+		border: 0;
+		background: transparent;
+		text-align: left;
+		font-size: 13px;
+		line-height: 1.35;
+		cursor: pointer;
+	}
+
+	.filter-option-btn:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: -2px;
+	}
+
+	.filter-check {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 14px;
+		height: 14px;
+		flex-shrink: 0;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.filter-panel-shell {
+			transition: none;
+		}
 	}
 </style>
-
-<div
-	class="filter-panel-shell fixed right-0 top-[var(--app-topbar-height)] z-40 h-[calc(100dvh-var(--app-topbar-height))] max-w-[calc(100vw-1rem)] overflow-y-auto border-l border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] shadow-xl {open ? 'translate-x-0' : 'invisible translate-x-full pointer-events-none'}"
-	style={`--filter-panel-width: ${$filterPanelWidth}px;`}
-	aria-hidden={!open}
-	inert={!open}
-	onscroll={hideTooltip}
->
-	<div
-		class="group absolute inset-y-0 left-0 z-20 hidden w-3 cursor-col-resize touch-none select-none lg:flex"
-		title="Drag to resize filters"
-		role="separator"
-		aria-orientation="vertical"
-		aria-label="Resize filters"
-		onpointerdown={startResize}
-	>
-		<div class="h-full w-px bg-transparent transition-colors group-hover:bg-[var(--color-primary-500)]/55 {isResizing ? 'bg-[var(--color-primary-500)]/70' : ''}"></div>
-	</div>
-	<div class="sticky top-0 z-10 border-b border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)]">
-		<div class="flex min-h-12 items-center justify-between gap-2.5 px-3.5 py-2.5">
-			<div class="flex items-center gap-1.5">
-				<h2 class="text-base font-semibold text-[var(--color-surface-text)]">Filters</h2>
-				<button
-					type="button"
-					onclick={() => showSettings = !showSettings}
-					aria-label="Filter settings"
-					aria-expanded={showSettings}
-					class="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-700)] hover:text-[var(--color-surface-text)] {showSettings ? 'bg-[var(--color-surface-700)] text-[var(--color-surface-text)]' : ''}"
-				>
-					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.607 2.296.07 2.572-1.065z"></path>
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path>
-					</svg>
-					<svg class="h-3 w-3 transition-transform {showSettings ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"></path>
-					</svg>
-				</button>
-			</div>
-			<div class="flex items-center gap-1.5">
-				<button
-					type="button"
-					onclick={onClear}
-					disabled={!hasActiveFilters}
-					class="rounded px-1.5 py-0.5 text-xs font-semibold text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-700)] hover:text-[var(--color-surface-text)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--color-surface-text-muted)]"
-				>
-					Clear
-				</button>
-				<button
-					onclick={onClose}
-					aria-label="Close filters"
-					class="rounded p-1 text-[var(--color-surface-text-muted)] transition-colors hover:bg-[var(--color-surface-700)] hover:text-[var(--color-surface-text)]"
-				>
-					<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-					</svg>
-				</button>
-			</div>
-		</div>
-		{#if showSettings}
-			<div class="space-y-2.5 border-t border-[var(--color-surface-border)] px-3.5 pb-3.5 pt-2.5">
-				<div>
-					<div class="mb-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-surface-text-muted)]">Across categories</div>
-					<div class="relative grid grid-cols-3 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-0.5">
-						<span
-							class="absolute bottom-0.5 left-0.5 top-0.5 rounded-md bg-[var(--color-primary-500)] shadow-sm transition-transform duration-200 ease-out"
-							style="width: calc((100% - 0.25rem) / 3); transform: translateX({getModeIndex(filterMode) * 100}%);"
-						></span>
-						{#each FILTER_MODES as mode}
-							<button
-								onclick={() => onSetFilterMode(mode)}
-								class="relative z-10 rounded-md px-1.5 py-1 text-[11px] font-semibold tracking-wide transition-colors {filterMode === mode ? 'text-white' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-							>
-								{mode}
-							</button>
-						{/each}
-					</div>
-				</div>
-				<div>
-					<div class="mb-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-surface-text-muted)]">Within categories</div>
-					<div class="relative grid grid-cols-3 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-0.5">
-						<span
-							class="absolute bottom-0.5 left-0.5 top-0.5 rounded-md bg-[var(--color-primary-500)] shadow-sm transition-transform duration-200 ease-out"
-							style="width: calc((100% - 0.25rem) / 3); transform: translateX({getModeIndex(valueFilterMode) * 100}%);"
-						></span>
-						{#each FILTER_MODES as mode}
-							<button
-								onclick={() => onSetValueFilterMode(mode)}
-								class="relative z-10 rounded-md px-1.5 py-1 text-[11px] font-semibold tracking-wide transition-colors {valueFilterMode === mode ? 'text-white' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-							>
-								{mode}
-							</button>
-						{/each}
-					</div>
-				</div>
-				<div>
-					<div class="mb-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-surface-text-muted)]">Filter sort</div>
-					<div class="grid grid-cols-2 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-0.5">
-						{#each FILTER_OPTION_SORTS as option}
-							<button
-								type="button"
-								onclick={() => filterOptionSort = option.value}
-								class="rounded-md px-1.5 py-1 text-xs font-semibold transition-colors {filterOptionSort === option.value ? 'bg-[var(--color-primary-500)] text-white' : 'text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-700)] hover:text-[var(--color-surface-text)]'}"
-							>
-								{option.label}
-							</button>
-						{/each}
-					</div>
-				</div>
-			</div>
-		{/if}
-	</div>
-
-	{#if open}
-	<div class="space-y-2 p-3">
-		{#if loading && authors.length === 0 && formats.length === 0}
-			<p class="px-1 py-1 text-xs text-[var(--color-surface-text-muted)]">Loading filter options…</p>
-		{/if}
-		<section class="rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-2.5" aria-labelledby="reading-status-filter-label">
-			<div id="reading-status-filter-label" class="mb-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--color-surface-text)]">Reading Status</div>
-			<div class="flex flex-wrap gap-2">
-				{#each STATUS_FILTER_OPTIONS as statusOption}
-					{@const selected = isStatusSelected(statusOption.value)}
-					<button
-						type="button"
-						onclick={() => onToggleStatus(statusOption.value)}
-						aria-pressed={selected}
-						class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--color-surface-overlay)] {statusChipClass(statusOption.value, selected)}"
-					>
-						{#if selected}
-							<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path>
-							</svg>
-						{/if}
-						{statusOption.label}
-					</button>
-				{/each}
-			</div>
-		</section>
-
-		<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)]">
-			<button onclick={() => authorsOpen = !authorsOpen} class="flex w-full items-center justify-between border-l-4 border-[var(--color-primary-500)]/50 bg-[var(--color-surface-base)] px-3 py-2 transition-colors hover:bg-[var(--color-surface-700)]">
-				<span class="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--color-surface-text)]">Author</span>
-				<div class="flex items-center space-x-2">
-					<span class="rounded bg-[var(--color-surface-overlay)] px-1.5 py-0.5 text-xs text-[var(--color-surface-text-muted)]">{authors.length}</span>
-					<svg class="h-4 w-4 text-[var(--color-surface-text-muted)] transition-transform {authorsOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-					</svg>
-				</div>
-			</button>
-			{#if authorsOpen}
-				<div class="border-b border-[var(--color-surface-border)] p-2">
-					<input type="search" bind:value={authorSearch} placeholder="Search authors" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
-				</div>
-				<div class="max-h-48 overflow-y-auto">
-					{#each renderedAuthors as author}
-						{@const authorValue = filterOptionValue(author)}
-						{@const selected = isAuthorSelected(authorValue) || isAuthorSelected(author.name)}
-						<button
-							onclick={() => onToggleAuthor(authorValue)}
-							onmouseenter={(event) => showTooltip(event, author.name)}
-							onfocus={(event) => showTooltip(event, author.name, 0)}
-							onmouseleave={hideTooltip}
-							onblur={hideTooltip}
-							class={filterRowClass(selected, 'grid-cols-[1rem_minmax(0,1fr)_auto]')}
-						>
-							<span class="flex h-4 w-4 items-center justify-center">
-								{#if selected}
-									<svg class="h-4 w-4 text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-									</svg>
-								{/if}
-							</span>
-							<span class="min-w-0 truncate">{author.name}</span>
-							<span class={countClass(selected)}>{author.book_count}</span>
-						</button>
-					{/each}
-					{#if visibleAuthors.length > renderedAuthors.length}
-						<button type="button" onclick={() => authorRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
-							Show more ({renderedAuthors.length} of {visibleAuthors.length})
-						</button>
-					{/if}
-					{#if authors.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading authors…' : 'No authors found'}</p>
-					{:else if visibleAuthors.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching authors</p>
-					{/if}
-				</div>
-			{/if}
-		</div>
-
-		<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)]">
-			<button onclick={() => seriesOpen = !seriesOpen} class="flex w-full items-center justify-between border-l-4 border-[var(--color-primary-500)]/50 bg-[var(--color-surface-base)] px-3 py-2 transition-colors hover:bg-[var(--color-surface-700)]">
-				<span class="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--color-surface-text)]">Series</span>
-				<div class="flex items-center space-x-2">
-					<span class="rounded bg-[var(--color-surface-overlay)] px-1.5 py-0.5 text-xs text-[var(--color-surface-text-muted)]">{series.length}</span>
-					<svg class="h-4 w-4 text-[var(--color-surface-text-muted)] transition-transform {seriesOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-					</svg>
-				</div>
-			</button>
-			{#if seriesOpen}
-				<div class="border-b border-[var(--color-surface-border)] p-2">
-					<input type="search" bind:value={seriesSearch} placeholder="Search series" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
-				</div>
-				<div class="max-h-48 overflow-y-auto">
-					{#each renderedSeries as serie}
-						{@const selected = isSeriesSelected(serie.name)}
-						<button
-							onclick={() => onToggleSeries(serie.name)}
-							onmouseenter={(event) => showTooltip(event, serie.name)}
-							onfocus={(event) => showTooltip(event, serie.name, 0)}
-							onmouseleave={hideTooltip}
-							onblur={hideTooltip}
-							class={filterRowClass(selected, 'grid-cols-[1rem_minmax(0,1fr)_auto]')}
-						>
-							<span class="flex h-4 w-4 items-center justify-center">
-								{#if selected}
-									<svg class="h-4 w-4 text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-									</svg>
-								{/if}
-							</span>
-							<span class="min-w-0 truncate">{serie.name}</span>
-							<span class={countClass(selected)}>{serie.book_count}</span>
-						</button>
-					{/each}
-					{#if visibleSeries.length > renderedSeries.length}
-						<button type="button" onclick={() => seriesRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
-							Show more ({renderedSeries.length} of {visibleSeries.length})
-						</button>
-					{/if}
-					{#if series.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading series…' : 'No series found'}</p>
-					{:else if visibleSeries.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching series</p>
-					{/if}
-				</div>
-			{/if}
-		</div>
-
-		<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)]">
-			<button onclick={() => tagsOpen = !tagsOpen} class="flex w-full items-center justify-between border-l-4 border-[var(--color-primary-500)]/50 bg-[var(--color-surface-base)] px-3 py-2 transition-colors hover:bg-[var(--color-surface-700)]">
-				<span class="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--color-surface-text)]">Tags</span>
-				<div class="flex items-center space-x-2">
-					<span class="rounded bg-[var(--color-surface-overlay)] px-1.5 py-0.5 text-xs text-[var(--color-surface-text-muted)]">{tags.length}</span>
-					<svg class="h-4 w-4 text-[var(--color-surface-text-muted)] transition-transform {tagsOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-					</svg>
-				</div>
-			</button>
-			{#if tagsOpen}
-				<div class="border-b border-[var(--color-surface-border)] p-2">
-					<input type="search" bind:value={tagSearch} placeholder="Search tags" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
-				</div>
-				<div class="max-h-48 overflow-y-auto">
-					{#each renderedTags as tag}
-						{@const selected = isTagSelected(tag.name)}
-						<button
-							onclick={() => onToggleTag(tag.name)}
-							onmouseenter={(event) => showTooltip(event, tag.name)}
-							onfocus={(event) => showTooltip(event, tag.name, 0)}
-							onmouseleave={hideTooltip}
-							onblur={hideTooltip}
-							class={filterRowClass(selected, 'grid-cols-[1rem_minmax(0,1fr)_auto]')}
-						>
-							<span class="flex h-4 w-4 items-center justify-center">
-								{#if selected}
-									<svg class="h-4 w-4 text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-									</svg>
-								{/if}
-							</span>
-							<span class="min-w-0 truncate">{tag.name}</span>
-							<span class={countClass(selected)}>{tag.book_count}</span>
-						</button>
-					{/each}
-					{#if visibleTags.length > renderedTags.length}
-						<button type="button" onclick={() => tagRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
-							Show more ({renderedTags.length} of {visibleTags.length})
-						</button>
-					{/if}
-					{#if tags.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading tags…' : 'No tags found'}</p>
-					{:else if visibleTags.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching tags</p>
-					{/if}
-				</div>
-			{/if}
-		</div>
-
-		<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)]">
-			<button onclick={() => formatsOpen = !formatsOpen} class="flex w-full items-center justify-between border-l-4 border-[var(--color-primary-500)]/50 bg-[var(--color-surface-base)] px-3 py-2 transition-colors hover:bg-[var(--color-surface-700)]">
-				<span class="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--color-surface-text)]">Format</span>
-				<div class="flex items-center space-x-2">
-					<span class="rounded bg-[var(--color-surface-overlay)] px-1.5 py-0.5 text-xs text-[var(--color-surface-text-muted)]">{formats.length}</span>
-					<svg class="h-4 w-4 text-[var(--color-surface-text-muted)] transition-transform {formatsOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-					</svg>
-				</div>
-			</button>
-			{#if formatsOpen}
-				<div class="border-b border-[var(--color-surface-border)] p-2">
-					<input type="search" bind:value={formatSearch} placeholder="Search formats" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
-				</div>
-				<div class="max-h-48 overflow-y-auto">
-					{#each renderedFormats as format}
-						{@const selected = isFormatSelected(format.name)}
-						<button
-							onclick={() => onToggleFormat(format.name)}
-							onmouseenter={(event) => showTooltip(event, format.name)}
-							onfocus={(event) => showTooltip(event, format.name, 0)}
-							onmouseleave={hideTooltip}
-							onblur={hideTooltip}
-							class={filterRowClass(selected, 'grid-cols-[1rem_minmax(0,1fr)_auto]')}
-						>
-							<span class="flex h-4 w-4 items-center justify-center">
-								{#if selected}
-									<svg class="h-4 w-4 text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-									</svg>
-								{/if}
-							</span>
-							<span class="min-w-0 truncate uppercase tracking-[0.08em]">{format.name}</span>
-							<span class={countClass(selected)}>{format.book_count}</span>
-						</button>
-					{/each}
-					{#if visibleFormats.length > renderedFormats.length}
-						<button type="button" onclick={() => formatRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
-							Show more ({renderedFormats.length} of {visibleFormats.length})
-						</button>
-					{/if}
-					{#if formats.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading formats…' : 'No formats found'}</p>
-					{:else if visibleFormats.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching formats</p>
-					{/if}
-				</div>
-			{/if}
-		</div>
-
-		<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)]">
-			<button onclick={() => publishersOpen = !publishersOpen} class="flex w-full items-center justify-between border-l-4 border-[var(--color-primary-500)]/50 bg-[var(--color-surface-base)] px-3 py-2 transition-colors hover:bg-[var(--color-surface-overlay)]">
-				<span class="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--color-surface-text)]">Publisher</span>
-				<div class="flex items-center space-x-2">
-					<span class="rounded bg-[var(--color-surface-overlay)] px-1.5 py-0.5 text-xs text-[var(--color-surface-text-muted)]">{publishers.length}</span>
-					<svg class="h-4 w-4 text-[var(--color-surface-text-muted)] transition-transform {publishersOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-					</svg>
-				</div>
-			</button>
-			{#if publishersOpen}
-				<div class="border-b border-[var(--color-surface-border)] p-2">
-					<input type="search" bind:value={publisherSearch} placeholder="Search publishers" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
-				</div>
-				<div class="max-h-48 overflow-y-auto">
-					{#each renderedPublishers as publisher}
-						{@const selected = isPublisherSelected(publisher.name)}
-						<button
-							onclick={() => onTogglePublisher(publisher.name)}
-							onmouseenter={(event) => showTooltip(event, publisher.name)}
-							onfocus={(event) => showTooltip(event, publisher.name, 0)}
-							onmouseleave={hideTooltip}
-							onblur={hideTooltip}
-							class={filterRowClass(selected, 'grid-cols-[1rem_minmax(0,1fr)_auto]')}
-						>
-							<span class="flex h-4 w-4 items-center justify-center">
-								{#if selected}
-									<svg class="h-4 w-4 text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-									</svg>
-								{/if}
-							</span>
-							<span class="min-w-0 truncate">{publisher.name}</span>
-							<span class={countClass(selected)}>{publisher.book_count}</span>
-						</button>
-					{/each}
-					{#if visiblePublishers.length > renderedPublishers.length}
-						<button type="button" onclick={() => publisherRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
-							Show more ({renderedPublishers.length} of {visiblePublishers.length})
-						</button>
-					{/if}
-					{#if publishers.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading publishers…' : 'No publishers found'}</p>
-					{:else if visiblePublishers.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching publishers</p>
-					{/if}
-				</div>
-			{/if}
-		</div>
-
-		<div class="overflow-hidden rounded-lg border border-[var(--color-surface-border)]">
-			<button onclick={() => languagesOpen = !languagesOpen} class="flex w-full items-center justify-between border-l-4 border-[var(--color-primary-500)]/50 bg-[var(--color-surface-base)] px-3 py-2 transition-colors hover:bg-[var(--color-surface-overlay)]">
-				<span class="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--color-surface-text)]">Language</span>
-				<div class="flex items-center space-x-2">
-					<span class="rounded bg-[var(--color-surface-overlay)] px-1.5 py-0.5 text-xs text-[var(--color-surface-text-muted)]">{languages.length}</span>
-					<svg class="h-4 w-4 text-[var(--color-surface-text-muted)] transition-transform {languagesOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-					</svg>
-				</div>
-			</button>
-			{#if languagesOpen}
-				<div class="border-b border-[var(--color-surface-border)] p-2">
-					<input type="search" bind:value={languageSearch} placeholder="Search languages" class="h-8 w-full rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 text-sm text-[var(--color-surface-text)] placeholder:text-[var(--color-surface-text-muted)] focus:border-[var(--color-primary-500)] focus:outline-none" />
-				</div>
-				<div class="max-h-48 overflow-y-auto">
-					{#each renderedLanguages as language}
-						{@const selected = isLanguageSelected(language.name)}
-						<button
-							onclick={() => onToggleLanguage(language.name)}
-							onmouseenter={(event) => showTooltip(event, language.name)}
-							onfocus={(event) => showTooltip(event, language.name, 0)}
-							onmouseleave={hideTooltip}
-							onblur={hideTooltip}
-							class={filterRowClass(selected, 'grid-cols-[1rem_minmax(0,1fr)_auto]')}
-						>
-							<span class="flex h-4 w-4 items-center justify-center">
-								{#if selected}
-									<svg class="h-4 w-4 text-[var(--color-primary-500)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-									</svg>
-								{/if}
-							</span>
-							<span class="min-w-0 truncate">{language.name}</span>
-							<span class={countClass(selected)}>{language.book_count}</span>
-						</button>
-					{/each}
-					{#if visibleLanguages.length > renderedLanguages.length}
-						<button type="button" onclick={() => languageRenderLimit += OPTION_RENDER_STEP} class="w-full border-t border-[var(--color-surface-border)] px-3 py-2 text-center text-xs font-medium text-[var(--color-primary-300)] hover:bg-[var(--color-surface-700)]/60">
-							Show more ({renderedLanguages.length} of {visibleLanguages.length})
-						</button>
-					{/if}
-					{#if languages.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">{loading ? 'Loading languages…' : 'No languages found'}</p>
-					{:else if visibleLanguages.length === 0}
-						<p class="px-3 py-2 text-sm text-[var(--color-surface-text-muted)]">No matching languages</p>
-					{/if}
-				</div>
-			{/if}
-		</div>
-	</div>
-	{/if}
-</div>
-
-{#if tooltip}
-	<div
-		class="pointer-events-none fixed z-[70] max-w-[min(28rem,calc(100vw-2rem))] rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-sm leading-snug text-[var(--color-surface-text)] shadow-2xl"
-		style={`top: ${tooltip.top}px; right: ${tooltip.right}px;`}
-		role="tooltip"
-	>
-		{tooltip.text}
-	</div>
-{/if}
