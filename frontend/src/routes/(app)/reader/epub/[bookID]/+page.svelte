@@ -1,6 +1,8 @@
 <script lang="ts">
 	import ReaderSwitch from '$lib/components/ReaderSwitch.svelte';
 	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
+	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
+	import ReaderThemePicker from '$lib/components/ReaderThemePicker.svelte';
 	import ReaderClock from '$lib/components/ReaderClock.svelte';
 	import ReaderPageStepper from '$lib/components/ReaderPageStepper.svelte';
 	import ReaderBookmarkRibbon from '$lib/components/ReaderBookmarkRibbon.svelte';
@@ -11,8 +13,7 @@
 	import { browser } from '$app/environment';
 	import ePub from 'epubjs';
 	import { readerSettings, epubThemes, fontFamilies, fontWeightOptions, type EpubReaderSetting } from '$lib/stores/readerSettings';
-	import { currentTheme, resolveThemeColors, addCustomTheme, removeCustomTheme, generateId, type FullTheme } from '$lib/stores/theme';
-	import ThemePreviewSwatch from '$lib/components/ThemePreviewSwatch.svelte';
+	import { currentTheme, resolveThemeColors, type FullTheme } from '$lib/stores/theme';
 	import ReaderProgressTrack from '$lib/components/ReaderProgressTrack.svelte';
 	import { getPreferredTextFormat, getReaderRouteKind, normalizeBookFormat } from '$lib/utils/book-formats';
 	import { classifyContinuousLink, findContinuousAnchorTarget } from '$lib/utils/continuous-links';
@@ -127,8 +128,27 @@
 		{ id: 'bookmarks', label: 'Bookmarks', iconOnly: true, iconPath: 'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z' },
 		{ id: 'search', label: 'Search', iconOnly: true, iconPath: 'M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0M21 21l-4.35-4.35' }
 	] as const;
-	const readerSettingsTabs = [{ id: 'typography', label: 'Typography' }, { id: 'display', label: 'Display' }] as const;
-	let activeSettingsTab = $state<'typography' | 'display'>('typography');
+	const readerSettingsTabs = [
+		{ id: 'text', label: 'Text' },
+		{ id: 'display', label: 'Display' },
+		{ id: 'controls', label: 'Controls' }
+	] as const;
+	let activeSettingsTab = $state<'text' | 'display' | 'controls'>('text');
+	const epubThemePresets = epubThemes.map((t) => ({
+		id: t.id,
+		name: t.name,
+		background: t.bg,
+		foreground: t.text
+	}));
+	const fontFamilyChoices = fontFamilies.map((f) => ({
+		id: f.id,
+		name: f.name,
+		style: `font-family: ${f.family};`
+	}));
+	const fontWeightChoices = fontWeightOptions.map((o) => ({
+		id: String(o.value),
+		name: o.label
+	}));
 	let searchQuery = $state('');
 	let searchResults = $state<any[]>([]);
 	let currentSearchResult = $state(0);
@@ -894,24 +914,6 @@
 					margin: '0 auto'
 				}
 		});
-	}
-
-	function addReaderTheme() {
-		const name = window.prompt('Theme name');
-		if (!name?.trim()) return;
-		const foreground = window.prompt('Font color', '#cdd6f4') || '#cdd6f4';
-		const background = window.prompt('Background color', '#1e1e2e') || '#1e1e2e';
-		const id = generateId();
-		addCustomTheme({ id, name: name.trim(), foreground, background });
-		void updateSetting('theme', id);
-	}
-
-	function deleteReaderTheme(themeId: string, themeName: string) {
-		if (!confirm(`Remove ${themeName}?`)) return;
-		removeCustomTheme(themeId);
-		if (settings.theme === themeId) {
-			void updateSetting('theme', 'catppuccin');
-		}
 	}
 
 	async function updateSetting(key: string, value: any) {
@@ -2296,13 +2298,21 @@
 
 			<div class="sidebar-content" id={`epub-navigation-panel-${activeSidebarTab}`} role="tabpanel" aria-labelledby={`epub-navigation-tab-${activeSidebarTab}`} tabindex="0">
 				{#if activeSidebarTab === 'toc'}
-					<div class="toc-panel">
+					<div class="sidebar-scroll">
 						{#snippet tocItems(items: any[], depth: number)}
 							{#each items as item}
-								<li class="outline-item" style="padding-left: {depth * 12}px">
-									<button onclick={() => goToTocItem(item)} class="outline-btn" title={item.label || item.href}>
-										{item.label || item.href || 'Untitled'}
-									</button>
+								<li class="outline-node">
+									<div class="reader-list-row">
+										<button
+											type="button"
+											onclick={() => goToTocItem(item)}
+											class="outline-btn"
+											style="padding-left: {12 + Math.min(depth, 5) * 14}px"
+											title={item.label || item.href}
+										>
+											<span class="outline-label reader-list-row-content">{item.label || item.href || 'Untitled'}</span>
+										</button>
+									</div>
 									{#if item.children && item.children.length > 0}
 										<ul class="outline-list">
 											{@render tocItems(item.children, depth + 1)}
@@ -2336,88 +2346,116 @@
 						{/if}
 					</div>
 				{:else if activeSidebarTab === 'bookmarks'}
-					<div class="bookmarks-panel">
-						<button
-							class="bookmark-panel-button"
-							class:active={isBookmarked}
-							disabled={bookmarkSaving}
-							onclick={() => void toggleBookmark()}
-						>
-							<svg class="icon-sm" viewBox="0 0 24 24" fill={isBookmarked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2">
-								<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
-							</svg>
-							<span>{isBookmarked ? 'Remove current bookmark' : 'Bookmark current location'}</span>
-						</button>
-						{#if bookmarks.length > 0}
-							<ul class="bookmark-list">
-								{#each bookmarks as bm (bm.id)}
-									<li class="bookmark-item">
-										<button type="button" class="bookmark-jump-btn" onclick={() => jumpToBookmark(bm)}>
-											<span class="bookmark-label">{bm.label || bm.cfi}</span>
-										</button>
-										<button type="button" class="bookmark-delete-btn" aria-label="Delete bookmark" onclick={() => void deleteBookmarkById(bm.id)}>×</button>
-									</li>
-								{/each}
-							</ul>
-						{:else}
-							<p class="empty-message">No bookmarks yet</p>
-						{/if}
+					<div class="sidebar-panel-stack">
+						<div class="reader-panel-header">
+							<button
+								type="button"
+								class="bookmark-panel-button"
+								class:active={isBookmarked}
+								disabled={bookmarkSaving}
+								onclick={() => void toggleBookmark()}
+							>
+								<svg class="icon-sm" viewBox="0 0 24 24" fill={isBookmarked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" aria-hidden="true">
+									<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+								</svg>
+								<span>{isBookmarked ? 'Remove current bookmark' : 'Bookmark current location'}</span>
+							</button>
+						</div>
+						<div class="sidebar-scroll">
+							{#if bookmarks.length > 0}
+								<ul class="reader-list">
+									{#each bookmarks as bm (bm.id)}
+										<li class="reader-list-row" class:active={bm.cfi === currentCfi}>
+											<button type="button" class="bookmark-jump-btn" onclick={() => jumpToBookmark(bm)}>
+												<span class="bookmark-label reader-list-row-content">{bm.label || bm.cfi}</span>
+											</button>
+											<button
+												type="button"
+												class="bookmark-delete-btn reader-list-row-actions"
+												aria-label="Delete bookmark"
+												title="Remove bookmark"
+												onclick={() => void deleteBookmarkById(bm.id)}
+											>×</button>
+										</li>
+									{/each}
+								</ul>
+							{:else}
+								<p class="empty-message">No bookmarks yet. Click above or tap the bookmark ribbon to save this location.</p>
+							{/if}
+						</div>
 					</div>
 				{:else if activeSidebarTab === 'search'}
-					<div class="search-panel">
-						<div class="search-input-wrap">
-							<input
-								type="text"
-								bind:value={searchQuery}
-								onkeydown={(e) => e.key === 'Enter' && void performSearch()}
-								placeholder="Search..."
-								class="search-input"
-							/>
-							<div class="search-count">
-								{#if searchResults.length > 0}
-									<span>{currentSearchResult}</span>
-									<span class="sep">/</span>
-									<span>{searchResults.length}</span>
-								{/if}
+					<div class="sidebar-panel-stack">
+						<div class="reader-panel-header search-header">
+							<div class="search-input-wrap">
+								<input
+									type="search"
+									bind:value={searchQuery}
+									onkeydown={(e) => e.key === 'Enter' && void performSearch()}
+									placeholder="Search in book…"
+									class="search-input"
+								/>
+								<button
+									type="button"
+									onclick={() => void performSearch()}
+									disabled={!searchQuery.trim() || isSearching}
+									class="search-go-btn"
+								>
+									{isSearching ? '…' : 'Find'}
+								</button>
 							</div>
-						</div>
-						<div class="search-nav">
-							<label class="search-case-toggle">
-								<input type="checkbox" bind:checked={matchCase} onchange={() => { if (searchQuery.trim()) void performSearch(); }} />
-								<span>Match case</span>
-							</label>
-							<button onclick={() => void performSearch()} class="nav-btn-sm" aria-label="Run search" title="Search">Go</button>
-							<button onclick={prevSearchResult} class="nav-btn-sm" disabled={currentSearchResult <= 1} aria-label="Previous search result">
-								<svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-									<polyline points="18 15 12 9 6 15"></polyline>
-								</svg>
-							</button>
-							<button onclick={nextSearchResult} class="nav-btn-sm" disabled={currentSearchResult >= searchResults.length} aria-label="Next search result">
-								<svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-									<polyline points="6 9 12 15 18 9"></polyline>
-								</svg>
-							</button>
-						</div>
-						{#if isSearching}
-							<p class="search-status">Searching...</p>
-						{:else if searchResults.length === 0 && searchQuery.trim()}
-							<p class="search-status">No results found</p>
-						{:else if searchResults.length > 0}
-							<ul class="search-results-list">
-								{#each searchResults as result, idx}
-									<li>
+							<div class="search-nav">
+								<label class="search-case-toggle">
+									<input type="checkbox" bind:checked={matchCase} onchange={() => { if (searchQuery.trim()) void performSearch(); }} />
+									<span>Case</span>
+								</label>
+								<div class="search-nav-actions">
+									{#if searchResults.length > 0}
+										<span class="search-count">{currentSearchResult} / {searchResults.length}</span>
+									{/if}
+									<button type="button" onclick={prevSearchResult} class="nav-btn-sm" disabled={currentSearchResult <= 1} aria-label="Previous search result" title="Previous match">
+										↑
+									</button>
+									<button type="button" onclick={nextSearchResult} class="nav-btn-sm" disabled={currentSearchResult >= searchResults.length} aria-label="Next search result" title="Next match">
+										↓
+									</button>
+									{#if searchQuery}
 										<button
 											type="button"
-											class="search-result-btn"
-											class:active={currentSearchResult === idx + 1}
-											onclick={() => goToSearchResult(idx)}
+											onclick={() => { searchQuery = ''; searchResults = []; currentSearchResult = 0; }}
+											class="nav-btn-sm"
+											aria-label="Clear search"
+											title="Clear search"
 										>
-											{result.excerpt}
+											✕
 										</button>
-									</li>
-								{/each}
-							</ul>
-						{/if}
+									{/if}
+								</div>
+							</div>
+						</div>
+						<div class="sidebar-scroll">
+							{#if isSearching}
+								<p class="empty-message">Searching…</p>
+							{:else if searchResults.length === 0 && searchQuery.trim()}
+								<p class="empty-message">No results found.</p>
+							{:else if searchResults.length === 0}
+								<p class="empty-message">Enter text and press Enter to search.</p>
+							{:else}
+								<ul class="reader-list">
+									{#each searchResults as result, idx}
+										<li class="reader-list-row" class:active={currentSearchResult === idx + 1}>
+											<button
+												type="button"
+												class="search-result-btn"
+												onclick={() => goToSearchResult(idx)}
+											>
+												<span class="search-result-text reader-list-row-content">{result.excerpt}</span>
+											</button>
+										</li>
+									{/each}
+								</ul>
+							{/if}
+						</div>
 					</div>
 				{/if}
 			</div>
@@ -2520,303 +2558,246 @@
 		</div>
 
 		<!-- Right Sidebar - Settings -->
-		<aside class="right-sidebar" class:open={rightSidebarOpen}>
+		<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="eBook settings">
 			<ReaderTabs tabs={readerSettingsTabs} value={activeSettingsTab} idPrefix="epub" label="EPUB settings tabs" onchange={(value) => activeSettingsTab = value} />
 
 			<div class="settings-content" id={`epub-panel-${activeSettingsTab}`} role="tabpanel" aria-labelledby={`epub-tab-${activeSettingsTab}`} tabindex="0">
-				{#if activeSettingsTab === 'typography'}
-					<div class="settings-section">
-						<div class="settings-label">Font Family</div>
-						<div class="grid grid-cols-2 gap-2">
-							{#each fontFamilies as font}
-								<button
-									onclick={() => updateSetting('fontFamily', font.id)}
-									class="font-btn"
-									class:active={settings.fontFamily === font.id}
-									style="font-family: {font.family};"
-								>
-									{font.name}
-								</button>
-							{/each}
-						</div>
-					</div>
-
-					<div class="settings-section">
-						<div class="settings-label">Font Size: {settings.fontSize}px</div>
-						<div class="range-row">
-							<button onclick={() => updateSetting('fontSize', Math.max(10, settings.fontSize - 1))} class="range-btn">−</button>
-							<input
-								type="range"
-								min="10"
-								max="32"
-								value={settings.fontSize}
-								oninput={(e) => updateSetting('fontSize', parseInt(e.currentTarget.value))}
-								class="range-input"
+				<div class="reader-settings-sections">
+					{#if activeSettingsTab === 'text'}
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Font Family</span>
+							</div>
+							<ChoiceChips
+								label="Font Family"
+								columns={2}
+								value={settings.fontFamily}
+								options={fontFamilyChoices}
+								onchange={(value) => updateSetting('fontFamily', value)}
 							/>
-							<button onclick={() => updateSetting('fontSize', Math.min(32, settings.fontSize + 1))} class="range-btn">+</button>
 						</div>
-					</div>
 
-					<div class="settings-section">
-						<div class="settings-label">Font Weight</div>
-						<div class="grid grid-cols-2 gap-2">
-							{#each fontWeightOptions as option}
-								<button
-									onclick={() => updateSetting('fontWeight', option.value)}
-									class="font-btn"
-									class:active={settings.fontWeight === option.value}
-								>
-									{option.label}
-								</button>
-							{/each}
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<label class="reader-section-title" for="epub-font-size">Font Size</label>
+								<span class="reader-section-value">{settings.fontSize}px</span>
+							</div>
+							<div class="reader-range-row">
+								<button type="button" onclick={() => updateSetting('fontSize', Math.max(10, settings.fontSize - 1))} class="reader-step-btn" aria-label="Decrease font size">−</button>
+								<input
+									id="epub-font-size"
+									type="range"
+									min="10"
+									max="32"
+									value={settings.fontSize}
+									oninput={(e) => updateSetting('fontSize', parseInt(e.currentTarget.value))}
+									class="reader-range-input"
+								/>
+								<button type="button" onclick={() => updateSetting('fontSize', Math.min(32, settings.fontSize + 1))} class="reader-step-btn" aria-label="Increase font size">+</button>
+							</div>
 						</div>
-					</div>
 
-					<div class="settings-section">
-						<div class="settings-label">Line Height: {settings.lineHeight.toFixed(1)}</div>
-						<div class="range-row">
-							<button onclick={() => updateSetting('lineHeight', Math.max(1.0, settings.lineHeight - 0.1))} class="range-btn">−</button>
-							<input
-								type="range"
-								min="1.0"
-								max="2.2"
-								step="0.1"
-								value={settings.lineHeight}
-								oninput={(e) => updateSetting('lineHeight', parseFloat(e.currentTarget.value))}
-								class="range-input"
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Font Weight</span>
+							</div>
+							<ChoiceChips
+								label="Font Weight"
+								columns={2}
+								value={String(settings.fontWeight)}
+								options={fontWeightChoices}
+								onchange={(value) => updateSetting('fontWeight', Number(value))}
 							/>
-							<button onclick={() => updateSetting('lineHeight', Math.min(2.2, settings.lineHeight + 0.1))} class="range-btn">+</button>
 						</div>
-					</div>
 
-					<div class="settings-section">
-						<div class="settings-label">Text Alignment</div>
-						<div class="button-group">
-							<button
-								onclick={() => updateSetting('justify', false)}
-								class="option-btn"
-								class:active={settings.justify === false}
-							>
-								Left
-							</button>
-							<button
-								onclick={() => updateSetting('justify', true)}
-								class="option-btn"
-								class:active={settings.justify === true}
-							>
-								Justified
-							</button>
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<label class="reader-section-title" for="epub-line-height">Line Height</label>
+								<span class="reader-section-value">{settings.lineHeight.toFixed(1)}</span>
+							</div>
+							<div class="reader-range-row">
+								<button type="button" onclick={() => updateSetting('lineHeight', Number(Math.max(1.0, settings.lineHeight - 0.1).toFixed(1)))} class="reader-step-btn" aria-label="Decrease line height">−</button>
+								<input
+									id="epub-line-height"
+									type="range"
+									min="1.0"
+									max="2.2"
+									step="0.1"
+									value={settings.lineHeight}
+									oninput={(e) => updateSetting('lineHeight', parseFloat(e.currentTarget.value))}
+									class="reader-range-input"
+								/>
+								<button type="button" onclick={() => updateSetting('lineHeight', Number(Math.min(2.2, settings.lineHeight + 0.1).toFixed(1)))} class="reader-step-btn" aria-label="Increase line height">+</button>
+							</div>
 						</div>
-					</div>
 
-				{:else if activeSettingsTab === 'display'}
-					<div class="settings-section">
-						<div class="settings-label">Theme</div>
-						<div class="theme-grid">
-							{#each epubThemes as theme}
-								<button
-									onclick={() => updateSetting('theme', theme.id)}
-									class="theme-btn"
-									class:active={settings.theme === theme.id}
-								>
-									<ThemePreviewSwatch background={theme.bg} foreground={theme.text} sizeClass="h-8 w-8" />
-									<span>{theme.name}</span>
-								</button>
-							{/each}
-							{#if appTheme?.appearance.customThemes?.length}
-								{#each appTheme.appearance.customThemes as customTheme}
-									<div class="theme-custom-wrap">
-										<button
-											onclick={() => updateSetting('theme', customTheme.id)}
-											class="theme-btn"
-											class:active={settings.theme === customTheme.id}
-										>
-											<ThemePreviewSwatch background={customTheme.background} foreground={customTheme.foreground} sizeClass="h-8 w-8" />
-											<span>{customTheme.name}</span>
-										</button>
-										<button class="theme-delete-btn" onclick={() => deleteReaderTheme(customTheme.id, customTheme.name)} aria-label="Remove {customTheme.name}">
-											×
-										</button>
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Text Alignment</span>
+							</div>
+							<ChoiceChips
+								label="Text Alignment"
+								columns={2}
+								value={settings.justify ? 'justified' : 'left'}
+								options={[{ id: 'left', name: 'Left' }, { id: 'justified', name: 'Justified' }]}
+								onchange={(value) => updateSetting('justify', value === 'justified')}
+							/>
+						</div>
+
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Publisher Layout</span>
+							</div>
+							<ChoiceChips
+								label="Publisher Layout"
+								columns={2}
+								value={settings.originalLayout ? 'original' : 'custom'}
+								options={[{ id: 'custom', name: 'Custom' }, { id: 'original', name: 'Original' }]}
+								onchange={(value) => updateSetting('originalLayout', value === 'original')}
+							/>
+						</div>
+
+					{:else if activeSettingsTab === 'display'}
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Theme</span>
+							</div>
+							<ReaderThemePicker
+								presets={epubThemePresets}
+								customThemes={appTheme?.appearance.customThemes ?? []}
+								selectedId={settings.theme}
+								fallbackId="catppuccin"
+								onselect={(themeId) => updateSetting('theme', themeId)}
+							/>
+						</div>
+
+						{#if bookFormat === 'epub'}
+							<div class="reader-settings-section">
+								<div class="reader-section-header">
+									<span class="reader-section-title">Reading Mode</span>
+								</div>
+								<ChoiceChips
+									label="Reading Mode"
+									columns={2}
+									value={settings.continuousMode ? 'scrolled' : 'paged'}
+									options={[{ id: 'paged', name: 'Paged' }, { id: 'scrolled', name: 'Scrolled' }]}
+									onchange={(value) => {
+										const scrolled = value === 'scrolled';
+										updateSetting('continuousMode', scrolled);
+										updateSetting('flow', scrolled ? 'scrolled' : 'paginated');
+									}}
+								/>
+							</div>
+						{/if}
+
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<label class="reader-section-title" for="epub-max-width">Max Width</label>
+								<span class="reader-section-value">{settings.continuousMaxWidth}px</span>
+							</div>
+							<div class="reader-range-row">
+								<button type="button" onclick={() => updateSetting('continuousMaxWidth', Math.max(200, settings.continuousMaxWidth - 40))} class="reader-step-btn" aria-label="Decrease max width">−</button>
+								<input
+									id="epub-max-width"
+									type="range"
+									min="200"
+									max="1600"
+									step="40"
+									value={settings.continuousMaxWidth}
+									oninput={(e) => updateSetting('continuousMaxWidth', parseInt(e.currentTarget.value))}
+									class="reader-range-input"
+								/>
+								<button type="button" onclick={() => updateSetting('continuousMaxWidth', Math.min(1600, settings.continuousMaxWidth + 40))} class="reader-step-btn" aria-label="Increase max width">+</button>
+							</div>
+						</div>
+
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<label class="reader-section-title" for="epub-brightness">Brightness</label>
+								<div class="epub-header-meta">
+									{#if settings.brightness !== 100}
+										<button type="button" class="reader-section-action" onclick={() => updateSetting('brightness', 100)}>Reset</button>
+									{/if}
+									<span class="reader-section-value">{settings.brightness}%</span>
+								</div>
+							</div>
+							<input
+								id="epub-brightness"
+								type="range"
+								min="50"
+								max="150"
+								value={settings.brightness}
+								oninput={(e) => updateSetting('brightness', parseInt(e.currentTarget.value))}
+								class="reader-range-input"
+								style="width: 100%;"
+							/>
+						</div>
+
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Images</span>
+							</div>
+							<div class="reader-switch-group">
+								<ReaderSwitch
+									label="Show images"
+									checked={settings.showImages !== false}
+									onchange={(value) => updateSetting('showImages', value)}
+								/>
+							</div>
+							{#if settings.showImages !== false}
+								<div class="epub-image-subcontrols">
+									<div>
+										<div class="reader-section-header">
+											<span class="reader-section-title">Image Size</span>
+										</div>
+										<ChoiceChips
+											label="Image Size"
+											columns={3}
+											value={settings.imageSize || 'fit-width'}
+											options={[
+												{ id: 'fit-width', name: 'Width' },
+												{ id: 'fit-page', name: 'Page' },
+												{ id: 'actual-size', name: 'Actual' }
+											]}
+											onchange={(value) => updateSetting('imageSize', value)}
+										/>
 									</div>
-								{/each}
+									<div>
+										<div class="reader-section-header">
+											<span class="reader-section-title">Image Filter</span>
+										</div>
+										<ChoiceChips
+											label="Image Filter"
+											columns={2}
+											value={settings.imageGrayscale ? 'grayscale' : 'color'}
+											options={[{ id: 'color', name: 'Color' }, { id: 'grayscale', name: 'Grayscale' }]}
+											onchange={(value) => updateSetting('imageGrayscale', value === 'grayscale')}
+										/>
+									</div>
+								</div>
 							{/if}
-							<button class="theme-btn theme-add-btn" onclick={addReaderTheme}>
-								<span class="theme-add-icon">+</span>
-								<span>Add Theme</span>
-							</button>
 						</div>
-					</div>
 
-					<div class="settings-section">
-						<div class="settings-label">Max Width</div>
-						<div class="max-width-control">
-							<button
-								onclick={() => updateSetting('continuousMaxWidth', Math.max(200, settings.continuousMaxWidth - 40))}
-								class="max-width-btn"
-							>
-								−
-							</button>
-							<input
-								type="text"
-								value={settings.continuousMaxWidth}
-								onchange={(e) => {
-									const val = parseInt(e.currentTarget.value);
-									if (!isNaN(val) && val >= 200 && val <= 1600) {
-										updateSetting('continuousMaxWidth', val);
-									} else {
-										e.currentTarget.value = settings.continuousMaxWidth.toString();
-									}
-								}}
-								class="max-width-input"
-							/>
-							<button
-								onclick={() => updateSetting('continuousMaxWidth', Math.min(1600, settings.continuousMaxWidth + 40))}
-								class="max-width-btn"
-							>
-								+
-							</button>
-						</div>
-					</div>
-
-					<div class="settings-section">
-						<div class="settings-label">Brightness: {settings.brightness}%</div>
-						<input
-							type="range"
-							min="50"
-							max="150"
-							value={settings.brightness}
-							oninput={(e) => updateSetting('brightness', parseInt(e.currentTarget.value))}
-							class="range-input-full"
-						/>
-					</div>
-
-					{#if bookFormat === 'epub'}
-					<div class="settings-section">
-						<div class="settings-label">Reading Mode</div>
-						<div class="button-group">
-							<button
-								onclick={() => { updateSetting('continuousMode', false); updateSetting('flow', 'paginated'); }}
-								class="option-btn"
-								class:active={!settings.continuousMode}
-							>
-								Paged
-							</button>
-							<button
-								onclick={() => { updateSetting('continuousMode', true); updateSetting('flow', 'scrolled'); }}
-								class="option-btn"
-								class:active={settings.continuousMode}
-							>
-								Scrolled
-							</button>
-						</div>
-					</div>
-					{/if}
-
-					<div class="settings-section">
-						<div class="settings-label">Images</div>
-						<div class="button-group">
-							<button
-								onclick={() => updateSetting('showImages', true)}
-								class="option-btn"
-								class:active={settings.showImages !== false}
-							>
-								Show
-							</button>
-							<button
-								onclick={() => updateSetting('showImages', false)}
-								class="option-btn"
-								class:active={settings.showImages === false}
-							>
-								Hide
-							</button>
-						</div>
-					</div>
-
-					{#if settings.showImages !== false}
-						<div class="settings-section">
-							<div class="settings-label">Image Size</div>
-							<div class="button-group">
-								<button
-									onclick={() => updateSetting('imageSize', 'fit-width')}
-									class="option-btn"
-									class:active={settings.imageSize === 'fit-width' || !settings.imageSize}
-								>
-									Width
-								</button>
-								<button
-									onclick={() => updateSetting('imageSize', 'fit-page')}
-									class="option-btn"
-									class:active={settings.imageSize === 'fit-page'}
-								>
-									Page
-								</button>
-								<button
-									onclick={() => updateSetting('imageSize', 'actual-size')}
-									class="option-btn"
-									class:active={settings.imageSize === 'actual-size'}
-								>
-									Actual
-								</button>
+					{:else}
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Interface &amp; Behavior</span>
+							</div>
+							<div class="reader-switch-group">
+								<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updateSetting('autoHideControls', value)} />
+								<ReaderSwitch label="Show clock" checked={showReaderClock} onchange={updateShowClock} />
+								<ReaderSwitch label="Show current section" checked={showCurrentSection} onchange={(value) => readerSettings.update((s) => ({ ...s, showCurrentSection: value }))} />
+								<ReaderSwitch label="Use browser fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updateSetting('useStandardFullscreen', value)} />
 							</div>
 						</div>
 
-						<div class="settings-section">
-							<div class="settings-label">Image Filter</div>
-							<div class="button-group">
-								<button
-									onclick={() => updateSetting('imageGrayscale', false)}
-									class="option-btn"
-									class:active={!settings.imageGrayscale}
-								>
-									Color
-								</button>
-								<button
-									onclick={() => updateSetting('imageGrayscale', true)}
-									class="option-btn"
-									class:active={settings.imageGrayscale}
-								>
-									Grayscale
-								</button>
-							</div>
+						<div class="reader-settings-section">
+							<button type="button" class="reader-reset-btn" onclick={resetToDefaults}>Reset to Defaults</button>
 						</div>
 					{/if}
-
-					<div class="settings-section">
-						<div class="settings-label">Controls &amp; Display</div>
-						<div class="switch-stack">
-							<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updateSetting('autoHideControls', value)} />
-							<ReaderSwitch label="Show clock" checked={showReaderClock} onchange={updateShowClock} />
-							<ReaderSwitch label="Show current section" checked={showCurrentSection} onchange={(value) => readerSettings.update((s) => ({ ...s, showCurrentSection: value }))} />
-							<ReaderSwitch label="Use browser fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updateSetting('useStandardFullscreen', value)} />
-						</div>
-					</div>
-
-					<div class="settings-section">
-						<div class="settings-label">Layout</div>
-						<div class="button-group">
-							<button
-								onclick={() => updateSetting('originalLayout', false)}
-								class="option-btn"
-								class:active={!settings.originalLayout}
-							>
-								Custom
-							</button>
-							<button
-								onclick={() => updateSetting('originalLayout', true)}
-								class="option-btn"
-								class:active={settings.originalLayout}
-							>
-								Original
-							</button>
-						</div>
-					</div>
-
-					<div class="settings-section">
-						<button type="button" class="settings-action" onclick={resetToDefaults}>Reset defaults</button>
-					</div>
-				{/if}
+				</div>
 			</div>
-			</aside>
+		</aside>
 		</div>
 	</div>
 
@@ -2824,49 +2805,23 @@
 	:global(#epub-container .epub-container) { scrollbar-width: none; }
 	:global(#epub-container .epub-container::-webkit-scrollbar) { display: none; }
 	:global(.continuous-content .search-result-highlight) {
-		outline: 2px solid var(--color-primary-500, #10b981);
+		outline: 2px solid var(--color-primary-500);
 		outline-offset: 4px;
 		border-radius: 4px;
-	}
-	.bookmark-list,
-	.search-results-list {
-		list-style: none;
-		margin: 12px 0 0;
-		padding: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-	}
-	.bookmark-item {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		border-radius: 8px;
-		border: 1px solid var(--color-surface-border, rgba(148, 163, 184, 0.2));
-		padding: 4px 6px;
 	}
 	.bookmark-jump-btn,
 	.search-result-btn {
 		flex: 1;
 		min-width: 0;
+		width: 100%;
 		text-align: left;
 		background: transparent;
 		border: none;
-		color: inherit;
+		color: var(--color-surface-text, #e2e8f0);
 		font-size: 13px;
-		line-height: 1.4;
+		line-height: 1.45;
 		cursor: pointer;
-		padding: 6px 8px;
-		border-radius: 6px;
-	}
-	.search-result-btn {
-		width: 100%;
-		border: 1px solid var(--color-surface-border, rgba(148, 163, 184, 0.2));
-	}
-	.search-result-btn.active,
-	.bookmark-jump-btn:hover,
-	.search-result-btn:hover {
-		background: color-mix(in srgb, var(--color-primary-500, #10b981) 16%, transparent);
+		padding: 9px 12px;
 	}
 	.bookmark-label {
 		display: block;
@@ -2874,26 +2829,43 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	.search-result-text {
+		display: block;
+		font-size: 12.5px;
+		color: var(--color-surface-text-muted, #94a3b8);
+		word-break: break-word;
+	}
+	.reader-list-row.active .search-result-text,
+	.reader-list-row.active .bookmark-label {
+		color: var(--color-primary-300);
+	}
 	.bookmark-delete-btn {
 		flex: none;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 28px;
+		height: 28px;
+		margin-right: 6px;
 		background: transparent;
 		border: none;
 		color: var(--color-surface-text-muted, #94a3b8);
 		cursor: pointer;
 		font-size: 16px;
-		padding: 2px 6px;
-		border-radius: 4px;
+		line-height: 1;
+		border-radius: 5px;
 	}
 	.bookmark-delete-btn:hover {
+		background: rgba(239, 68, 68, 0.16);
 		color: #f87171;
 	}
 	.search-case-toggle {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
+		gap: 5px;
 		font-size: 12px;
-		margin-right: auto;
 		cursor: pointer;
+		user-select: none;
 		color: var(--color-surface-text-muted, #94a3b8);
 	}
 	.epub-reader {
@@ -3023,7 +2995,6 @@
 
 	.icon { width: 19px; height: 19px; }
 	.icon-sm { width: 16px; height: 16px; }
-	.icon-xs { width: 12px; height: 12px; }
 
 	.main-content {
 		flex: 1;
@@ -3053,101 +3024,189 @@
 
 	.sidebar-content:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -3px; }
 
-	.sidebar-content { flex: 1; overflow-y: auto; }
+	.sidebar-content {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+	}
 
-	.toc-panel,
-	.bookmarks-panel,
-	.search-panel { padding: 12px; }
+	.sidebar-panel-stack {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+	}
+
+	.sidebar-scroll {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
 
 	.outline-list { list-style: none; padding: 0; margin: 0; }
-	.outline-item { margin-bottom: 4px; }
+	.outline-node + .outline-node {
+		border-top: 1px solid color-mix(in srgb, var(--color-surface-border) 55%, transparent);
+	}
+	.outline-node > .outline-list {
+		border-top: 1px solid color-mix(in srgb, var(--color-surface-border) 45%, transparent);
+	}
 
 	.outline-btn {
 		width: 100%;
 		text-align: left;
-		padding: 8px 12px;
+		padding: 9px 12px;
 		border: none;
-		border-radius: 4px;
 		background: transparent;
 		color: var(--color-surface-text, #e2e8f0);
 		font-size: 13px;
+		line-height: 1.4;
 		cursor: pointer;
-		transition: background-color 0.15s;
 	}
 
-	.outline-btn:hover { background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85)); }
+	.outline-label {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 
 	.empty-message {
 		color: var(--color-surface-text-muted, #94a3b8);
-		font-size: 13px;
+		font-size: 12.5px;
+		line-height: 1.45;
 		text-align: center;
-		padding: 20px;
+		padding: 20px 14px;
+		margin: 0;
 	}
 
 	.bookmark-panel-button {
 		width: 100%;
-		display: flex;
+		display: inline-flex;
 		align-items: center;
-		gap: 10px;
-		padding: 10px 12px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 6px;
-		background: transparent;
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 13px;
-		text-align: left;
+		justify-content: center;
+		gap: 8px;
+		padding: 8px 12px;
+		border: 1px solid color-mix(in srgb, var(--color-primary-500) 55%, transparent);
+		border-radius: 7px;
+		background: color-mix(in srgb, var(--color-primary-500) 14%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
+		font-size: 12.5px;
+		font-weight: 500;
 		cursor: pointer;
-		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+		transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 	}
 
-	.bookmark-panel-button:hover,
+	.bookmark-panel-button:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--color-primary-400) 75%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 22%, var(--color-surface-overlay));
+	}
+
 	.bookmark-panel-button.active {
-		border-color: var(--color-primary-500, #22c55e);
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-		color: var(--color-primary-500, #22c55e);
+		border-color: rgba(239, 68, 68, 0.45);
+		background: rgba(239, 68, 68, 0.14);
+		color: #fca5a5;
+	}
+
+	.bookmark-panel-button.active:hover:not(:disabled) {
+		border-color: rgba(239, 68, 68, 0.65);
+		background: rgba(239, 68, 68, 0.22);
+	}
+
+	.bookmark-panel-button:disabled {
+		opacity: 0.5;
+		cursor: wait;
+	}
+
+	.search-header {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
 	}
 
 	.search-input-wrap {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		margin-bottom: 8px;
+		gap: 6px;
 	}
 
 	.search-input {
 		flex: 1;
-		padding: 8px;
+		min-width: 0;
+		height: 34px;
+		padding: 0 10px;
 		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 4px;
+		border-radius: 6px;
 		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
 		color: var(--color-surface-text, #e2e8f0);
 		font-size: 13px;
 	}
 
-	.search-input:focus { outline: none; border-color: var(--color-primary-500, #22c55e); }
+	.search-input:focus { outline: none; border-color: var(--color-primary-500); }
 
-	.search-count { font-size: 12px; color: var(--color-surface-text-muted, #94a3b8); }
-	.search-count .sep { margin: 0 2px; }
-
-	.search-nav { display: flex; gap: 4px; }
-
-	.nav-btn-sm {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 28px;
-		height: 28px;
-		border: none;
-		border-radius: 4px;
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-		color: var(--color-surface-text, #e2e8f0);
+	.search-go-btn {
+		height: 34px;
+		padding: 0 12px;
+		border: 1px solid color-mix(in srgb, var(--color-primary-500) 55%, transparent);
+		border-radius: 6px;
+		background: color-mix(in srgb, var(--color-primary-500) 12%, var(--color-surface-overlay));
+		color: var(--color-primary-300);
+		font-size: 12.5px;
+		font-weight: 500;
 		cursor: pointer;
 	}
 
-	.nav-btn-sm:hover:not(:disabled) { background: var(--color-primary-500, #22c55e); }
-	.nav-btn-sm:disabled { opacity: 0.3; cursor: not-allowed; }
+	.search-go-btn:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--color-primary-400) 70%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 18%, var(--color-surface-overlay));
+	}
 
-	.search-status { font-size: 12px; color: var(--color-surface-text-muted, #94a3b8); text-align: center; margin-top: 8px; }
+	.search-go-btn:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+
+	.search-nav {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.search-nav-actions {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		margin-left: auto;
+	}
+
+	.search-count {
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+		color: var(--color-surface-text-muted, #94a3b8);
+		margin-right: 4px;
+	}
+
+	.nav-btn-sm {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 26px;
+		height: 26px;
+		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
+		border-radius: 6px;
+		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
+		color: var(--color-surface-text, #e2e8f0);
+		font-size: 12px;
+		cursor: pointer;
+	}
+
+	.nav-btn-sm:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--color-primary-400) 70%, transparent);
+		color: var(--color-primary-300);
+	}
+	.nav-btn-sm:disabled { opacity: 0.35; cursor: not-allowed; }
 
 	.continuous-container {
 		flex: 1;
@@ -3366,256 +3425,23 @@
 		min-height: 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+		padding: 0 0 calc(24px + env(safe-area-inset-bottom));
 		scroll-padding-block: 16px;
 	}
 
-	.settings-section {
-		margin-bottom: 20px;
+	.epub-header-meta {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
 	}
 
-	.settings-label {
-		display: block;
-		font-size: 11px;
-		font-weight: 600;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--color-surface-text-muted, #94a3b8);
-		margin-bottom: 8px;
-	}
-
-	.switch-stack {
+	.epub-image-subcontrols {
 		display: flex;
 		flex-direction: column;
 		gap: 12px;
-	}
-
-	.settings-action {
-		width: 100%;
-		padding: 9px 10px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 7px;
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 12.5px;
-		font-weight: 500;
-		cursor: pointer;
-		transition: border-color 0.15s, background-color 0.15s, color 0.15s;
-	}
-
-	.settings-action:hover {
-		border-color: color-mix(in srgb, var(--color-primary-400) 70%, transparent);
-		background: color-mix(in srgb, var(--color-primary-500) 16%, var(--color-surface-overlay));
-		color: var(--color-primary-300);
-	}
-
-	.grid { display: grid; gap: 8px; }
-	.grid-cols-2 { grid-template-columns: repeat(2, 1fr); }
-
-	.font-btn {
-		padding: 9px 8px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 7px;
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-		color: var(--color-surface-text-muted, #94a3b8);
-		font-size: 12px;
-		cursor: pointer;
-		transition: all 0.15s;
-	}
-
-	.font-btn:hover {
-		border-color: color-mix(in srgb, var(--color-primary-400) 55%, transparent);
-		color: var(--color-surface-text, #e2e8f0);
-	}
-	.font-btn.active {
-		border-color: color-mix(in srgb, var(--color-primary-500) 65%, transparent);
-		background: color-mix(in srgb, var(--color-primary-500) 16%, var(--color-surface-overlay));
-		color: var(--color-primary-300);
-	}
-
-	.range-row {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.range-btn {
-		width: 32px;
-		height: 32px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 6px;
-		background: transparent;
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 16px;
-		cursor: pointer;
-		transition: all 0.15s;
-	}
-
-	.range-btn:hover { border-color: var(--color-primary-500, #22c55e); }
-
-	.range-input {
-		flex: 1;
-		height: 4px;
-		appearance: none;
-		background: var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 2px;
-		cursor: pointer;
-	}
-
-	.range-input::-webkit-slider-thumb {
-		appearance: none;
-		width: 16px;
-		height: 16px;
-		background: var(--color-primary-500, #22c55e);
-		border-radius: 50%;
-		cursor: pointer;
-	}
-
-	.range-input-full {
-		width: 100%;
-		height: 4px;
-		appearance: none;
-		background: var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 2px;
-		cursor: pointer;
-	}
-
-	.range-input-full::-webkit-slider-thumb {
-		appearance: none;
-		width: 16px;
-		height: 16px;
-		background: var(--color-primary-500, #22c55e);
-		border-radius: 50%;
-		cursor: pointer;
-	}
-
-	.button-group {
-		display: flex;
-		gap: 4px;
-	}
-
-	.option-btn {
-		flex: 1;
-		padding: 8px 10px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 7px;
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-		color: var(--color-surface-text-muted, #94a3b8);
-		font-size: 12px;
-		font-weight: 500;
-		cursor: pointer;
-		transition: all 0.15s;
-	}
-
-	.option-btn:hover {
-		border-color: color-mix(in srgb, var(--color-primary-400) 55%, transparent);
-		color: var(--color-surface-text, #e2e8f0);
-	}
-	.option-btn.active {
-		border-color: color-mix(in srgb, var(--color-primary-500) 65%, transparent);
-		background: color-mix(in srgb, var(--color-primary-500) 16%, var(--color-surface-overlay));
-		color: var(--color-primary-300);
-	}
-
-	.theme-grid {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 8px;
-	}
-
-	.theme-btn {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 4px;
-		padding: 8px;
-		border: 2px solid transparent;
-		border-radius: 6px;
-		background: transparent;
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 10px;
-		cursor: pointer;
-		transition: all 0.15s;
-	}
-
-	.theme-btn:hover { border-color: var(--color-surface-border, rgba(55, 65, 81, 0.6)); }
-	.theme-btn.active { border-color: var(--color-primary-500, #22c55e); }
-
-	.theme-custom-wrap {
-		position: relative;
-	}
-
-	.theme-custom-wrap .theme-btn {
-		width: 100%;
-	}
-
-	.theme-delete-btn {
-		position: absolute;
-		top: -6px;
-		right: -6px;
-		width: 20px;
-		height: 20px;
-		border: 1px solid rgba(248, 113, 113, 0.45);
-		border-radius: 999px;
-		background: rgba(127, 29, 29, 0.9);
-		color: rgb(254, 202, 202);
-		font-size: 14px;
-		line-height: 1;
-	}
-
-	.theme-add-btn {
-		border-style: dashed;
-		border-color: var(--color-surface-border, rgba(55, 65, 81, 0.6));
-	}
-
-	.theme-add-icon {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 32px;
-		height: 32px;
-		border-radius: 999px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		font-size: 18px;
-	}
-
-
-
-	.max-width-control {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-	}
-
-	.max-width-btn {
-		width: 32px;
-		height: 32px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 6px;
-		background: transparent;
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 16px;
-		cursor: pointer;
-		transition: all 0.15s;
-	}
-
-	.max-width-btn:hover { border-color: var(--color-primary-500, #22c55e); }
-
-	.max-width-input {
-		width: 60px;
-		height: 32px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 6px;
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 14px;
-		text-align: center;
-		padding: 0 4px;
-	}
-
-	.max-width-input:focus {
-		outline: none;
-		border-color: var(--color-primary-500, #22c55e);
+		margin-top: 10px;
+		padding-left: 12px;
+		border-left: 2px solid color-mix(in srgb, var(--color-surface-border) 80%, transparent);
 	}
 
 	.initial-loading-overlay {

@@ -101,6 +101,15 @@
 		isValidThemeColor(bgRgb)
 	);
 
+	function portalToBody(node: HTMLElement) {
+		document.body.appendChild(node);
+		return {
+			destroy() {
+				node.remove();
+			}
+		};
+	}
+
 	function handleSubmit(event?: Event) {
 		event?.preventDefault();
 		if (!canSave) return;
@@ -238,7 +247,7 @@
 		</div>
 	</form>
 {:else if open}
-	<div class="fixed inset-0 z-[120] flex items-center justify-center p-4">
+	<div use:portalToBody data-custom-theme-editor="true" class="fixed inset-0 z-[10050] flex items-center justify-center p-4">
 		<button
 			type="button"
 			class="absolute inset-0 bg-black/60"

@@ -93,6 +93,13 @@
 	let initError = $state<string | null>(null);
 	let destroyed = false;
 	let restoredInitialPage = false;
+	let lastActiveLeftPanel = $state<Exclude<PdfLeftPanel, 'none'>>('thumbnails');
+
+	$effect(() => {
+		if (leftPanel !== 'none') {
+			lastActiveLeftPanel = leftPanel;
+		}
+	});
 	let layoutReadySeen = false;
 	let restoreAttempts = 0;
 	let unsubscribeScroll: (() => void) | null = null;
@@ -774,21 +781,24 @@
 									</Viewport>
 								</GlobalPointerProvider>
 
-								{#if leftPanel !== 'none'}
-									<aside
-										class="pdf-left-sidebar"
-										aria-label="PDF navigation"
-									>
-										<ReaderTabs
-											tabs={leftSidebarTabs}
-											value={leftPanel}
-											idPrefix="pdf-left"
-											label="PDF navigation tabs"
-											onchange={(id) => onLeftPanelChange?.(id as PdfLeftPanel)}
-										/>
+								{@const renderedLeftPanel = leftPanel === 'none' ? lastActiveLeftPanel : leftPanel}
+								<aside
+									class="pdf-left-sidebar"
+									class:open={leftPanel !== 'none'}
+									inert={leftPanel === 'none'}
+									aria-label="PDF navigation"
+								>
+									<ReaderTabs
+										tabs={leftSidebarTabs}
+										value={renderedLeftPanel}
+										idPrefix="pdf-left"
+										label="PDF navigation tabs"
+										onchange={(id) => onLeftPanelChange?.(id as PdfLeftPanel)}
+									/>
 
-										{#if leftPanel === 'thumbnails'}
-											<div class="pdf-sidebar-body" id="pdf-left-panel-thumbnails" role="tabpanel" aria-labelledby="pdf-left-tab-thumbnails">
+									{#if renderedLeftPanel === 'thumbnails'}
+										<div class="pdf-sidebar-body" id="pdf-left-panel-thumbnails" role="tabpanel" aria-labelledby="pdf-left-tab-thumbnails">
+											{#if leftPanel === 'thumbnails'}
 												<ThumbnailsPane {documentId} class="pdf-thumbnails-pane">
 													{#snippet children(meta)}
 														<button
@@ -812,188 +822,194 @@
 														</button>
 													{/snippet}
 												</ThumbnailsPane>
-											</div>
-										{:else if leftPanel === 'outline'}
-											<div class="pdf-sidebar-body" id="pdf-left-panel-outline" role="tabpanel" aria-labelledby="pdf-left-tab-outline">
-												<div class="pdf-outline-list">
-													{#if bookmarksLoading}
-														<p class="pdf-sidebar-empty">Loading table of contents…</p>
-													{:else if bookmarks.length === 0}
-														<p class="pdf-sidebar-empty">No table of contents in this PDF.</p>
-													{:else}
-														{#each bookmarks as item (item.id)}
+											{/if}
+										</div>
+									{:else if renderedLeftPanel === 'outline'}
+										<div class="pdf-sidebar-body" id="pdf-left-panel-outline" role="tabpanel" aria-labelledby="pdf-left-tab-outline">
+											{#if bookmarksLoading}
+												<p class="pdf-sidebar-empty">Loading table of contents…</p>
+											{:else if bookmarks.length === 0}
+												<p class="pdf-sidebar-empty">No table of contents in this PDF.</p>
+											{:else}
+												<ul class="reader-list">
+													{#each bookmarks as item (item.id)}
+														<li class="reader-list-row" class:active={item.pageNumber === embedPdfCurrentPage}>
 															<button
 																type="button"
 																class="pdf-outline-item"
-																class:active={item.pageNumber === embedPdfCurrentPage}
 																style="padding-left: {12 + Math.min(item.depth, 5) * 14}px;"
 																disabled={item.pageNumber === null}
 																onclick={() => {
 																	if (item.pageNumber !== null) jumpToPage(item.pageNumber);
 																}}
 															>
-																<span class="pdf-outline-title">{item.title}</span>
+																<span class="pdf-outline-title reader-list-row-content">{item.title}</span>
 																{#if item.pageNumber !== null}
 																	<span class="pdf-outline-page">{item.pageNumber}</span>
 																{/if}
 															</button>
-														{/each}
-													{/if}
-												</div>
-											</div>
-										{:else if leftPanel === 'search'}
-											<div class="pdf-search-panel" id="pdf-left-panel-search" role="tabpanel" aria-labelledby="pdf-left-tab-search">
-												<div class="pdf-search-header">
-													<div class="pdf-search-input-row">
-														<input
-															bind:this={searchInputEl}
-															type="search"
-															bind:value={searchQuery}
-															placeholder="Search in PDF…"
-															class="pdf-search-input"
-															onkeydown={handleSearchKeydown}
-														/>
-														<button
-															type="button"
-															class="pdf-search-go"
-															onclick={() => runSearch(true)}
-															disabled={!searchQuery.trim() || searchLoading}
-														>
-															{searchLoading ? '…' : 'Find'}
-														</button>
-													</div>
-													<div class="pdf-search-controls">
-														<label class="pdf-search-option">
-															<input
-																type="checkbox"
-																bind:checked={searchMatchCase}
-																onchange={() => {
-																	if (searchQuery.trim()) runSearch(true);
-																}}
-															/>
-															<span>Case</span>
-														</label>
-														<label class="pdf-search-option">
-															<input
-																type="checkbox"
-																bind:checked={searchWholeWord}
-																onchange={() => {
-																	if (searchQuery.trim()) runSearch(true);
-																}}
-															/>
-															<span>Word</span>
-														</label>
-														<div class="pdf-search-nav">
-															{#if searchResults.length > 0}
-																<span class="pdf-search-count">
-																	{activeSearchIndex + 1} / {searchResults.length}
-																</span>
-															{/if}
-															<button
-																type="button"
-																class="pdf-search-step"
-																onclick={prevSearchResult}
-																disabled={searchResults.length === 0}
-																aria-label="Previous match"
-																title="Previous match (Shift+Enter)"
-															>
-																↑
-															</button>
-															<button
-																type="button"
-																class="pdf-search-step"
-																onclick={nextSearchResult}
-																disabled={searchResults.length === 0}
-																aria-label="Next match"
-																title="Next match (Enter)"
-															>
-																↓
-															</button>
-															{#if searchQuery}
-																<button
-																	type="button"
-																	class="pdf-search-step"
-																	onclick={clearSearch}
-																	aria-label="Clear search"
-																	title="Clear search"
-																>
-																	✕
-																</button>
-															{/if}
-														</div>
-													</div>
-												</div>
-												<div class="pdf-sidebar-body pdf-search-results">
-													{#if searchLoading}
-														<p class="pdf-sidebar-empty">Searching…</p>
-													{:else if lastExecutedSearch && searchResults.length === 0}
-														<p class="pdf-sidebar-empty">No matches found.</p>
-													{:else if searchResults.length === 0}
-														<p class="pdf-sidebar-empty">Enter text and press Enter to search.</p>
-													{:else}
-														{#each searchResults as result, idx (`${result.pageIndex}-${result.charIndex}-${idx}`)}
-															<button
-																type="button"
-																class="pdf-search-hit"
-																class:active={idx === activeSearchIndex}
-																onclick={() => goToSearchResult(idx)}
-															>
-																<span class="pdf-search-hit-page">Page {result.pageIndex + 1}</span>
-																<span class="pdf-search-hit-text">
-																	{result.context.truncatedLeft ? '…' : ''}{result.context.before}<mark>{result.context.match}</mark>{result.context.after}{result.context.truncatedRight ? '…' : ''}
-																</span>
-															</button>
-														{/each}
-													{/if}
-												</div>
-											</div>
-										{:else if leftPanel === 'bookmarks'}
-											<div class="pdf-bookmarks-panel" id="pdf-left-panel-bookmarks" role="tabpanel" aria-labelledby="pdf-left-tab-bookmarks">
-												<div class="pdf-bookmarks-header">
+														</li>
+													{/each}
+												</ul>
+											{/if}
+										</div>
+									{:else if renderedLeftPanel === 'search'}
+										<div class="pdf-search-panel" id="pdf-left-panel-search" role="tabpanel" aria-labelledby="pdf-left-tab-search">
+											<div class="reader-panel-header pdf-search-header">
+												<div class="pdf-search-input-row">
+													<input
+														bind:this={searchInputEl}
+														type="search"
+														bind:value={searchQuery}
+														placeholder="Search in PDF…"
+														class="pdf-search-input"
+														onkeydown={handleSearchKeydown}
+													/>
 													<button
 														type="button"
-														class="pdf-bookmark-add-btn"
-														class:is-bookmarked={currentPageBookmarked}
-														disabled={bookmarkSaving}
-														onclick={() => onToggleBookmark?.()}
+														class="pdf-search-go"
+														onclick={() => runSearch(true)}
+														disabled={!searchQuery.trim() || searchLoading}
 													>
-														<svg class="pdf-bookmark-btn-icon" viewBox="0 0 24 24" fill={currentPageBookmarked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" aria-hidden="true">
-															<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"></path>
-														</svg>
-														{currentPageBookmarked ? `Remove bookmark (p. ${embedPdfCurrentPage})` : `Add bookmark (p. ${embedPdfCurrentPage})`}
+														{searchLoading ? '…' : 'Find'}
 													</button>
 												</div>
-												<div class="pdf-sidebar-body pdf-bookmarks-list">
-													{#if sortedUserBookmarks.length === 0}
-														<p class="pdf-sidebar-empty">No bookmarks yet. Click above or tap the bookmark ribbon to save this page.</p>
-													{:else}
+												<div class="pdf-search-controls">
+													<label class="pdf-search-option">
+														<input
+															type="checkbox"
+															bind:checked={searchMatchCase}
+															onchange={() => {
+																if (searchQuery.trim()) runSearch(true);
+															}}
+														/>
+														<span>Case</span>
+													</label>
+													<label class="pdf-search-option">
+														<input
+															type="checkbox"
+															bind:checked={searchWholeWord}
+															onchange={() => {
+																if (searchQuery.trim()) runSearch(true);
+															}}
+														/>
+														<span>Word</span>
+													</label>
+													<div class="pdf-search-nav">
+														{#if searchResults.length > 0}
+															<span class="pdf-search-count">
+																{activeSearchIndex + 1} / {searchResults.length}
+															</span>
+														{/if}
+														<button
+															type="button"
+															class="pdf-search-step"
+															onclick={prevSearchResult}
+															disabled={searchResults.length === 0}
+															aria-label="Previous match"
+															title="Previous match (Shift+Enter)"
+														>
+															↑
+														</button>
+														<button
+															type="button"
+															class="pdf-search-step"
+															onclick={nextSearchResult}
+															disabled={searchResults.length === 0}
+															aria-label="Next match"
+															title="Next match (Enter)"
+														>
+															↓
+														</button>
+														{#if searchQuery}
+															<button
+																type="button"
+																class="pdf-search-step"
+																onclick={clearSearch}
+																aria-label="Clear search"
+																title="Clear search"
+															>
+																✕
+															</button>
+														{/if}
+													</div>
+												</div>
+											</div>
+											<div class="pdf-sidebar-body">
+												{#if searchLoading}
+													<p class="pdf-sidebar-empty">Searching…</p>
+												{:else if lastExecutedSearch && searchResults.length === 0}
+													<p class="pdf-sidebar-empty">No matches found.</p>
+												{:else if searchResults.length === 0}
+													<p class="pdf-sidebar-empty">Enter text and press Enter to search.</p>
+												{:else}
+													<ul class="reader-list">
+														{#each searchResults as result, idx (`${result.pageIndex}-${result.charIndex}-${idx}`)}
+															<li class="reader-list-row" class:active={idx === activeSearchIndex}>
+																<button
+																	type="button"
+																	class="pdf-search-hit"
+																	onclick={() => goToSearchResult(idx)}
+																>
+																	<span class="pdf-search-hit-page reader-list-row-content">Page {result.pageIndex + 1}</span>
+																	<span class="pdf-search-hit-text reader-list-row-content">
+																		{result.context.truncatedLeft ? '…' : ''}{result.context.before}<mark>{result.context.match}</mark>{result.context.after}{result.context.truncatedRight ? '…' : ''}
+																	</span>
+																</button>
+															</li>
+														{/each}
+													</ul>
+												{/if}
+											</div>
+										</div>
+									{:else if renderedLeftPanel === 'bookmarks'}
+										<div class="pdf-bookmarks-panel" id="pdf-left-panel-bookmarks" role="tabpanel" aria-labelledby="pdf-left-tab-bookmarks">
+											<div class="reader-panel-header">
+												<button
+													type="button"
+													class="pdf-bookmark-add-btn"
+													class:is-bookmarked={currentPageBookmarked}
+													disabled={bookmarkSaving}
+													onclick={() => onToggleBookmark?.()}
+												>
+													<svg class="pdf-bookmark-btn-icon" viewBox="0 0 24 24" fill={currentPageBookmarked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" aria-hidden="true">
+														<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"></path>
+													</svg>
+													{currentPageBookmarked ? `Remove bookmark (p. ${embedPdfCurrentPage})` : `Add bookmark (p. ${embedPdfCurrentPage})`}
+												</button>
+											</div>
+											<div class="pdf-sidebar-body">
+												{#if sortedUserBookmarks.length === 0}
+													<p class="pdf-sidebar-empty">No bookmarks yet. Click above or tap the bookmark ribbon to save this page.</p>
+												{:else}
+													<ul class="reader-list">
 														{#each sortedUserBookmarks as bm (bm.id)}
-															<div class="pdf-bookmark-row" class:active={bm.pageNumber === embedPdfCurrentPage}>
+															<li class="reader-list-row" class:active={bm.pageNumber === embedPdfCurrentPage}>
 																<button
 																	type="button"
 																	class="pdf-bookmark-jump"
 																	onclick={() => jumpToPage(bm.pageNumber)}
 																>
-																	<span class="pdf-bookmark-label">{bm.label || `Page ${bm.pageNumber}`}</span>
+																	<span class="pdf-bookmark-label reader-list-row-content">{bm.label || `Page ${bm.pageNumber}`}</span>
 																	<span class="pdf-bookmark-page">p. {bm.pageNumber}</span>
 																</button>
 																<button
 																	type="button"
-																	class="pdf-bookmark-remove"
+																	class="pdf-bookmark-remove reader-list-row-actions"
 																	aria-label={`Delete bookmark on page ${bm.pageNumber}`}
 																	title="Remove bookmark"
 																	onclick={() => onDeleteBookmark?.(bm.id)}
 																>
 																	×
 																</button>
-															</div>
+															</li>
 														{/each}
-													{/if}
-												</div>
+													</ul>
+												{/if}
 											</div>
-										{/if}
-									</aside>
-								{/if}
+										</div>
+									{/if}
+								</aside>
 							{/if}
 						{/snippet}
 					</DocumentContent>
@@ -1107,15 +1123,27 @@
 		top: var(--reader-top-bar-height, 52px);
 		bottom: 0;
 		width: 280px;
-		max-width: min(300px, 85vw);
+		max-width: min(300px, 88vw);
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
 		overflow: hidden;
 		background: var(--color-surface-base, #0f172a);
 		border-right: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		box-shadow: 12px 0 40px rgb(0 0 0 / 0.28);
+		box-shadow: 12px 0 36px rgb(0 0 0 / 0.24);
+		transform: translateX(-100%);
+		transition: transform 0.24s ease-in-out;
 		z-index: 60;
+	}
+
+	.pdf-left-sidebar.open {
+		transform: translateX(0);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.pdf-left-sidebar {
+			transition: none;
+		}
 	}
 
 	.pdf-search-panel,
@@ -1191,36 +1219,23 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	.pdf-outline-list {
-		display: flex;
-		flex-direction: column;
-		padding: 8px;
-		gap: 2px;
-	}
-
 	.pdf-outline-item {
 		display: flex;
 		align-items: baseline;
 		justify-content: space-between;
 		gap: 8px;
 		width: 100%;
-		padding: 8px 10px;
+		padding: 9px 12px;
 		border: none;
-		border-radius: 6px;
 		background: transparent;
 		color: var(--color-surface-text, #e2e8f0);
 		font-size: 13px;
+		line-height: 1.4;
 		text-align: left;
 		cursor: pointer;
-		transition: background-color 0.15s, color 0.15s;
 	}
 
-	.pdf-outline-item:hover:not(:disabled) {
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-	}
-
-	.pdf-outline-item.active {
-		background: color-mix(in srgb, var(--color-primary-500) 14%, var(--color-surface-overlay));
+	.reader-list-row.active .pdf-outline-title {
 		color: var(--color-primary-300);
 	}
 
@@ -1248,8 +1263,6 @@
 	}
 
 	.pdf-search-header {
-		padding: 12px;
-		border-bottom: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
@@ -1263,7 +1276,7 @@
 	.pdf-search-input {
 		flex: 1;
 		min-width: 0;
-		height: 36px;
+		height: 34px;
 		padding: 0 10px;
 		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
 		border-radius: 6px;
@@ -1278,13 +1291,13 @@
 	}
 
 	.pdf-search-go {
-		height: 36px;
+		height: 34px;
 		padding: 0 12px;
 		border: 1px solid color-mix(in srgb, var(--color-primary-500) 55%, transparent);
 		border-radius: 6px;
 		background: color-mix(in srgb, var(--color-primary-500) 12%, var(--color-surface-overlay));
 		color: var(--color-primary-300);
-		font-size: 13px;
+		font-size: 12.5px;
 		font-weight: 500;
 		cursor: pointer;
 	}
@@ -1329,8 +1342,8 @@
 	}
 
 	.pdf-search-step {
-		width: 28px;
-		height: 28px;
+		width: 26px;
+		height: 26px;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -1352,35 +1365,17 @@
 		cursor: not-allowed;
 	}
 
-	.pdf-search-results {
-		padding: 8px;
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
 	.pdf-search-hit {
 		display: flex;
 		flex-direction: column;
 		gap: 3px;
 		width: 100%;
-		padding: 8px 10px;
-		border: 1px solid transparent;
-		border-radius: 6px;
+		padding: 9px 12px;
+		border: none;
 		background: transparent;
 		color: var(--color-surface-text, #e2e8f0);
 		text-align: left;
 		cursor: pointer;
-		transition: background-color 0.15s, border-color 0.15s;
-	}
-
-	.pdf-search-hit:hover {
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-	}
-
-	.pdf-search-hit.active {
-		border-color: color-mix(in srgb, var(--color-primary-500) 55%, transparent);
-		background: color-mix(in srgb, var(--color-primary-500) 12%, var(--color-surface-overlay));
 	}
 
 	.pdf-search-hit-page {
@@ -1403,26 +1398,21 @@
 		padding: 0 2px;
 	}
 
-	.pdf-bookmarks-header {
-		padding: 12px;
-		border-bottom: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-	}
-
 	.pdf-bookmark-add-btn {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
 		gap: 8px;
 		width: 100%;
-		padding: 9px 12px;
+		padding: 8px 12px;
 		border: 1px solid color-mix(in srgb, var(--color-primary-500) 55%, transparent);
 		border-radius: 7px;
 		background: color-mix(in srgb, var(--color-primary-500) 14%, var(--color-surface-overlay));
 		color: var(--color-primary-300);
-		font-size: 13px;
+		font-size: 12.5px;
 		font-weight: 500;
 		cursor: pointer;
-		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+		transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 	}
 
 	.pdf-bookmark-add-btn:hover:not(:disabled) {
@@ -1452,31 +1442,6 @@
 		flex-shrink: 0;
 	}
 
-	.pdf-bookmarks-list {
-		padding: 8px;
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
-	.pdf-bookmark-row {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		border-radius: 6px;
-		border: 1px solid transparent;
-		transition: background-color 0.15s, border-color 0.15s;
-	}
-
-	.pdf-bookmark-row:hover {
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-	}
-
-	.pdf-bookmark-row.active {
-		border-color: color-mix(in srgb, var(--color-primary-500) 50%, transparent);
-		background: color-mix(in srgb, var(--color-primary-500) 14%, var(--color-surface-overlay));
-	}
-
 	.pdf-bookmark-jump {
 		display: flex;
 		align-items: baseline;
@@ -1484,13 +1449,17 @@
 		gap: 8px;
 		flex: 1;
 		min-width: 0;
-		padding: 8px 6px 8px 10px;
+		padding: 9px 6px 9px 12px;
 		border: none;
 		background: transparent;
 		color: var(--color-surface-text, #e2e8f0);
 		font-size: 13px;
 		text-align: left;
 		cursor: pointer;
+	}
+
+	.reader-list-row.active .pdf-bookmark-label {
+		color: var(--color-primary-300);
 	}
 
 	.pdf-bookmark-label {
@@ -1514,7 +1483,7 @@
 		justify-content: center;
 		width: 28px;
 		height: 28px;
-		margin-right: 4px;
+		margin-right: 6px;
 		border: none;
 		border-radius: 5px;
 		background: transparent;
@@ -1532,7 +1501,8 @@
 	.pdf-sidebar-empty {
 		padding: 20px 14px;
 		text-align: center;
-		font-size: 13px;
+		font-size: 12.5px;
+		line-height: 1.45;
 		color: var(--color-surface-text-muted, #94a3b8);
 		margin: 0;
 	}

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ReaderSwitch from '$lib/components/ReaderSwitch.svelte';
+	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
 	import ReaderClock from '$lib/components/ReaderClock.svelte';
 	import ReaderPageStepper from '$lib/components/ReaderPageStepper.svelte';
 	import ReaderBookmarkRibbon from '$lib/components/ReaderBookmarkRibbon.svelte';
@@ -1304,210 +1305,201 @@
 		{#if readerChromeReady}
 			<aside class="right-sidebar" class:open={rightSidebarOpen} aria-label="PDF reader settings">
 				<div class="settings-content">
-					<div class="settings-section">
-						<div class="settings-heading">Change Mode</div>
-						<div class="mode-toggle-group" role="radiogroup" aria-label="PDF view mode">
-							<button
-								type="button"
-								class="mode-btn"
-								class:active={settings.viewMode === 'light'}
-								role="radio"
-								aria-checked={settings.viewMode === 'light'}
-								title="Light background"
-								aria-label="Light mode"
-								onclick={() => updatePdfSetting('viewMode', 'light')}
-							>
-								<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									<circle cx="12" cy="12" r="4"></circle>
-									<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
-								</svg>
-							</button>
-							<button
-								type="button"
-								class="mode-btn"
-								class:active={settings.viewMode === 'dark'}
-								role="radio"
-								aria-checked={settings.viewMode === 'dark'}
-								title="Dark background (original colors)"
-								aria-label="Dark mode"
-								onclick={() => updatePdfSetting('viewMode', 'dark')}
-							>
-								<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-								</svg>
-							</button>
-							<button
-								type="button"
-								class="mode-btn"
-								class:active={settings.viewMode === 'inverted'}
-								role="radio"
-								aria-checked={settings.viewMode === 'inverted'}
-								title="Extra dark (inverted pages)"
-								aria-label="Extra dark inverted mode"
-								onclick={() => updatePdfSetting('viewMode', 'inverted')}
-							>
-								<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									<circle cx="12" cy="12" r="9"></circle>
-									<path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"></path>
-								</svg>
-							</button>
-							<button
-								type="button"
-								class="mode-btn"
-								class:active={settings.viewMode === 'sepia'}
-								role="radio"
-								aria-checked={settings.viewMode === 'sepia'}
-								title="Sepia paper background"
-								aria-label="Sepia mode"
-								onclick={() => updatePdfSetting('viewMode', 'sepia')}
-							>
-								<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									<path d="M8 2h8l2 9H6l2-9z"></path>
-									<path d="M12 11v9"></path>
-									<path d="M8 20h8"></path>
-								</svg>
-							</button>
-						</div>
-						{#if settings.viewMode === 'dark'}
-							<p class="mode-hint">
-								Dark frame keeps original PDF colors. Choose <strong>Extra Dark</strong> (3rd icon) to invert white pages.
-							</p>
-						{/if}
-					</div>
-
-					<div class="settings-section">
-						<div class="settings-heading-row">
-							<span class="settings-heading">Page Size &amp; Scaling</span>
-							<span class="zoom-readout">{currentZoomPercent == null ? 'Fit' : `${currentZoomPercent}%`}</span>
-						</div>
-						<div class="segmented-row segmented-3">
-							<button
-								type="button"
-								class="seg-btn"
-								class:active={currentZoomLevel === ZoomMode.FitPage || currentZoomLevel === 'fit-page'}
-								disabled={!embedPdfZoomScope}
-								onclick={() => applyPdfFitMode('fit-page')}
-							>
-								Fit Page
-							</button>
-							<button
-								type="button"
-								class="seg-btn"
-								class:active={currentZoomLevel === ZoomMode.FitWidth || currentZoomLevel === 'fit-width'}
-								disabled={!embedPdfZoomScope}
-								onclick={() => applyPdfFitMode('fit-width')}
-							>
-								Fit Width
-							</button>
-							<button
-								type="button"
-								class="seg-btn"
-								class:active={currentZoomLevel === 1}
-								disabled={!embedPdfZoomScope}
-								onclick={() => applyPdfFitMode('actual-size')}
-							>
-								100%
-							</button>
-						</div>
-
-						<div class="zoom-stepper-row">
-							<button
-								type="button"
-								class="step-pill"
-								onclick={zoomPdfOut}
-								disabled={!embedPdfZoomScope}
-								aria-label="Zoom out"
-							>−</button>
-							<input
-								type="range"
-								min="50"
-								max="300"
-								step="5"
-								value={currentZoomPercent ?? 100}
-								disabled={!embedPdfZoomScope}
-								aria-label="Zoom percentage"
-								class="zoom-slider"
-								oninput={(e) => setPdfZoomPercent(Number(e.currentTarget.value))}
-							/>
-							<button
-								type="button"
-								class="step-pill"
-								onclick={zoomPdfIn}
-								disabled={!embedPdfZoomScope}
-								aria-label="Zoom in"
-							>+</button>
-						</div>
-
-						<div class="settings-subrow">
-							<span class="settings-sublabel">Opening fit</span>
-							<div class="segmented-row segmented-2">
+					<div class="reader-settings-sections">
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Change Mode</span>
+							</div>
+							<div class="mode-toggle-group" role="radiogroup" aria-label="PDF view mode">
 								<button
 									type="button"
-									class="seg-btn"
-									class:active={settings.openingFitMode === 'fit-page'}
-									onclick={() => updatePdfSetting('openingFitMode', 'fit-page')}
+									class="mode-btn"
+									class:active={settings.viewMode === 'light'}
+									role="radio"
+									aria-checked={settings.viewMode === 'light'}
+									title="Light background"
+									aria-label="Light mode"
+									onclick={() => updatePdfSetting('viewMode', 'light')}
 								>
-									Fit Page
+									<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<circle cx="12" cy="12" r="4"></circle>
+										<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+									</svg>
 								</button>
 								<button
 									type="button"
-									class="seg-btn"
-									class:active={settings.openingFitMode === 'fit-width'}
-									onclick={() => updatePdfSetting('openingFitMode', 'fit-width')}
+									class="mode-btn"
+									class:active={settings.viewMode === 'dark'}
+									role="radio"
+									aria-checked={settings.viewMode === 'dark'}
+									title="Dark background (original colors)"
+									aria-label="Dark mode"
+									onclick={() => updatePdfSetting('viewMode', 'dark')}
 								>
-									Fit Width
+									<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+									</svg>
+								</button>
+								<button
+									type="button"
+									class="mode-btn"
+									class:active={settings.viewMode === 'inverted'}
+									role="radio"
+									aria-checked={settings.viewMode === 'inverted'}
+									title="Extra dark (inverted pages)"
+									aria-label="Extra dark inverted mode"
+									onclick={() => updatePdfSetting('viewMode', 'inverted')}
+								>
+									<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<circle cx="12" cy="12" r="9"></circle>
+										<path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"></path>
+									</svg>
+								</button>
+								<button
+									type="button"
+									class="mode-btn"
+									class:active={settings.viewMode === 'sepia'}
+									role="radio"
+									aria-checked={settings.viewMode === 'sepia'}
+									title="Sepia paper background"
+									aria-label="Sepia mode"
+									onclick={() => updatePdfSetting('viewMode', 'sepia')}
+								>
+									<svg class="mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<path d="M8 2h8l2 9H6l2-9z"></path>
+										<path d="M12 11v9"></path>
+										<path d="M8 20h8"></path>
+									</svg>
+								</button>
+							</div>
+							{#if settings.viewMode === 'dark'}
+								<p class="reader-section-help">
+									Keeps original PDF colors. Use the 3rd icon for inverted dark pages.
+								</p>
+							{/if}
+						</div>
+
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Page Size &amp; Scaling</span>
+								<span class="reader-section-value">{currentZoomPercent == null ? 'Fit' : `${currentZoomPercent}%`}</span>
+							</div>
+							<ChoiceChips
+								label="Page fit"
+								columns={3}
+								disabled={!embedPdfZoomScope}
+								value={currentZoomLevel === ZoomMode.FitPage || currentZoomLevel === 'fit-page'
+									? 'fit-page'
+									: currentZoomLevel === ZoomMode.FitWidth || currentZoomLevel === 'fit-width'
+										? 'fit-width'
+										: currentZoomLevel === 1
+											? 'actual-size'
+											: ''}
+								options={[
+									{ id: 'fit-page', name: 'Fit Page' },
+									{ id: 'fit-width', name: 'Fit Width' },
+									{ id: 'actual-size', name: '100%' }
+								]}
+								onchange={(value) => applyPdfFitMode(value as 'fit-page' | 'fit-width' | 'actual-size')}
+							/>
+
+							<div class="reader-range-row pdf-zoom-row">
+								<button
+									type="button"
+									class="reader-step-btn"
+									onclick={zoomPdfOut}
+									disabled={!embedPdfZoomScope}
+									aria-label="Zoom out"
+								>−</button>
+								<input
+									type="range"
+									min="50"
+									max="300"
+									step="5"
+									value={currentZoomPercent ?? 100}
+									disabled={!embedPdfZoomScope}
+									aria-label="Zoom percentage"
+									class="reader-range-input"
+									oninput={(e) => setPdfZoomPercent(Number(e.currentTarget.value))}
+								/>
+								<button
+									type="button"
+									class="reader-step-btn"
+									onclick={zoomPdfIn}
+									disabled={!embedPdfZoomScope}
+									aria-label="Zoom in"
+								>+</button>
+							</div>
+
+							<div class="pdf-subrow">
+								<div class="reader-section-header">
+									<span class="reader-section-title">Opening Fit</span>
+								</div>
+								<ChoiceChips
+									label="Opening fit"
+									columns={2}
+									value={settings.openingFitMode}
+									options={[
+										{ id: 'fit-page', name: 'Fit Page' },
+										{ id: 'fit-width', name: 'Fit Width' }
+									]}
+									onchange={(value) => updatePdfSetting('openingFitMode', value as 'fit-page' | 'fit-width')}
+								/>
+							</div>
+						</div>
+
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Rotate</span>
+							</div>
+							<div class="pdf-rotate-row">
+								<button
+									type="button"
+									class="pdf-rotate-btn"
+									onclick={rotatePdfLeft}
+									disabled={!embedPdfRotateScope}
+									title="Rotate counter-clockwise"
+									aria-label="Rotate counter-clockwise"
+								>
+									<svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+										<path d="M3 3v5h5"></path>
+									</svg>
+									<span>90° CCW</span>
+								</button>
+								<button
+									type="button"
+									class="pdf-rotate-btn"
+									onclick={rotatePdfRight}
+									disabled={!embedPdfRotateScope}
+									title="Rotate clockwise"
+									aria-label="Rotate clockwise"
+								>
+									<svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path>
+										<path d="M21 3v5h-5"></path>
+									</svg>
+									<span>90° CW</span>
 								</button>
 							</div>
 						</div>
-					</div>
 
-					<div class="settings-section">
-						<div class="settings-heading">Rotate</div>
-						<div class="segmented-row segmented-2">
-							<button
-								type="button"
-								class="seg-btn seg-icon-btn"
-								onclick={rotatePdfLeft}
-								disabled={!embedPdfRotateScope}
-								title="Rotate counter-clockwise"
-								aria-label="Rotate counter-clockwise"
-							>
-								<svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									<path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
-									<path d="M3 3v5h5"></path>
-								</svg>
-								<span>90° CCW</span>
-							</button>
-							<button
-								type="button"
-								class="seg-btn seg-icon-btn"
-								onclick={rotatePdfRight}
-								disabled={!embedPdfRotateScope}
-								title="Rotate clockwise"
-								aria-label="Rotate clockwise"
-							>
-								<svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-									<path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path>
-									<path d="M21 3v5h-5"></path>
-								</svg>
-								<span>90° CW</span>
-							</button>
+						<div class="reader-settings-section">
+							<div class="reader-section-header">
+								<span class="reader-section-title">Controls &amp; Display</span>
+							</div>
+							<div class="reader-switch-group">
+								<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updatePdfSetting('autoHideControls', value)} />
+								<ReaderSwitch label="Show clock" checked={showReaderClock} onchange={updateShowClock} />
+								<ReaderSwitch label="Use browser fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updatePdfSetting('useStandardFullscreen', value)} />
+							</div>
 						</div>
-					</div>
 
-					<div class="settings-section">
-						<div class="settings-heading">Controls &amp; Display</div>
-						<div class="switch-stack">
-							<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updatePdfSetting('autoHideControls', value)} />
-							<ReaderSwitch label="Show clock" checked={showReaderClock} onchange={updateShowClock} />
-							<ReaderSwitch label="Use browser fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updatePdfSetting('useStandardFullscreen', value)} />
-						</div>
-					</div>
-
-					<div class="settings-section">
-						<div class="action-row">
-							<button type="button" class="settings-action" onclick={printPdf} disabled={!embedPdfPrintScope}>Print</button>
-							<button type="button" class="settings-action" onclick={resetPdfSettings}>Reset defaults</button>
+						<div class="reader-settings-section">
+							<div class="action-row">
+								<button type="button" class="reader-reset-btn" onclick={printPdf} disabled={!embedPdfPrintScope}>Print</button>
+								<button type="button" class="reader-reset-btn" onclick={resetPdfSettings}>Reset defaults</button>
+							</div>
 						</div>
 					</div>
 				</div>
@@ -1736,49 +1728,14 @@
 		min-height: 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+		padding: 0 0 calc(24px + env(safe-area-inset-bottom));
 		scroll-padding-block: 16px;
-	}
-
-	.settings-section {
-		margin-bottom: 20px;
-	}
-
-	.settings-heading {
-		margin-bottom: 8px;
-		color: var(--color-surface-text-muted, #94a3b8);
-		font-size: 11px;
-		font-weight: 600;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-	}
-
-	.settings-heading-row {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		margin-bottom: 8px;
-	}
-
-	.settings-heading-row .settings-heading {
-		margin-bottom: 0;
-	}
-
-	.zoom-readout {
-		font-size: 12px;
-		font-weight: 600;
-		font-variant-numeric: tabular-nums;
-		color: var(--color-surface-text, #e2e8f0);
 	}
 
 	.mode-toggle-group {
 		display: grid;
 		grid-template-columns: repeat(4, minmax(0, 1fr));
-		gap: 4px;
-		padding: 3px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.65));
-		border-radius: 8px;
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.7));
+		gap: 6px;
 	}
 
 	.mode-btn {
@@ -1786,22 +1743,23 @@
 		align-items: center;
 		justify-content: center;
 		height: 36px;
-		border: 1px solid transparent;
+		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.65));
 		border-radius: 6px;
 		background: transparent;
 		color: var(--color-surface-text-muted, #94a3b8);
 		cursor: pointer;
-		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+		transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 	}
 
 	.mode-btn:hover {
 		color: var(--color-surface-text, #e2e8f0);
-		background: color-mix(in srgb, var(--color-surface-text) 7%, transparent);
+		border-color: color-mix(in srgb, var(--color-primary-500) 65%, var(--color-surface-border));
+		background: color-mix(in srgb, var(--color-primary-500) 6%, transparent);
 	}
 
 	.mode-btn.active {
-		border-color: color-mix(in srgb, var(--color-primary-500) 60%, transparent);
-		background: color-mix(in srgb, var(--color-primary-500) 18%, var(--color-surface-base));
+		border-color: color-mix(in srgb, var(--color-primary-500) 75%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 14%, transparent);
 		color: var(--color-primary-300);
 	}
 
@@ -1810,64 +1768,43 @@
 		height: 18px;
 	}
 
-	.mode-hint {
-		margin: 8px 0 0;
-		padding: 8px 10px;
-		border: 1px solid color-mix(in srgb, var(--color-primary-500) 30%, transparent);
-		border-radius: 7px;
-		background: color-mix(in srgb, var(--color-primary-500) 9%, var(--color-surface-overlay));
-		color: var(--color-surface-text-muted, #94a3b8);
-		font-size: 11.5px;
-		line-height: 1.45;
+	.pdf-zoom-row {
+		margin-top: 10px;
 	}
 
-	.mode-hint strong {
-		color: var(--color-surface-text, #e2e8f0);
-		font-weight: 600;
+	.pdf-subrow {
+		margin-top: 14px;
 	}
 
-	.segmented-row {
+	.pdf-rotate-row {
 		display: grid;
-		gap: 4px;
-	}
-
-	.segmented-3 {
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-	}
-
-	.segmented-2 {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 6px;
 	}
 
-	.seg-btn {
+	.pdf-rotate-btn {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
 		gap: 6px;
-		height: 34px;
-		padding: 0 8px;
+		padding: 7px 10px;
 		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.65));
-		border-radius: 7px;
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-		color: var(--color-surface-text-muted, #94a3b8);
+		border-radius: 6px;
+		background: transparent;
+		color: var(--color-surface-text, #e2e8f0);
 		font-size: 12px;
 		font-weight: 500;
 		cursor: pointer;
-		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+		transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 	}
 
-	.seg-btn:hover:not(:disabled) {
-		color: var(--color-surface-text, #e2e8f0);
-		border-color: color-mix(in srgb, var(--color-primary-400) 55%, transparent);
-	}
-
-	.seg-btn.active {
-		border-color: color-mix(in srgb, var(--color-primary-500) 65%, transparent);
-		background: color-mix(in srgb, var(--color-primary-500) 16%, var(--color-surface-overlay));
+	.pdf-rotate-btn:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--color-primary-500) 65%, var(--color-surface-border));
+		background: color-mix(in srgb, var(--color-primary-500) 6%, transparent);
 		color: var(--color-primary-300);
 	}
 
-	.seg-btn:disabled {
+	.pdf-rotate-btn:disabled {
 		opacity: 0.4;
 		cursor: not-allowed;
 	}
@@ -1877,91 +1814,10 @@
 		height: 15px;
 	}
 
-	.zoom-stepper-row {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		margin-top: 10px;
-	}
-
-	.step-pill {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 34px;
-		height: 32px;
-		flex-shrink: 0;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.65));
-		border-radius: 7px;
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 16px;
-		line-height: 1;
-		cursor: pointer;
-	}
-
-	.step-pill:hover:not(:disabled) {
-		border-color: color-mix(in srgb, var(--color-primary-400) 60%, transparent);
-		color: var(--color-primary-300);
-	}
-
-	.step-pill:disabled {
-		opacity: 0.35;
-		cursor: not-allowed;
-	}
-
-	.zoom-slider {
-		flex: 1;
-		min-width: 0;
-		accent-color: var(--color-primary-500, #f97316);
-		cursor: pointer;
-	}
-
-	.settings-subrow {
-		margin-top: 12px;
-	}
-
-	.settings-sublabel {
-		display: block;
-		margin-bottom: 6px;
-		color: var(--color-surface-text-muted, #94a3b8);
-		font-size: 12px;
-	}
-
-	.switch-stack {
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-	}
-
 	.action-row {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 8px;
-	}
-
-	.settings-action {
-		width: 100%;
-		padding: 9px 10px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 7px;
-		background: var(--color-surface-overlay, rgba(15, 23, 42, 0.85));
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 12.5px;
-		font-weight: 500;
-		cursor: pointer;
-		transition: border-color 0.15s, background-color 0.15s, color 0.15s;
-	}
-
-	.settings-action:hover:not(:disabled) {
-		border-color: color-mix(in srgb, var(--color-primary-400) 70%, transparent);
-		background: color-mix(in srgb, var(--color-primary-500) 16%, var(--color-surface-overlay));
-		color: var(--color-primary-300);
-	}
-
-	.settings-action:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
 	}
 
 	@media (max-width: 1024px) {

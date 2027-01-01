@@ -1489,63 +1489,72 @@
 			<ReaderTabs tabs={cbxNavigationTabs} value={activeLeftTab} idPrefix="cbx-navigation" label="Comic navigation tabs" onchange={(value) => activeLeftTab = value} />
 			<div class="sidebar-content" id={`cbx-navigation-panel-${activeLeftTab}`} role="tabpanel" aria-labelledby={`cbx-navigation-tab-${activeLeftTab}`} tabindex="0">
 				{#if activeLeftTab === 'pages'}
-					<div class="thumbnails-panel">
-						{#each Array(numPages) as _, i}
-							<button
-								type="button"
-								onclick={() => { goToPage(i + 1); leftSidebarOpen = false; }}
-								class="thumbnail-item"
-								class:active={currentPage === i + 1}
-							>
-								<img src={leftSidebarOpen && activeLeftTab === 'pages' ? getPageUrl(i + 1) : undefined} alt="Page {i + 1}" class="thumbnail-image" loading="lazy" decoding="async" />
-								<span class="thumbnail-number">{i + 1}</span>
-							</button>
-						{/each}
+					<div class="sidebar-scroll">
+						<div class="thumbnails-panel">
+							{#each Array(numPages) as _, i}
+								<button
+									type="button"
+									onclick={() => { goToPage(i + 1); leftSidebarOpen = false; }}
+									class="thumbnail-item"
+									class:active={currentPage === i + 1}
+								>
+									<img src={leftSidebarOpen && activeLeftTab === 'pages' ? getPageUrl(i + 1) : undefined} alt="Page {i + 1}" class="thumbnail-image" loading="lazy" decoding="async" />
+									<span class="thumbnail-number">{i + 1}</span>
+								</button>
+							{/each}
+						</div>
 					</div>
 				{:else}
-					<div class="bookmarks-panel">
-						<button
-							type="button"
-							class="bookmark-panel-button"
-							class:active={isCurrentPageBookmarked}
-							disabled={bookmarkSaving}
-							onclick={() => void toggleCurrentPageBookmark()}
-						>
-							<svg class="icon-sm" viewBox="0 0 24 24" fill={isCurrentPageBookmarked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" aria-hidden="true">
-								<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
-							</svg>
-							<span>{isCurrentPageBookmarked ? `Remove bookmark (Page ${displayedPage})` : `Bookmark Page ${displayedPage}`}</span>
-						</button>
-						{#if sortedBookmarks.length > 0}
-							<ul class="bookmark-list">
-								{#each sortedBookmarks as bm (bm.id)}
-									{@const pageNum = parseBookmarkPage(bm.cfi)}
-									<li class="bookmark-item">
-										<button
-											type="button"
-											class="bookmark-jump-btn"
-											class:active={pageNum === displayedPage}
-											onclick={() => {
-												if (pageNum) {
-													goToPage(pageNum);
-													leftSidebarOpen = false;
-												}
-											}}
-										>
-											<span class="bookmark-label">{bm.label || (pageNum ? `Page ${pageNum}` : bm.cfi)}</span>
-										</button>
-										<button
-											type="button"
-											class="bookmark-delete-btn"
-											aria-label="Delete bookmark"
-											onclick={() => void deleteBookmarkById(bm.id)}
-										>×</button>
-									</li>
-								{/each}
-							</ul>
-						{:else}
-							<p class="empty-message">No bookmarks yet. Click the top-left bookmark ribbon or press B to save a page.</p>
-						{/if}
+					<div class="sidebar-panel-stack">
+						<div class="reader-panel-header">
+							<button
+								type="button"
+								class="bookmark-panel-button"
+								class:active={isCurrentPageBookmarked}
+								disabled={bookmarkSaving}
+								onclick={() => void toggleCurrentPageBookmark()}
+							>
+								<svg class="icon-sm" viewBox="0 0 24 24" fill={isCurrentPageBookmarked ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" aria-hidden="true">
+									<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+								</svg>
+								<span>{isCurrentPageBookmarked ? `Remove bookmark (p. ${displayedPage})` : `Add bookmark (p. ${displayedPage})`}</span>
+							</button>
+						</div>
+						<div class="sidebar-scroll">
+							{#if sortedBookmarks.length > 0}
+								<ul class="reader-list">
+									{#each sortedBookmarks as bm (bm.id)}
+										{@const pageNum = parseBookmarkPage(bm.cfi)}
+										<li class="reader-list-row" class:active={pageNum === displayedPage}>
+											<button
+												type="button"
+												class="bookmark-jump-btn"
+												onclick={() => {
+													if (pageNum) {
+														goToPage(pageNum);
+														leftSidebarOpen = false;
+													}
+												}}
+											>
+												<span class="bookmark-label reader-list-row-content">{bm.label || (pageNum ? `Page ${pageNum}` : bm.cfi)}</span>
+												{#if pageNum}
+													<span class="bookmark-page">p. {pageNum}</span>
+												{/if}
+											</button>
+											<button
+												type="button"
+												class="bookmark-delete-btn reader-list-row-actions"
+												aria-label="Delete bookmark"
+												title="Remove bookmark"
+												onclick={() => void deleteBookmarkById(bm.id)}
+											>×</button>
+										</li>
+									{/each}
+								</ul>
+							{:else}
+								<p class="empty-message">No bookmarks yet. Click above or tap the bookmark ribbon to save a page.</p>
+							{/if}
+						</div>
 					</div>
 				{/if}
 			</div>
@@ -1647,90 +1656,165 @@
 			<ReaderTabs tabs={settingsTabs} value={settingsTab} idPrefix="comic" label="Comic settings tabs" onchange={(value) => settingsTab = value} />
 			{#key settingsTab}
 				<div class="settings-content" id={`comic-panel-${settingsTab}`} role="tabpanel" aria-labelledby={`comic-tab-${settingsTab}`} tabindex="0">
-					<div class="settings-defaults settings-section">
-						<ReaderSwitch label="Update global defaults" checked={updateGlobalDefaults} onchange={(value) => updateGlobalDefaults = value} />
-						<p class="settings-help">Changes apply to: <strong>{updateGlobalDefaults ? 'Global defaults' : seriesName || 'This reading session'}</strong></p>
-						{#if !seriesName && !updateGlobalDefaults}
-							<p class="settings-help">Assign a series to remember these settings. Enable global defaults to save changes for all comics.</p>
-						{/if}
-						{#if seriesName && hasSeriesOverride}
-							<button type="button" class="option-btn" onclick={() => readerSettings.resetComicSeries(seriesName)}>Reset series to defaults</button>
+					<div class="reader-settings-sections">
+						{#if settingsTab === 'reading'}
+							<div class="reader-settings-section scope-strip">
+								<ReaderSwitch
+									label="Update global defaults"
+									description={`Applies to ${updateGlobalDefaults ? 'global defaults' : seriesName || 'this reading session'}`}
+									checked={updateGlobalDefaults}
+									onchange={(value) => updateGlobalDefaults = value}
+								/>
+								{#if !seriesName && !updateGlobalDefaults}
+									<p class="reader-section-help">Assign a series to remember per-series settings, or enable global defaults for all comics.</p>
+								{/if}
+								{#if seriesName && hasSeriesOverride}
+									<div class="scope-actions">
+										<button type="button" class="reader-section-action" onclick={() => readerSettings.resetComicSeries(seriesName)}>Reset series to defaults</button>
+									</div>
+								{/if}
+							</div>
+
+							<div class="reader-settings-section">
+								<div class="reader-section-header">
+									<span class="reader-section-title">Page Size</span>
+								</div>
+								<ChoiceChips label="Page size" value={sessionFitMode} options={cbxFitModes.filter(mode => mode.id !== 'automatic')}
+									onchange={(value) => setFitMode(value as CbxReaderSetting['fitMode'])} />
+							</div>
+
+							<div class="reader-settings-section">
+								<div class="reader-section-header">
+									<span class="reader-section-title">Scroll Mode</span>
+								</div>
+								<ChoiceChips label="Scroll mode" columns={2} value={settings.scrollMode} options={cbxScrollModes}
+									onchange={(value) => updateSetting('scrollMode', value)} />
+							</div>
+
+							{#if isStripMode()}
+								<div class="reader-settings-section">
+									<div class="reader-section-header">
+										<label class="reader-section-title" for="comic-strip-width">Strip Width</label>
+										<div class="cbx-header-meta">
+											{#if settings.stripMaxWidthPercent !== 100}
+												<button type="button" class="reader-section-action" onclick={() => setStripWidthPercent(100)}>Reset</button>
+											{/if}
+											<span class="reader-section-value">{settings.stripMaxWidthPercent}%</span>
+										</div>
+									</div>
+									<input id="comic-strip-width" type="range" min="50" max="150" value={settings.stripMaxWidthPercent}
+										oninput={(e) => setStripWidthPercent(parseInt(e.currentTarget.value))} class="reader-range-input" style="width: 100%;" />
+								</div>
+							{/if}
+
+							<div class="reader-settings-section">
+								<div class="reader-section-header">
+									<span class="reader-section-title">Reading Direction</span>
+								</div>
+								<ChoiceChips label="Reading direction" columns={2} value={settings.readingDirection}
+									options={[{ id: 'ltr', name: 'Left to right' }, { id: 'rtl', name: 'Right to left' }]}
+									onchange={(value) => updateSetting('readingDirection', value)} />
+							</div>
+
+							{#if !isStripMode()}
+								<div class="reader-settings-section">
+									<div class="reader-section-header">
+										<span class="reader-section-title">Page Spread</span>
+									</div>
+									<ChoiceChips label="Page spread" columns={3} value={settings.pageSpread}
+										options={[{ id: 'off', name: 'Off' }, { id: 'even', name: 'Even' }, { id: 'odd', name: 'Odd' }]}
+										onchange={(value) => updateSetting('pageSpread', value)} />
+								</div>
+							{/if}
+
+							<div class="reader-settings-section">
+								<ComicReadingOptions {settings} section="reading" onchange={updateSetting} />
+							</div>
+
+						{:else if settingsTab === 'display'}
+							<div class="reader-settings-section">
+								<div class="reader-section-header">
+									<label class="reader-section-title" for="comic-background">Background</label>
+								</div>
+								<div class="bg-swatch-row">
+									{#each cbxBackgroundPresets as preset}
+										<button
+											type="button"
+											class="bg-swatch-btn"
+											class:active={settings.backgroundColor.toLowerCase() === preset.color}
+											title={preset.label}
+											aria-label={`${preset.label} background`}
+											onclick={() => updateSetting('backgroundColor', preset.color)}
+										>
+											<span class="bg-swatch-dot" style="background-color: {preset.color};"></span>
+										</button>
+									{/each}
+									<input id="comic-background" type="color" value={settings.backgroundColor} oninput={(e) => updateSetting('backgroundColor', e.currentTarget.value)} class="color-input" title="Custom background color" aria-label="Custom background color" />
+								</div>
+							</div>
+
+							<div class="reader-settings-section">
+								<div class="reader-section-header">
+									<span class="reader-section-title">Image Adjustments</span>
+									{#if settings.vibrance !== 100 || settings.saturation !== 100 || settings.grayscale || settings.invertColors}
+										<button
+											type="button"
+											class="reader-section-action"
+											onclick={() => {
+												updateSetting('vibrance', 100);
+												updateSetting('saturation', 100);
+												updateSetting('grayscale', false);
+												updateSetting('invertColors', false);
+											}}
+										>
+											Reset
+										</button>
+									{/if}
+								</div>
+								<div class="cbx-slider-stack">
+									<div>
+										<div class="cbx-sub-header">
+											<label class="cbx-sub-label" for="comic-brightness">Brightness</label>
+											<span class="reader-section-value">{settings.vibrance}%</span>
+										</div>
+										<input id="comic-brightness" type="range" min="0" max="200" value={settings.vibrance} oninput={(e) => updateSetting('vibrance', parseInt(e.currentTarget.value))} class="reader-range-input" style="width: 100%;" />
+									</div>
+									<div>
+										<div class="cbx-sub-header">
+											<label class="cbx-sub-label" for="comic-saturation">Saturation</label>
+											<span class="reader-section-value">{settings.saturation}%</span>
+										</div>
+										<input id="comic-saturation" type="range" min="0" max="200" value={settings.saturation} oninput={(e) => updateSetting('saturation', parseInt(e.currentTarget.value))} class="reader-range-input" style="width: 100%;" />
+									</div>
+									<ComicReadingOptions {settings} section="display" onchange={updateSetting} />
+								</div>
+								<p class="reader-section-help">Image adjustments apply to all comics.</p>
+							</div>
+
+						{:else}
+							<div class="reader-settings-section">
+								<ComicReadingOptions {settings} section="controls" onchange={updateSetting} onpreview={() => { rightSidebarOpen = false; tapGuide = true; clearTap(); }} />
+							</div>
+
+							<div class="reader-settings-section">
+								<div class="reader-section-header">
+									<span class="reader-section-title">Interface</span>
+								</div>
+								<div class="reader-switch-group">
+									<ReaderSwitch label="Show page arrows on desktop" checked={settings.showNavigationArrowsDesktop} onchange={(value) => updateSetting('showNavigationArrowsDesktop', value)} />
+									<ReaderSwitch label="Show page arrows on mobile" description="Applies to screens up to 768px wide" checked={settings.showNavigationArrowsMobile} onchange={(value) => updateSetting('showNavigationArrowsMobile', value)} />
+									<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updateSetting('autoHideControls', value)} />
+									<ReaderSwitch label="Show clock" checked={showReaderClock} onchange={updateShowClock} />
+									<ReaderSwitch label="Use standard fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updateSetting('useStandardFullscreen', value)} />
+								</div>
+								<p class="reader-section-help">Controls apply to all comics.</p>
+							</div>
+
+							<div class="reader-settings-section">
+								<button type="button" class="reader-reset-btn" onclick={() => readerSettings.resetToDefaults('cbx')}>Reset to Defaults</button>
+							</div>
 						{/if}
 					</div>
-					{#if settingsTab === 'reading'}
-						<div class="settings-section">
-							<div class="settings-label">Page size</div>
-							<ChoiceChips label="Page size" value={sessionFitMode} options={cbxFitModes.filter(mode => mode.id !== 'automatic')}
-								onchange={(value) => setFitMode(value as CbxReaderSetting['fitMode'])} />
-						</div>
-						<div class="settings-section">
-							<div class="settings-label">Scroll mode</div>
-							<ChoiceChips label="Scroll mode" value={settings.scrollMode} options={cbxScrollModes}
-								onchange={(value) => updateSetting('scrollMode', value)} />
-						</div>
-						{#if isStripMode()}
-							<div class="settings-section">
-								<label class="settings-label" for="comic-strip-width">Strip width: {settings.stripMaxWidthPercent}%</label>
-								<input id="comic-strip-width" type="range" min="50" max="150" value={settings.stripMaxWidthPercent}
-									oninput={(e) => setStripWidthPercent(parseInt(e.currentTarget.value))} class="range-input-full" />
-							</div>
-						{/if}
-						<div class="settings-section">
-							<div class="settings-label">Reading direction</div>
-							<ChoiceChips label="Reading direction" value={settings.readingDirection}
-								options={[{ id: 'ltr', name: 'Left to right' }, { id: 'rtl', name: 'Right to left' }]}
-								onchange={(value) => updateSetting('readingDirection', value)} />
-						</div>
-						{#if !isStripMode()}
-							<div class="settings-section">
-								<div class="settings-label">Page spread</div>
-								<ChoiceChips label="Page spread" value={settings.pageSpread}
-									options={[{ id: 'off', name: 'Off' }, { id: 'even', name: 'Even' }, { id: 'odd', name: 'Odd' }]}
-									onchange={(value) => updateSetting('pageSpread', value)} />
-							</div>
-						{/if}
-						<ComicReadingOptions {settings} section="reading" onchange={updateSetting} />
-					{:else if settingsTab === 'display'}
-						<p class="settings-help tab-help">Image adjustments apply to all comics.</p>
-						<div class="settings-section">
-							<label class="settings-label" for="comic-background">Background</label>
-							<div class="bg-swatch-row">
-								{#each cbxBackgroundPresets as preset}
-									<button
-										type="button"
-										class="bg-swatch-btn"
-										class:active={settings.backgroundColor.toLowerCase() === preset.color}
-										title={preset.label}
-										aria-label={`${preset.label} background`}
-										onclick={() => updateSetting('backgroundColor', preset.color)}
-									>
-										<span class="bg-swatch-dot" style="background-color: {preset.color};"></span>
-									</button>
-								{/each}
-								<input id="comic-background" type="color" value={settings.backgroundColor} oninput={(e) => updateSetting('backgroundColor', e.currentTarget.value)} class="color-input" title="Custom background color" aria-label="Custom background color" />
-							</div>
-						</div>
-						<div class="settings-section">
-							<label class="settings-label" for="comic-brightness">Brightness: {settings.vibrance}%</label>
-							<input id="comic-brightness" type="range" min="0" max="200" value={settings.vibrance} oninput={(e) => updateSetting('vibrance', parseInt(e.currentTarget.value))} class="range-input-full" />
-						</div>
-						<div class="settings-section">
-							<label class="settings-label" for="comic-saturation">Saturation: {settings.saturation}%</label>
-							<input id="comic-saturation" type="range" min="0" max="200" value={settings.saturation} oninput={(e) => updateSetting('saturation', parseInt(e.currentTarget.value))} class="range-input-full" />
-						</div>
-						<ComicReadingOptions {settings} section="display" onchange={updateSetting} />
-					{:else}
-						<p class="settings-help tab-help">Controls apply to all comics.</p>
-						<div class="settings-section">
-							<ComicReadingOptions {settings} section="controls" onchange={updateSetting} onpreview={() => { rightSidebarOpen = false; tapGuide = true; clearTap(); }} />
-						</div>
-						<ReaderSwitch label="Show page arrows on desktop" checked={settings.showNavigationArrowsDesktop} onchange={(value) => updateSetting('showNavigationArrowsDesktop', value)} />
-						<ReaderSwitch label="Show page arrows on mobile" checked={settings.showNavigationArrowsMobile} onchange={(value) => updateSetting('showNavigationArrowsMobile', value)} />
-						<p class="settings-help">Mobile uses screens up to 768px wide.</p>
-						<ReaderSwitch label="Auto-hide controls" checked={settings.autoHideControls} onchange={(value) => updateSetting('autoHideControls', value)} />
-						<ReaderSwitch label="Show clock" checked={showReaderClock} onchange={updateShowClock} />
-						<ReaderSwitch label="Use standard fullscreen" checked={settings.useStandardFullscreen} onchange={(value) => updateSetting('useStandardFullscreen', value)} />
-					{/if}
 				</div>
 			{/key}
 		</aside>
@@ -1898,55 +1982,74 @@
 
 	.left-sidebar.open { transform: translateX(0); }
 
-	.sidebar-content { flex: 1; overflow-y: auto; }
+	.sidebar-content {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+	}
 	.sidebar-content:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -3px; }
 
-	.bookmarks-panel { padding: 12px; }
+	.sidebar-panel-stack {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+	}
+
+	.sidebar-scroll {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
 
 	.bookmark-panel-button {
 		width: 100%;
-		display: flex;
+		display: inline-flex;
 		align-items: center;
+		justify-content: center;
 		gap: 8px;
-		padding: 9px 11px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
+		padding: 8px 12px;
+		border: 1px solid color-mix(in srgb, var(--color-primary-500) 55%, transparent);
 		border-radius: 7px;
-		background: transparent;
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 12.5px;
-		text-align: left;
-		cursor: pointer;
-		transition: background-color 0.15s, border-color 0.15s, color 0.15s;
-	}
-
-	.bookmark-panel-button:hover,
-	.bookmark-panel-button.active {
-		border-color: color-mix(in srgb, var(--color-primary-500) 60%, transparent);
 		background: color-mix(in srgb, var(--color-primary-500) 14%, var(--color-surface-overlay));
 		color: var(--color-primary-300);
+		font-size: 12.5px;
+		font-weight: 500;
+		cursor: pointer;
+		transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 	}
 
-	.bookmark-list {
-		list-style: none;
-		margin: 12px 0 0;
-		padding: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
+	.bookmark-panel-button:hover:not(:disabled) {
+		border-color: color-mix(in srgb, var(--color-primary-400) 75%, transparent);
+		background: color-mix(in srgb, var(--color-primary-500) 22%, var(--color-surface-overlay));
 	}
 
-	.bookmark-item {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		border-radius: 8px;
-		border: 1px solid var(--color-surface-border, rgba(148, 163, 184, 0.2));
-		padding: 4px 6px;
+	.bookmark-panel-button.active {
+		border-color: rgba(239, 68, 68, 0.45);
+		background: rgba(239, 68, 68, 0.14);
+		color: #fca5a5;
+	}
+
+	.bookmark-panel-button.active:hover:not(:disabled) {
+		border-color: rgba(239, 68, 68, 0.65);
+		background: rgba(239, 68, 68, 0.22);
+	}
+
+	.bookmark-panel-button:disabled {
+		opacity: 0.5;
+		cursor: wait;
 	}
 
 	.bookmark-jump-btn {
 		flex: 1;
 		min-width: 0;
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
 		text-align: left;
 		background: transparent;
 		border: none;
@@ -1954,42 +2057,58 @@
 		font-size: 13px;
 		line-height: 1.4;
 		cursor: pointer;
-		padding: 5px 8px;
-		border-radius: 6px;
+		padding: 9px 6px 9px 12px;
 	}
 
-	.bookmark-jump-btn:hover,
-	.bookmark-jump-btn.active {
-		background: color-mix(in srgb, var(--color-primary-500) 16%, transparent);
+	.reader-list-row.active .bookmark-label {
 		color: var(--color-primary-300);
 	}
 
 	.bookmark-label {
 		display: block;
+		min-width: 0;
+		flex: 1;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 
+	.bookmark-page {
+		flex-shrink: 0;
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+		color: var(--color-primary-300);
+	}
+
 	.bookmark-delete-btn {
 		flex: none;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 28px;
+		height: 28px;
+		margin-right: 6px;
 		background: transparent;
 		border: none;
 		color: var(--color-surface-text-muted, #94a3b8);
 		cursor: pointer;
 		font-size: 16px;
-		padding: 2px 6px;
-		border-radius: 4px;
+		line-height: 1;
+		border-radius: 5px;
 	}
 
-	.bookmark-delete-btn:hover { color: #f87171; }
+	.bookmark-delete-btn:hover {
+		background: rgba(239, 68, 68, 0.16);
+		color: #f87171;
+	}
 
 	.empty-message {
 		color: var(--color-surface-text-muted, #94a3b8);
 		font-size: 12.5px;
 		line-height: 1.45;
 		text-align: center;
-		padding: 20px 8px;
+		padding: 20px 14px;
+		margin: 0;
 	}
 
 	.thumbnails-panel {
@@ -2183,42 +2302,45 @@
 		min-height: 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+		padding: 0 0 calc(24px + env(safe-area-inset-bottom));
 		scroll-padding-block: 16px;
 	}
 
-	.settings-section { margin-bottom: 20px; }
 	.settings-content:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -3px; }
-	.settings-defaults { padding: 12px; border: 1px solid var(--color-surface-border); border-radius: 10px; background: var(--color-surface-overlay); }
-	.settings-defaults strong { color: var(--color-surface-text); font-weight: 600; }
-	.settings-help.tab-help { margin: 0 0 16px; }
 
-	.settings-label {
-		display: block;
-		font-size: 11px;
-		font-weight: 600;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--color-surface-text-muted, #94a3b8);
-		margin-bottom: 8px;
+	.scope-strip {
+		background: color-mix(in srgb, var(--color-surface-overlay) 45%, transparent);
 	}
 
-	.range-input-full {
-		width: 100%;
-		height: 4px;
-		appearance: none;
-		background: var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 2px;
-		cursor: pointer;
+	.scope-actions {
+		margin-top: 6px;
+		display: flex;
+		justify-content: flex-start;
 	}
 
-	.range-input-full::-webkit-slider-thumb {
-		appearance: none;
-		width: 16px;
-		height: 16px;
-		background: var(--color-primary-500, #22c55e);
-		border-radius: 50%;
-		cursor: pointer;
+	.cbx-header-meta {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.cbx-slider-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+
+	.cbx-sub-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		margin-bottom: 6px;
+	}
+
+	.cbx-sub-label {
+		font-size: 12px;
+		color: var(--color-surface-text-muted);
 	}
 
 	.bg-swatch-row {
@@ -2266,22 +2388,6 @@
 		background: transparent;
 		cursor: pointer;
 	}
-
-	.settings-help { font-size: 12px; color: var(--color-surface-text-muted); margin: 8px 0; }
-
-	.option-btn {
-		flex: 1;
-		padding: 8px 12px;
-		border: 1px solid var(--color-surface-border, rgba(55, 65, 81, 0.6));
-		border-radius: 6px;
-		background: transparent;
-		color: var(--color-surface-text, #e2e8f0);
-		font-size: 12px;
-		cursor: pointer;
-		transition: all 0.15s;
-	}
-
-	.option-btn:hover { border-color: var(--color-primary-500, #22c55e); }
 
 	@media (prefers-reduced-motion: reduce) { .top-nav, .right-sidebar { transition: none; } }
 

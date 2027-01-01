@@ -15,11 +15,11 @@
 </button>
 
 <style>
-	.reader-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 48px; padding: 8px; border: 0; border-radius: 12px; background: transparent; color: var(--color-surface-text); text-align: start; font-size: 13px; line-height: 1.4; cursor: pointer; transition: background-color 180ms ease; }
-	.copy { display: grid; gap: 4px; min-width: 0; }
-	.description { font-size: 11px; color: var(--color-surface-text-muted); }
+	.reader-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: calc(100% + 16px); margin: 0 -8px; min-height: 36px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--color-surface-text); text-align: start; font-size: 13px; line-height: 1.35; cursor: pointer; transition: background-color 150ms ease; }
+	.copy { display: grid; gap: 2px; min-width: 0; }
+	.description { font-size: 11px; line-height: 1.35; color: var(--color-surface-text-muted); }
 	.reader-switch:hover:not(:disabled) { background: color-mix(in srgb, var(--color-primary-500) 8%, transparent); }
-	.reader-switch:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: 2px; }
+	.reader-switch:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -2px; }
 	.reader-switch:disabled { opacity: 0.45; cursor: not-allowed; }
 	@media (prefers-reduced-motion: reduce) { .reader-switch { transition: none; } }
 </style>

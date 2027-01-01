@@ -1,6 +1,8 @@
 <script lang="ts">
 	import ReaderSwitch from '$lib/components/ReaderSwitch.svelte';
 	import ReaderTabs from '$lib/components/ReaderTabs.svelte';
+	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
+	import ReaderThemePicker from '$lib/components/ReaderThemePicker.svelte';
 	import ReaderClock from '$lib/components/ReaderClock.svelte';
 	import { requireReadableFile, fileResponseError } from '$lib/utils/file-availability';
 	import { onMount, onDestroy, tick } from 'svelte';
@@ -8,8 +10,7 @@
 	import { goto } from '$app/navigation';
 	import { browser } from '$app/environment';
 	import { readerSettings, speedReaderThemes, fontFamilies, fontWeightOptions, resolveFontFamily, type SpeedReaderSetting } from '$lib/stores/readerSettings';
-	import { currentTheme as appThemeStore, resolveThemeColors, addCustomTheme, removeCustomTheme, generateId, type FullTheme } from '$lib/stores/theme';
-	import ThemePreviewSwatch from '$lib/components/ThemePreviewSwatch.svelte';
+	import { currentTheme as appThemeStore, resolveThemeColors, type FullTheme } from '$lib/stores/theme';
 	import { trackReaderBottomBar, readerBottomBarHeight } from '$lib/stores/readerBottomBar';
 	import { normalizeBookFormat } from '$lib/utils/book-formats';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
@@ -43,9 +44,20 @@
 	let showWpmMenu = $state(false);
 	const readerSettingsTabs = [{ id: 'reading', label: 'Reading' }, { id: 'typography', label: 'Typography' }, { id: 'focus', label: 'Focus' }] as const;
 	let activeSettingsTab = $state<'reading' | 'typography' | 'focus'>('reading');
+	const speedThemePresets = speedReaderThemes.map((t) => ({
+		id: t.id,
+		name: t.name,
+		background: t.bg,
+		foreground: t.text
+	}));
+	const speedFontFamilyChoices = fontFamilies.map((f) => ({
+		id: f.id,
+		name: f.name,
+		style: `font-family: ${f.family};`
+	}));
 	let controlsTimeout: ReturnType<typeof setTimeout> | null = null;
 	let containerEl: HTMLDivElement;
-	let settingsPanelRef: HTMLDivElement | null = $state(null);
+	let settingsPanelRef: HTMLElement | null = $state(null);
 	let wpmMenuRef: HTMLDivElement | null = $state(null);
 	let wordContainerEl = $state<HTMLDivElement | null>(null);
 	let fontsLoadedVersion = $state(0);
@@ -717,7 +729,7 @@
 		}
 
 		if (showSettings) {
-			if (settingsPanelRef && settingsPanelRef.contains(target)) {
+			if (target.closest('[data-custom-theme-editor]') || (settingsPanelRef && settingsPanelRef.contains(target))) {
 				return;
 			}
 			showSettings = false;
@@ -810,32 +822,6 @@
 			readerSettings.updateReaderTheme(value);
 		} else {
 			readerSettings.updateSpeedReader({ [key]: value });
-		}
-	}
-
-	function addReaderTheme() {
-		const name = window.prompt('Theme name');
-		if (!name?.trim()) return;
-		const foreground = window.prompt('Text color', readerTheme.text);
-		if (!foreground?.trim()) return;
-		const background = window.prompt('Background color', readerTheme.bg);
-		if (!background?.trim()) return;
-
-		const id = generateId();
-		addCustomTheme({
-			id,
-			name: name.trim(),
-			foreground: foreground.trim(),
-			background: background.trim()
-		});
-		updateSetting('theme', id);
-	}
-
-	function deleteReaderTheme(themeId: string, themeName: string) {
-		if (!window.confirm(`Remove theme "${themeName}"?`)) return;
-		removeCustomTheme(themeId);
-		if (settings.theme === themeId) {
-			updateSetting('theme', 'catppuccin');
 		}
 	}
 
@@ -1388,315 +1374,437 @@
 	{/if}
 
 	<!-- Settings Panel -->
-	{#if showSettings}
+	<aside
+		bind:this={settingsPanelRef}
+		class="speed-settings-drawer"
+		class:open={showSettings}
+		inert={!showSettings}
+		aria-label="Speed reader settings"
+		style="
+			top: var(--speed-reader-top-bar-height);
+			bottom: {$readerBottomBarHeight}px;
+			background-color: color-mix(in srgb, {readerTheme.bg} 95%, transparent);
+			border-left: 1px solid color-mix(in srgb, {readerTheme.text} 15%, transparent);
+			color: {readerTheme.text};
+			backdrop-filter: blur(18px);
+			--color-surface-text: {readerTheme.text};
+			--color-surface-text-muted: color-mix(in srgb, {readerTheme.text} 60%, transparent);
+			--color-surface-border: color-mix(in srgb, {readerTheme.text} 15%, transparent);
+			--color-surface-base: color-mix(in srgb, {readerTheme.text} 6%, transparent);
+			--color-surface-overlay: color-mix(in srgb, {readerTheme.bg} 95%, transparent);
+			--color-surface-700: color-mix(in srgb, {readerTheme.text} 10%, transparent);
+			--color-surface-600: color-mix(in srgb, {readerTheme.text} 15%, transparent);
+			--color-primary-500: var(--speed-reader-accent);
+			--color-primary-600: var(--speed-reader-accent);
+			--color-primary-400: var(--speed-reader-chrome);
+			--color-primary-300: var(--speed-reader-chrome);
+		"
+	>
+		<ReaderTabs tabs={readerSettingsTabs} value={activeSettingsTab} idPrefix="speed" label="Speed reader settings tabs" onchange={(value) => activeSettingsTab = value} />
+
 		<div
-			bind:this={settingsPanelRef}
-			class="fixed right-0 w-[320px] max-w-[90vw] min-h-0 overflow-hidden shadow-xl z-[60] flex flex-col transform transition-transform duration-300"
-			aria-label="Speed reader settings"
-			style="
-				top: var(--speed-reader-top-bar-height);
-				bottom: {$readerBottomBarHeight}px;
-				background-color: color-mix(in srgb, {readerTheme.bg} 95%, transparent);
-				border-left: 1px solid color-mix(in srgb, {readerTheme.text} 15%, transparent);
-				color: {readerTheme.text};
-				backdrop-filter: blur(18px);
-				--color-surface-text: {readerTheme.text};
-				--color-surface-text-muted: color-mix(in srgb, {readerTheme.text} 60%, transparent);
-				--color-surface-border: color-mix(in srgb, {readerTheme.text} 15%, transparent);
-				--color-surface-base: color-mix(in srgb, {readerTheme.text} 6%, transparent);
-				--color-surface-overlay: color-mix(in srgb, {readerTheme.bg} 95%, transparent);
-				--color-surface-700: color-mix(in srgb, {readerTheme.text} 10%, transparent);
-				--color-surface-600: color-mix(in srgb, {readerTheme.text} 15%, transparent);
-				--color-primary-500: var(--speed-reader-accent);
-				--color-primary-600: var(--speed-reader-accent);
-				--color-primary-400: var(--speed-reader-chrome);
-				--color-primary-300: var(--speed-reader-chrome);
-			"
+			id={`speed-panel-${activeSettingsTab}`}
+			role="tabpanel"
+			aria-labelledby={`speed-tab-${activeSettingsTab}`}
+			tabindex="0"
+			class="speed-settings-content custom-scrollbar"
+			style:padding-bottom="calc(24px + env(safe-area-inset-bottom))"
 		>
-			<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-6 custom-scrollbar"
-				style:padding-bottom="calc(24px + env(safe-area-inset-bottom))">
-				<ReaderTabs tabs={readerSettingsTabs} value={activeSettingsTab} idPrefix="speed" label="Speed reader settings tabs" onchange={(value) => activeSettingsTab = value} />
-
-				<div id={`speed-panel-${activeSettingsTab}`} role="tabpanel" aria-labelledby={`speed-tab-${activeSettingsTab}`} tabindex="0" class="space-y-6">
+			<div class="reader-settings-sections">
 				{#if activeSettingsTab === 'typography'}
-					<!-- Theme -->
-					<div>
-						<div class="text-sm font-medium block mb-2" style="color: var(--color-surface-text);">Theme</div>
-					<div class="grid grid-cols-2 gap-2">
-						{#each speedReaderThemes as theme}
-							<button
-								onclick={() => updateSetting('theme', theme.id)}
-								class="flex flex-col items-center p-2 rounded-lg border-2 transition-all text-sm {settings.theme === theme.id ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] hover:border-[var(--color-surface-500)]'}"
-							>
-								<ThemePreviewSwatch background={theme.bg} foreground={theme.text} sizeClass="h-8 w-8 mb-1" />
-								<span class="text-xs text-[var(--color-surface-text)]">{theme.name}</span>
-							</button>
-						{/each}
-						{#if appTheme?.appearance.customThemes?.length}
-							{#each appTheme.appearance.customThemes as customTheme}
-								<div class="relative">
-									<button
-										onclick={() => updateSetting('theme', customTheme.id)}
-										class="flex w-full flex-col items-center p-2 rounded-lg border-2 transition-all text-sm {settings.theme === customTheme.id ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] hover:border-[var(--color-surface-500)]'}"
-									>
-										<ThemePreviewSwatch background={customTheme.background} foreground={customTheme.foreground} sizeClass="h-8 w-8 mb-1" />
-										<span class="text-xs text-[var(--color-surface-text)]">{customTheme.name}</span>
-									</button>
-									<button
-										type="button"
-										onclick={() => deleteReaderTheme(customTheme.id, customTheme.name)}
-										class="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--color-surface-base)] text-sm text-[var(--color-surface-text-muted)] shadow hover:text-[var(--color-surface-text)]"
-										aria-label="Remove {customTheme.name}"
-									>
-										×
-									</button>
-								</div>
-							{/each}
-						{/if}
-						<button
-							type="button"
-							onclick={addReaderTheme}
-							class="flex min-h-[72px] flex-col items-center justify-center rounded-lg border-2 border-dashed border-[var(--color-surface-border)] p-2 text-sm text-[var(--color-surface-text-muted)] transition-colors hover:border-[var(--color-primary-500)] hover:text-[var(--color-surface-text)]"
-						>
-							<span class="text-xl leading-none">+</span>
-							<span class="text-xs">Add Theme</span>
-						</button>
-					</div>
-					<p class="text-xs mt-1" style="color: var(--color-surface-text-muted);">Applies to the reading background and foreground.</p>
-				</div>
-
-					<!-- Font Family -->
-					<div>
-						<div class="text-sm font-medium block mb-2" style="color: var(--color-surface-text);">Font Family</div>
-					<div class="grid grid-cols-2 gap-2">
-						{#each fontFamilies as font}
-							<button
-								onclick={() => updateSetting('fontFamily', font.id)}
-								class="px-3 py-2 rounded-lg border transition-all text-sm truncate {settings.fontFamily === font.id ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] bg-[var(--color-surface-base)]'}"
-								style="color: var(--color-surface-text); font-family: {font.family};"
-							>
-								{font.name}
-							</button>
-						{/each}
-					</div>
-				</div>
-
-					<!-- Font Thickness -->
-					<div>
-						<div class="text-sm font-medium block mb-2" style="color: var(--color-surface-text);">Font Thickness</div>
-					<div class="grid grid-cols-2 gap-2">
-						{#each fontWeightOptions as option}
-							<button
-								onclick={() => updateSetting('fontWeight', option.value)}
-								class="px-3 py-2 rounded-lg border transition-all text-sm {settings.fontWeight === option.value ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] bg-[var(--color-surface-base)]'}"
-								style="color: var(--color-surface-text); font-family: {currentFontFamily}; font-weight: {option.value};"
-							>
-								{option.label}
-							</button>
-						{/each}
-					</div>
-				</div>
-
-					<!-- Letter Spacing -->
-					<div>
-						<div class="flex justify-between mb-2">
-							<div class="text-sm font-medium" style="color: var(--color-surface-text);">Letter Spacing</div>
-						<span class="text-sm" style="color: var(--color-surface-text-muted);">{settings.letterSpacing}px</span>
-					</div>
-					<input
-						type="range"
-						min="-2"
-						max="10"
-						step="0.5"
-						value={settings.letterSpacing}
-						oninput={(e) => updateSetting('letterSpacing', parseFloat(e.currentTarget.value))}
-						class="w-full h-2 rounded-lg appearance-none cursor-pointer"
-						style="background: var(--color-surface-700);"
-					/>
-				</div>
-
-				{:else if activeSettingsTab === 'focus'}
-					<!-- Focal Point -->
-					<div>
-						<div class="flex justify-between mb-2">
-							<div class="text-sm font-medium" style="color: var(--color-surface-text);">Focal Point</div>
-						<span class="text-sm" style="color: var(--color-surface-text-muted);">{(settings.focalPoint * 100).toFixed(0)}%</span>
-					</div>
-					<input
-						type="range"
-						min="20"
-						max="80"
-						value={settings.focalPoint * 100}
-						oninput={(e) => updateSetting('focalPoint', parseInt(e.currentTarget.value) / 100)}
-						class="w-full h-2 rounded-lg appearance-none cursor-pointer"
-						style="background: var(--color-surface-700);"
-					/>
-					<p class="text-xs mt-1" style="color: var(--color-surface-text-muted);">Position of accent character on screen</p>
-				</div>
-
-					<!-- Center Word Toggle -->
-					<ReaderSwitch label="Center Word" description="Center entire word instead of focal point" checked={settings.centerWord} onchange={(value) => updateSetting('centerWord', value)} />
-
-					<!-- Accent Color -->
-					<div>
-						<div class="text-sm font-medium block mb-2" style="color: var(--color-surface-text);">Accent Color</div>
-					<div class="flex items-center space-x-3">
-						<input
-							type="color"
-							value={settings.accentColor}
-							oninput={(e) => updateSetting('accentColor', e.currentTarget.value)}
-							class="w-12 h-12 rounded-lg cursor-pointer border border-[var(--color-surface-border)] bg-[var(--color-surface-base)]"
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<span class="reader-section-title">Theme</span>
+						</div>
+						<ReaderThemePicker
+							presets={speedThemePresets}
+							customThemes={appTheme?.appearance.customThemes ?? []}
+							selectedId={settings.theme}
+							fallbackId="catppuccin"
+							onselect={(themeId) => updateSetting('theme', themeId)}
 						/>
-						<input
-							type="text"
-							value={settings.accentColor}
-							oninput={(e) => updateSetting('accentColor', e.currentTarget.value)}
-							class="flex-1 px-3 py-2 rounded-lg font-mono text-sm"
-							style="background-color: var(--color-surface-700); border: 1px solid var(--color-surface-border); color: var(--color-surface-text);"
+						<p class="reader-section-help">Applies to the reading background and foreground.</p>
+					</div>
+
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<span class="reader-section-title">Font Family</span>
+						</div>
+						<ChoiceChips
+							label="Font Family"
+							columns={2}
+							value={settings.fontFamily}
+							options={speedFontFamilyChoices}
+							onchange={(value) => updateSetting('fontFamily', value)}
 						/>
 					</div>
-				</div>
 
-					<!-- Accent Toggle -->
-					<ReaderSwitch label="Accent Character" description="Highlight the focal character" checked={settings.accentEnabled} onchange={(value) => updateSetting('accentEnabled', value)} />
-
-					<!-- Focus Indicator -->
-					<div>
-						<div class="text-sm font-medium block mb-2" style="color: var(--color-surface-text);">Focus Indicator</div>
-					<div class="flex space-x-2">
-						{#each [['off', 'Off'], ['lines', 'Lines'], ['arrows', 'Arrows']] as [value, label]}
-							<button
-								onclick={() => updateSetting('focusIndicator', value)}
-								class="flex-1 px-3 py-2 rounded-lg border transition-all text-sm {settings.focusIndicator === value ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/20' : 'border-[var(--color-surface-border)] bg-[var(--color-surface-base)]'}"
-								style="color: var(--color-surface-text);"
-							>
-								{label}
-							</button>
-						{/each}
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<span class="reader-section-title">Font Thickness</span>
+						</div>
+						<ChoiceChips
+							label="Font Thickness"
+							columns={2}
+							value={String(settings.fontWeight)}
+							options={fontWeightOptions.map((o) => ({
+								id: String(o.value),
+								name: o.label,
+								style: `font-family: ${currentFontFamily}; font-weight: ${o.value};`
+							}))}
+							onchange={(value) => updateSetting('fontWeight', Number(value))}
+						/>
 					</div>
-				</div>
 
-					<!-- Focus Indicator Distance -->
-					<div>
-						<div class="flex justify-between mb-2">
-							<div class="text-sm font-medium" style="color: var(--color-surface-text);">Focus Distance</div>
-						<span class="text-sm" style="color: var(--color-surface-text-muted);">{settings.focusIndicatorDistance}px</span>
-					</div>
-					<input
-						type="range"
-						min="5"
-						max="200"
-						step="5"
-						value={settings.focusIndicatorDistance}
-						oninput={(e) => updateSetting('focusIndicatorDistance', parseInt(e.currentTarget.value))}
-						class="w-full h-2 rounded-lg appearance-none cursor-pointer"
-						style="background-color: var(--color-surface-700);"
-					/>
-				</div>
-
-					<!-- Focus Indicator Length -->
-					<div>
-						<div class="flex justify-between mb-2">
-							<div class="text-sm font-medium" style="color: var(--color-surface-text);">Indicator Length</div>
-						<span class="text-sm" style="color: var(--color-surface-text-muted);">{settings.focusIndicatorLength}px</span>
-					</div>
-					<input
-						type="range"
-						min="2"
-						max="80"
-						step="2"
-						value={settings.focusIndicatorLength}
-						oninput={(e) => updateSetting('focusIndicatorLength', parseInt(e.currentTarget.value))}
-						class="w-full h-2 rounded-lg appearance-none cursor-pointer"
-						style="background-color: var(--color-surface-700);"
-					/>
-					<p class="text-xs mt-1" style="color: var(--color-surface-text-muted);">Length of the vertical T-bar stubs</p>
-				</div>
-
-					<!-- Horizontal Bars Toggle -->
-					<ReaderSwitch label="Horizontal Bars" description="Show focus guide lines" checked={settings.horizontalBars} onchange={(value) => updateSetting('horizontalBars', value)} />
-
-				{:else}
-					<!-- Reading Speed -->
-					<div>
-						<div class="flex justify-between mb-2">
-							<div class="text-sm font-medium" style="color: var(--color-surface-text);">Words Per Minute</div>
-							<span class="text-sm" style="color: var(--color-surface-text-muted);">{settings.wpm}</span>
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<label class="reader-section-title" for="speed-letter-spacing">Letter Spacing</label>
+							<div class="speed-header-meta">
+								{#if settings.letterSpacing !== 0}
+									<button type="button" class="reader-section-action" onclick={() => updateSetting('letterSpacing', 0)}>Reset</button>
+								{/if}
+								<span class="reader-section-value">{settings.letterSpacing}px</span>
+							</div>
 						</div>
 						<input
+							id="speed-letter-spacing"
 							type="range"
-							min="100"
-							max="1000"
-							step="10"
-							value={settings.wpm}
-							oninput={(e) => updateWpm(parseInt(e.currentTarget.value))}
-							class="w-full h-2 rounded-lg appearance-none cursor-pointer"
-							style="background-color: var(--color-surface-700);"
+							min="-2"
+							max="10"
+							step="0.5"
+							value={settings.letterSpacing}
+							oninput={(e) => updateSetting('letterSpacing', parseFloat(e.currentTarget.value))}
+							class="reader-range-input"
+							style="width: 100%;"
 						/>
 					</div>
 
-					<!-- Word Count Toggle -->
-					<ReaderSwitch label="Show Word Count" description="Show current word and total words beside progress" checked={settings.showWordCount} onchange={(value) => updateSetting('showWordCount', value)} />
-
-					<!-- Automatic Sentence Pause -->
-					<ReaderSwitch label="Auto Sentence Pause" description="Calculate pause based on WPM" checked={settings.autoSentencePause} onchange={(value) => updateSetting('autoSentencePause', value)} />
-
-					<!-- Manual Sentence Pause (disabled when auto is on) -->
-					<div class:opacity-50={settings.autoSentencePause}>
-						<div class="flex justify-between mb-2">
-							<div class="text-sm font-medium" style="color: var(--color-surface-text);">Sentence Pause</div>
-						<span class="text-sm" style="color: var(--color-surface-text-muted);">{settings.sentencePause}ms</span>
+				{:else if activeSettingsTab === 'focus'}
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<span class="reader-section-title">Positioning</span>
+						</div>
+						<div class="reader-switch-group">
+							<ReaderSwitch
+								label="Center Word"
+								description="Center entire word instead of focal point"
+								checked={settings.centerWord}
+								onchange={(value) => updateSetting('centerWord', value)}
+							/>
+						</div>
+						{#if !settings.centerWord}
+							<div class="speed-subcontrols">
+								<div class="reader-section-header">
+									<label class="reader-section-title" for="speed-focal-point">Focal Point</label>
+									<span class="reader-section-value">{(settings.focalPoint * 100).toFixed(0)}%</span>
+								</div>
+								<input
+									id="speed-focal-point"
+									type="range"
+									min="20"
+									max="80"
+									value={settings.focalPoint * 100}
+									oninput={(e) => updateSetting('focalPoint', parseInt(e.currentTarget.value) / 100)}
+									class="reader-range-input"
+									style="width: 100%;"
+								/>
+								<p class="reader-section-help">Horizontal position of the focal character.</p>
+							</div>
+						{/if}
 					</div>
-					<input
-						type="range"
-						min="50"
-						max="1000"
-						step="50"
-						value={settings.sentencePause}
-						oninput={(e) => updateSetting('sentencePause', parseInt(e.currentTarget.value))}
-						disabled={settings.autoSentencePause}
-						class="w-full h-2 rounded-lg appearance-none cursor-pointer disabled:cursor-not-allowed"
-						style="background-color: var(--color-surface-700);"
-					/>
-				</div>
 
-					<!-- Word Size -->
-					<div>
-						<div class="flex justify-between mb-2">
-							<div class="text-sm font-medium" style="color: var(--color-surface-text);">Word Size</div>
-						<span class="text-sm" style="color: var(--color-surface-text-muted);">{settings.wordSize}px</span>
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<span class="reader-section-title">Accent Character</span>
+						</div>
+						<div class="reader-switch-group">
+							<ReaderSwitch
+								label="Highlight Focal Character"
+								description="Tint the anchor letter in each word"
+								checked={settings.accentEnabled}
+								onchange={(value) => updateSetting('accentEnabled', value)}
+							/>
+						</div>
+						{#if settings.accentEnabled}
+							<div class="speed-subcontrols">
+								<div class="reader-section-header">
+									<label class="reader-section-title" for="speed-accent-hex">Accent Color</label>
+								</div>
+								<div class="speed-color-row">
+									<input
+										type="color"
+										value={settings.accentColor}
+										oninput={(e) => updateSetting('accentColor', e.currentTarget.value)}
+										aria-label="Pick accent color"
+										class="speed-color-swatch"
+									/>
+									<input
+										id="speed-accent-hex"
+										type="text"
+										value={settings.accentColor}
+										oninput={(e) => updateSetting('accentColor', e.currentTarget.value)}
+										class="speed-color-hex"
+									/>
+								</div>
+							</div>
+						{/if}
 					</div>
-					<input
-						type="range"
-						min="24"
-						max="144"
-						step="4"
-						value={settings.wordSize}
-						oninput={(e) => updateSetting('wordSize', parseInt(e.currentTarget.value))}
-						class="w-full h-2 rounded-lg appearance-none cursor-pointer"
-						style="background-color: var(--color-surface-700);"
-					/>
-				</div>
 
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<span class="reader-section-title">Focus Guides</span>
+						</div>
+						<ChoiceChips
+							label="Focus Indicator"
+							columns={3}
+							value={settings.focusIndicator}
+							options={[
+								{ id: 'off', name: 'Off' },
+								{ id: 'lines', name: 'Lines' },
+								{ id: 'arrows', name: 'Arrows' }
+							]}
+							onchange={(value) => updateSetting('focusIndicator', value)}
+						/>
+
+						{#if settings.focusIndicator !== 'off'}
+							<div class="speed-subcontrols">
+								<div>
+									<div class="reader-section-header">
+										<label class="reader-section-title" for="speed-focus-distance">Focus Distance</label>
+										<span class="reader-section-value">{settings.focusIndicatorDistance}px</span>
+									</div>
+									<input
+										id="speed-focus-distance"
+										type="range"
+										min="5"
+										max="200"
+										step="5"
+										value={settings.focusIndicatorDistance}
+										oninput={(e) => updateSetting('focusIndicatorDistance', parseInt(e.currentTarget.value))}
+										class="reader-range-input"
+										style="width: 100%;"
+									/>
+								</div>
+
+								<div>
+									<div class="reader-section-header">
+										<label class="reader-section-title" for="speed-indicator-length">Indicator Length</label>
+										<span class="reader-section-value">{settings.focusIndicatorLength}px</span>
+									</div>
+									<input
+										id="speed-indicator-length"
+										type="range"
+										min="2"
+										max="80"
+										step="2"
+										value={settings.focusIndicatorLength}
+										oninput={(e) => updateSetting('focusIndicatorLength', parseInt(e.currentTarget.value))}
+										class="reader-range-input"
+										style="width: 100%;"
+									/>
+								</div>
+							</div>
+						{/if}
+
+						<div class="reader-switch-group speed-guide-switch">
+							<ReaderSwitch
+								label="Horizontal Bars"
+								description="Show focus guide lines"
+								checked={settings.horizontalBars}
+								onchange={(value) => updateSetting('horizontalBars', value)}
+							/>
+						</div>
+					</div>
+
+				{:else}
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<label class="reader-section-title" for="speed-wpm">Words Per Minute</label>
+							<span class="reader-section-value">{settings.wpm} WPM</span>
+						</div>
+						<div class="reader-range-row">
+							<button type="button" class="reader-step-btn" onclick={() => updateWpm(Math.max(100, settings.wpm - 10))} aria-label="Decrease speed">−</button>
+							<input
+								id="speed-wpm"
+								type="range"
+								min="100"
+								max="1000"
+								step="10"
+								value={settings.wpm}
+								oninput={(e) => updateWpm(parseInt(e.currentTarget.value))}
+								class="reader-range-input"
+							/>
+							<button type="button" class="reader-step-btn" onclick={() => updateWpm(Math.min(1000, settings.wpm + 10))} aria-label="Increase speed">+</button>
+						</div>
+					</div>
+
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<label class="reader-section-title" for="speed-word-size">Word Size</label>
+							<span class="reader-section-value">{settings.wordSize}px</span>
+						</div>
+						<div class="reader-range-row">
+							<button type="button" class="reader-step-btn" onclick={() => updateSetting('wordSize', Math.max(24, settings.wordSize - 4))} aria-label="Decrease word size">−</button>
+							<input
+								id="speed-word-size"
+								type="range"
+								min="24"
+								max="144"
+								step="4"
+								value={settings.wordSize}
+								oninput={(e) => updateSetting('wordSize', parseInt(e.currentTarget.value))}
+								class="reader-range-input"
+							/>
+							<button type="button" class="reader-step-btn" onclick={() => updateSetting('wordSize', Math.min(144, settings.wordSize + 4))} aria-label="Increase word size">+</button>
+						</div>
+					</div>
+
+					<div class="reader-settings-section">
+						<div class="reader-section-header">
+							<span class="reader-section-title">Pacing &amp; Display</span>
+						</div>
+						<div class="reader-switch-group">
+							<ReaderSwitch
+								label="Show Word Count"
+								description="Show current and total words beside progress"
+								checked={settings.showWordCount}
+								onchange={(value) => updateSetting('showWordCount', value)}
+							/>
+							<ReaderSwitch
+								label="Auto Sentence Pause"
+								description="Calculate pause duration based on WPM"
+								checked={settings.autoSentencePause}
+								onchange={(value) => updateSetting('autoSentencePause', value)}
+							/>
+						</div>
+						{#if !settings.autoSentencePause}
+							<div class="speed-subcontrols">
+								<div class="reader-section-header">
+									<label class="reader-section-title" for="speed-sentence-pause">Sentence Pause</label>
+									<span class="reader-section-value">{settings.sentencePause}ms</span>
+								</div>
+								<input
+									id="speed-sentence-pause"
+									type="range"
+									min="50"
+									max="1000"
+									step="50"
+									value={settings.sentencePause}
+									oninput={(e) => updateSetting('sentencePause', parseInt(e.currentTarget.value))}
+									class="reader-range-input"
+									style="width: 100%;"
+								/>
+							</div>
+						{/if}
+					</div>
+
+					<div class="reader-settings-section">
+						<button
+							type="button"
+							onclick={() => readerSettings.resetToDefaults('speedReader')}
+							class="reader-reset-btn"
+						>
+							Reset to Defaults
+						</button>
+					</div>
 				{/if}
-				</div>
-
-				<!-- Reset -->
-				<div class="pt-4 border-t" style="border-color: var(--color-surface-border);">
-					<button
-						onclick={() => readerSettings.resetToDefaults('speedReader')}
-						class="w-full px-4 py-2 rounded-lg transition-colors"
-						style="background-color: var(--color-surface-700); color: var(--color-surface-text);"
-					>
-						Reset to Defaults
-					</button>
-				</div>
 			</div>
 		</div>
-	{/if}
+	</aside>
 </div>
 
 <style>
+	.speed-settings-drawer {
+		position: fixed;
+		right: 0;
+		width: 300px;
+		max-width: min(320px, 90vw);
+		min-height: 0;
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
+		z-index: 60;
+		box-shadow: -12px 0 40px rgb(0 0 0 / 0.28);
+		transform: translateX(100%);
+		transition: transform 0.24s ease-in-out;
+	}
+
+	.speed-settings-drawer.open {
+		transform: translateX(0);
+	}
+
+	.speed-settings-content {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+
+	.speed-settings-content:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: -3px;
+	}
+
+	.speed-header-meta {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.speed-subcontrols {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		margin-top: 10px;
+		padding-left: 12px;
+		border-left: 2px solid color-mix(in srgb, var(--color-surface-border) 85%, transparent);
+	}
+
+	.speed-guide-switch {
+		margin-top: 10px;
+	}
+
+	.speed-color-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.speed-color-swatch {
+		width: 36px;
+		height: 34px;
+		padding: 2px;
+		flex-shrink: 0;
+		border: 1px solid var(--color-surface-border);
+		border-radius: 6px;
+		background: transparent;
+		cursor: pointer;
+	}
+
+	.speed-color-hex {
+		flex: 1;
+		min-width: 0;
+		height: 34px;
+		padding: 0 10px;
+		border: 1px solid var(--color-surface-border);
+		border-radius: 6px;
+		background: var(--color-surface-base);
+		color: var(--color-surface-text);
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+		font-size: 12.5px;
+	}
+
+	.speed-color-hex:focus {
+		outline: none;
+		border-color: var(--color-primary-500);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.speed-settings-drawer {
+			transition: none;
+		}
+	}
+
 	.speed-reader-root {
 		--speed-reader-top-bar-height: 52px;
 		--speed-reader-accent: var(--speed-reader-chrome, currentColor);

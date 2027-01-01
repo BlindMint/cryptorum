@@ -15,6 +15,14 @@
 	let sleepMenuElement = $state<HTMLDivElement>();
 	let confirmClear = $state(false);
 	let queueMessage = $state('');
+	let playlistFormOpen = $state(false);
+	let playlistNameDraft = $state('');
+	let playlistInputEl = $state<HTMLInputElement>();
+	let bookmarkFormOpen = $state(false);
+	let bookmarkLabelDraft = $state('');
+	let bookmarkInputEl = $state<HTMLInputElement>();
+	let editingBookmarkId = $state<number | null>(null);
+	let editingBookmarkLabel = $state('');
 	let speedMenuOpen = $state(false);
 	let speedMenuLeft = $state(0);
 	let speedMenuBottom = $state(0);
@@ -68,7 +76,13 @@
 	});
 
 	$effect(() => {
-		if (!$audioPlayer.expanded || $audioPlayer.dismissed) { speedMenuOpen = false; sleepMenuOpen = false; }
+		if (!$audioPlayer.expanded || $audioPlayer.dismissed) {
+			speedMenuOpen = false;
+			sleepMenuOpen = false;
+			playlistFormOpen = false;
+			bookmarkFormOpen = false;
+			editingBookmarkId = null;
+		}
 	});
 
 	$effect(() => {
@@ -153,16 +167,58 @@
 		await audioPlayer.clear();
 	}
 
-	async function saveQueueAsPlaylist() {
+	function openPlaylistForm() {
 		const audioIDs = $audioPlayer.items.flatMap((item) => item.audio_id ? [item.audio_id] : []);
-		if (!audioIDs.length) { queueMessage = 'Scan these files before saving this queue.'; return; }
-		const name = prompt('Playlist name')?.trim();
-		if (!name) return;
+		if (!audioIDs.length) {
+			queueMessage = 'Scan these files before saving this queue.';
+			return;
+		}
+		queueMessage = '';
+		playlistNameDraft = '';
+		playlistFormOpen = true;
+		void tick().then(() => playlistInputEl?.focus());
+	}
+
+	async function submitPlaylistForm(event?: Event) {
+		event?.preventDefault();
+		const audioIDs = $audioPlayer.items.flatMap((item) => item.audio_id ? [item.audio_id] : []);
+		const name = playlistNameDraft.trim();
+		if (!audioIDs.length || !name) return;
 		const response = await fetch('/api/audio/playlists', {
 			method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ name, audio_ids: audioIDs })
 		});
+		playlistFormOpen = false;
+		playlistNameDraft = '';
 		queueMessage = response.ok ? `Saved as “${name}”.` : 'Unable to save this queue.';
+	}
+
+	function openBookmarkForm() {
+		bookmarkLabelDraft = '';
+		bookmarkFormOpen = true;
+		void tick().then(() => bookmarkInputEl?.focus());
+	}
+
+	async function submitBookmarkForm(event?: Event) {
+		event?.preventDefault();
+		const label = bookmarkLabelDraft.trim();
+		bookmarkFormOpen = false;
+		bookmarkLabelDraft = '';
+		await audioPlayer.addBookmark(label);
+	}
+
+	function startRenameBookmark(id: number, currentLabel: string) {
+		editingBookmarkId = id;
+		editingBookmarkLabel = currentLabel;
+	}
+
+	async function submitRenameBookmark(event?: Event) {
+		event?.preventDefault();
+		if (editingBookmarkId === null) return;
+		const id = editingBookmarkId;
+		const label = editingBookmarkLabel.trim();
+		editingBookmarkId = null;
+		await audioPlayer.renameBookmark(id, label);
 	}
 </script>
 
@@ -335,39 +391,128 @@
 			</div>
 
 			{#if $audioPlayer.queueOpen && $audioPlayer.activePanel === 'queue'}
-				<div class="max-h-[42vh] overflow-y-auto border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/75 p-3">
-					<div class="mb-2 flex items-center justify-between gap-2">
-						<h2 class="text-sm font-semibold text-[var(--color-surface-text)]">Queue <span class="text-[var(--color-surface-text-muted)]">({$audioPlayer.items.length})</span></h2>
-						<div class="flex items-center gap-1"><button type="button" class="rounded-md px-2 py-1 text-xs text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-700)] hover:text-[var(--color-surface-text)]" onclick={() => void saveQueueAsPlaylist()}>Save playlist</button><button type="button" class="rounded-md px-2 py-1 text-xs text-[var(--color-surface-text-muted)] hover:bg-red-500/10 hover:text-red-400" onclick={() => void clearQueue()}>{confirmClear ? 'Confirm clear' : 'Clear queue'}</button></div>
+				<div class="flex max-h-[42vh] flex-col border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/80">
+					<div class="reader-panel-header flex flex-col gap-2">
+						<div class="flex items-center justify-between gap-2">
+							<h2 class="reader-section-title">Queue ({$audioPlayer.items.length})</h2>
+							<div class="flex items-center gap-1">
+								<button type="button" class="rounded-md px-2 py-1 text-xs text-[var(--color-surface-text-muted)] hover:bg-[var(--color-surface-700)] hover:text-[var(--color-surface-text)]" onclick={openPlaylistForm}>Save playlist</button>
+								<button type="button" class="rounded-md px-2 py-1 text-xs text-[var(--color-surface-text-muted)] hover:bg-red-500/10 hover:text-red-400" onclick={() => void clearQueue()}>{confirmClear ? 'Confirm clear' : 'Clear queue'}</button>
+							</div>
+						</div>
+						{#if playlistFormOpen}
+							<form class="flex items-center gap-1.5" onsubmit={submitPlaylistForm}>
+								<input
+									bind:this={playlistInputEl}
+									type="text"
+									bind:value={playlistNameDraft}
+									placeholder="Playlist name…"
+									onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); playlistFormOpen = false; } }}
+									class="min-w-0 flex-1 rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 py-1 text-xs text-[var(--color-surface-text)] focus:border-[var(--color-primary-500)] focus:outline-none"
+								/>
+								<button type="submit" disabled={!playlistNameDraft.trim()} class="accent-action rounded-md px-2.5 py-1 text-xs font-medium">Save</button>
+								<button type="button" class="rounded-md px-2 py-1 text-xs text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]" onclick={() => playlistFormOpen = false}>Cancel</button>
+							</form>
+						{/if}
+						{#if queueMessage}<p class="text-xs text-[var(--color-surface-text-muted)]" aria-live="polite">{queueMessage}</p>{/if}
 					</div>
-					{#if queueMessage}<p class="mb-2 text-xs text-[var(--color-surface-text-muted)]" aria-live="polite">{queueMessage}</p>{/if}
-					<ol class="space-y-1">
-						{#each $audioPlayer.items as item, index (item.id)}
-							<li class="flex items-center gap-2 rounded-lg px-2 py-2 {item.id === $audioPlayer.currentItemId ? 'bg-[var(--color-primary-500)]/12' : 'hover:bg-[var(--color-surface-700)]/70'}">
-								<button type="button" class="min-w-0 flex-1 text-left disabled:opacity-55" disabled={item.unavailable} aria-label={`Play ${item.title}`} onclick={() => void audioPlayer.setCurrent(item.id)}>
-									<span class="block truncate text-sm font-medium {item.id === $audioPlayer.currentItemId ? 'text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text)]'}">{index + 1}. {item.title}</span>
-									<span class="block truncate text-xs text-[var(--color-surface-text-muted)]">{item.unavailable ? 'File unavailable' : $audioPlayer.items.filter((queued) => queued.book_id === item.book_id).length > 1 ? `${item.filename}${item.authors.length ? ` · ${item.authors.join(', ')}` : ''}` : item.authors.join(', ') || item.filename}</span>
-								</button>
-								<button type="button" class="queue-control" disabled={index === 0} aria-label="Move up" onclick={() => void audioPlayer.move(item.id, -1)}>↑</button>
-								<button type="button" class="queue-control" disabled={index === $audioPlayer.items.length - 1} aria-label="Move down" onclick={() => void audioPlayer.move(item.id, 1)}>↓</button>
-								<button type="button" class="queue-control hover:!text-red-400" aria-label={`Remove ${item.title}`} onclick={() => void audioPlayer.remove(item.id)}>×</button>
-							</li>
-						{/each}
-					</ol>
+					<div class="min-h-0 flex-1 overflow-y-auto">
+						<ol class="reader-list">
+							{#each $audioPlayer.items as item, index (item.id)}
+								<li class="reader-list-row px-3 py-2" class:active={item.id === $audioPlayer.currentItemId}>
+									<button type="button" class="min-w-0 flex-1 text-left disabled:opacity-55" disabled={item.unavailable} aria-label={`Play ${item.title}`} onclick={() => void audioPlayer.setCurrent(item.id)}>
+										<span class="reader-list-row-content block truncate text-sm font-medium {item.id === $audioPlayer.currentItemId ? 'text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text)]'}">{index + 1}. {item.title}</span>
+										<span class="reader-list-row-content block truncate text-xs text-[var(--color-surface-text-muted)]">{item.unavailable ? 'File unavailable' : $audioPlayer.items.filter((queued) => queued.book_id === item.book_id).length > 1 ? `${item.filename}${item.authors.length ? ` · ${item.authors.join(', ')}` : ''}` : item.authors.join(', ') || item.filename}</span>
+									</button>
+									<div class="reader-list-row-actions flex flex-none items-center gap-0.5">
+										<button type="button" class="queue-control" disabled={index === 0} aria-label="Move up" onclick={() => void audioPlayer.move(item.id, -1)}>↑</button>
+										<button type="button" class="queue-control" disabled={index === $audioPlayer.items.length - 1} aria-label="Move down" onclick={() => void audioPlayer.move(item.id, 1)}>↓</button>
+										<button type="button" class="queue-control hover:!text-red-400" aria-label={`Remove ${item.title}`} onclick={() => void audioPlayer.remove(item.id)}>×</button>
+									</div>
+								</li>
+							{/each}
+						</ol>
+					</div>
 				</div>
 			{:else if $audioPlayer.queueOpen && $audioPlayer.activePanel === 'chapters'}
-				<div class="max-h-[42vh] overflow-y-auto border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/75 p-3">
-					<h2 class="mb-2 text-sm font-semibold text-[var(--color-surface-text)]">Chapters <span class="text-[var(--color-surface-text-muted)]">({$audioPlayer.chapters.length})</span></h2>
-					{#if $audioPlayer.contextLoading}<p class="py-4 text-center text-xs text-[var(--color-surface-text-muted)]">Loading chapters…</p>
-					{:else if !$audioPlayer.chapters.length}<p class="py-4 text-center text-xs text-[var(--color-surface-text-muted)]">This file has no embedded chapters.</p>
-					{:else}<ol class="space-y-1">{#each $audioPlayer.chapters as chapter, index}<li><button type="button" class="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-[var(--color-surface-700)]" onclick={() => audioPlayer.seek(chapter.start_seconds)}><span class="w-6 text-right text-xs text-[var(--color-surface-text-muted)]">{index + 1}</span><span class="min-w-0 flex-1 truncate text-sm text-[var(--color-surface-text)]">{chapter.title}</span><span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{formatTime(chapter.start_seconds)}</span></button></li>{/each}</ol>{/if}
+				<div class="flex max-h-[42vh] flex-col border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/80">
+					<div class="reader-panel-header">
+						<h2 class="reader-section-title">Chapters ({$audioPlayer.chapters.length})</h2>
+					</div>
+					<div class="min-h-0 flex-1 overflow-y-auto">
+						{#if $audioPlayer.contextLoading}<p class="py-5 text-center text-xs text-[var(--color-surface-text-muted)]">Loading chapters…</p>
+						{:else if !$audioPlayer.chapters.length}<p class="py-5 text-center text-xs text-[var(--color-surface-text-muted)]">This file has no embedded chapters.</p>
+						{:else}
+							<ol class="reader-list">
+								{#each $audioPlayer.chapters as chapter, index}
+									<li class="reader-list-row">
+										<button type="button" class="flex w-full items-center gap-3 px-3 py-2 text-left" onclick={() => audioPlayer.seek(chapter.start_seconds)}>
+											<span class="w-6 text-right text-xs tabular-nums text-[var(--color-surface-text-muted)]">{index + 1}</span>
+											<span class="reader-list-row-content min-w-0 flex-1 truncate text-sm text-[var(--color-surface-text)]">{chapter.title}</span>
+											<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{formatTime(chapter.start_seconds)}</span>
+										</button>
+									</li>
+								{/each}
+							</ol>
+						{/if}
+					</div>
 				</div>
 			{:else if $audioPlayer.queueOpen && $audioPlayer.activePanel === 'bookmarks'}
-				<div class="max-h-[42vh] overflow-y-auto border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/75 p-3">
-					<div class="mb-2 flex items-center justify-between gap-2"><h2 class="text-sm font-semibold text-[var(--color-surface-text)]">Bookmarks <span class="text-[var(--color-surface-text-muted)]">({$audioPlayer.bookmarks.length})</span></h2><button type="button" class="accent-action rounded-lg px-2.5 py-1.5 text-xs" onclick={() => { const label = prompt('Bookmark label (optional)') ?? ''; void audioPlayer.addBookmark(label); }}>Bookmark {formatTime($audioPlayer.currentTime)}</button></div>
-					{#if $audioPlayer.contextLoading}<p class="py-4 text-center text-xs text-[var(--color-surface-text-muted)]">Loading bookmarks…</p>
-					{:else if !$audioPlayer.bookmarks.length}<p class="py-4 text-center text-xs text-[var(--color-surface-text-muted)]">No bookmarks for this audio yet.</p>
-					{:else}<ol class="space-y-1">{#each $audioPlayer.bookmarks as bookmark}<li class="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-[var(--color-surface-700)]"><button type="button" class="min-w-0 flex-1 text-left" onclick={() => audioPlayer.seek(bookmark.seconds)}><span class="block truncate text-sm text-[var(--color-surface-text)]">{bookmark.label || `Bookmark at ${formatTime(bookmark.seconds)}`}</span><span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{formatTime(bookmark.seconds)}</span></button><button type="button" class="queue-control" aria-label="Rename bookmark" onclick={() => { const label = prompt('Bookmark label', bookmark.label) ?? bookmark.label; void audioPlayer.renameBookmark(bookmark.id, label); }}>✎</button><button type="button" class="queue-control hover:!text-red-400" aria-label="Remove bookmark" onclick={() => void audioPlayer.deleteBookmark(bookmark.id)}>×</button></li>{/each}</ol>{/if}
+				<div class="flex max-h-[42vh] flex-col border-t border-[var(--color-surface-border)] bg-[var(--color-surface-base)]/80">
+					<div class="reader-panel-header flex flex-col gap-2">
+						<div class="flex items-center justify-between gap-2">
+							<h2 class="reader-section-title">Bookmarks ({$audioPlayer.bookmarks.length})</h2>
+							<button type="button" class="accent-action rounded-md px-2.5 py-1 text-xs font-medium" onclick={openBookmarkForm}>Bookmark {formatTime($audioPlayer.currentTime)}</button>
+						</div>
+						{#if bookmarkFormOpen}
+							<form class="flex items-center gap-1.5" onsubmit={submitBookmarkForm}>
+								<input
+									bind:this={bookmarkInputEl}
+									type="text"
+									bind:value={bookmarkLabelDraft}
+									placeholder="Bookmark label (optional)…"
+									onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); bookmarkFormOpen = false; } }}
+									class="min-w-0 flex-1 rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2.5 py-1 text-xs text-[var(--color-surface-text)] focus:border-[var(--color-primary-500)] focus:outline-none"
+								/>
+								<button type="submit" class="accent-action rounded-md px-2.5 py-1 text-xs font-medium">Add</button>
+								<button type="button" class="rounded-md px-2 py-1 text-xs text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]" onclick={() => bookmarkFormOpen = false}>Cancel</button>
+							</form>
+						{/if}
+					</div>
+					<div class="min-h-0 flex-1 overflow-y-auto">
+						{#if $audioPlayer.contextLoading}<p class="py-5 text-center text-xs text-[var(--color-surface-text-muted)]">Loading bookmarks…</p>
+						{:else if !$audioPlayer.bookmarks.length}<p class="py-5 text-center text-xs text-[var(--color-surface-text-muted)]">No bookmarks for this audio yet.</p>
+						{:else}
+							<ol class="reader-list">
+								{#each $audioPlayer.bookmarks as bookmark (bookmark.id)}
+									<li class="reader-list-row px-3 py-2">
+										{#if editingBookmarkId === bookmark.id}
+											<form class="flex min-w-0 flex-1 items-center gap-1.5" onsubmit={submitRenameBookmark}>
+												<input
+													type="text"
+													bind:value={editingBookmarkLabel}
+													placeholder={`Bookmark at ${formatTime(bookmark.seconds)}`}
+													onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); editingBookmarkId = null; } }}
+													class="min-w-0 flex-1 rounded-md border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] px-2 py-1 text-xs text-[var(--color-surface-text)] focus:border-[var(--color-primary-500)] focus:outline-none"
+												/>
+												<button type="submit" class="accent-action rounded-md px-2 py-1 text-xs font-medium">Save</button>
+												<button type="button" class="rounded-md px-1.5 py-1 text-xs text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]" onclick={() => editingBookmarkId = null}>Cancel</button>
+											</form>
+										{:else}
+											<button type="button" class="min-w-0 flex-1 text-left" onclick={() => audioPlayer.seek(bookmark.seconds)}>
+												<span class="reader-list-row-content block truncate text-sm text-[var(--color-surface-text)]">{bookmark.label || `Bookmark at ${formatTime(bookmark.seconds)}`}</span>
+												<span class="reader-list-row-content text-xs tabular-nums text-[var(--color-surface-text-muted)]">{formatTime(bookmark.seconds)}</span>
+											</button>
+											<div class="reader-list-row-actions flex flex-none items-center gap-0.5">
+												<button type="button" class="queue-control" aria-label="Rename bookmark" title="Rename bookmark" onclick={() => startRenameBookmark(bookmark.id, bookmark.label)}>✎</button>
+												<button type="button" class="queue-control hover:!text-red-400" aria-label="Remove bookmark" title="Remove bookmark" onclick={() => void audioPlayer.deleteBookmark(bookmark.id)}>×</button>
+											</div>
+										{/if}
+									</li>
+								{/each}
+							</ol>
+						{/if}
+					</div>
 				</div>
 			{/if}
 		</section>
