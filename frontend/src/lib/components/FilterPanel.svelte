@@ -425,6 +425,13 @@
 		return chips;
 	});
 
+	const selectedStatusCount = $derived(
+		STATUS_FILTER_OPTIONS.filter((st) => isStatusSelected(st.value)).length
+	);
+	const selectedFormatCount = $derived(
+		formats.filter((fmt) => isFormatSelected(fmt.name)).length
+	);
+
 	const focusedConfig = $derived(
 		focusedCategory ? categories.find((c) => c.id === focusedCategory) ?? null : null
 	);
@@ -579,6 +586,40 @@
 	></button>
 {/if}
 
+{#snippet categoryIcon(kind: 'status' | 'format' | MetadataCategoryId, active = false)}
+	{@const iconClass = `h-[15px] w-[15px] flex-shrink-0 transition-colors ${active ? 'text-[var(--color-primary-400)]' : 'text-[var(--color-surface-text-muted)] group-hover/header:text-[var(--color-surface-text)]'}`}
+	{#if kind === 'status'}
+		<svg class={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+		</svg>
+	{:else if kind === 'format'}
+		<svg class={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"></path>
+			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M13 3v5a1 1 0 001 1h5"></path>
+		</svg>
+	{:else if kind === 'authors'}
+		<svg class={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
+		</svg>
+	{:else if kind === 'series'}
+		<svg class={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
+		</svg>
+	{:else if kind === 'tags'}
+		<svg class={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"></path>
+		</svg>
+	{:else if kind === 'publishers'}
+		<svg class={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"></path>
+		</svg>
+	{:else}
+		<svg class={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9"></path>
+		</svg>
+	{/if}
+{/snippet}
+
 {#snippet optionRow(cat: CategoryConfig, option: FilterOption)}
 	{@const selected = cat.isSelected(option)}
 	<li class="reader-list-row" class:active={selected}>
@@ -646,6 +687,7 @@
 						<span>Filters</span>
 					</button>
 					<span class="text-[var(--color-surface-border)]">/</span>
+					{@render categoryIcon(focusedConfig.id, selectedCountByCategory[focusedConfig.id] > 0)}
 					<h2 class="truncate text-sm font-semibold text-[var(--color-surface-text)]">{focusedConfig.label}</h2>
 					<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">({focusedConfig.options.length.toLocaleString()})</span>
 				{:else}
@@ -774,7 +816,7 @@
 					{/if}
 				{/if}
 			{:else}
-				<div class="divide-y divide-[var(--color-surface-border)]/70">
+				<div class="divide-y divide-[var(--color-surface-border)]">
 					{#if loading && authors.length === 0 && formats.length === 0}
 						<p class="px-3.5 py-2.5 text-xs text-[var(--color-surface-text-muted)]">Loading filter options…</p>
 					{/if}
@@ -809,9 +851,19 @@
 					{/if}
 
 					<!-- Reading Status (compact chips) -->
-					<section class="px-3.5 py-3" aria-labelledby="reading-status-filter-label">
-						<div id="reading-status-filter-label" class="reader-section-title mb-2">Reading Status</div>
-						<div class="flex flex-wrap gap-1.5">
+					<section aria-labelledby="reading-status-filter-label">
+						<div class="filter-section-header is-open">
+							<div class="flex min-w-0 items-center gap-2">
+								{@render categoryIcon('status', selectedStatusCount > 0)}
+								<span id="reading-status-filter-label" class="truncate">Reading Status</span>
+								{#if selectedStatusCount > 0}
+									<span class="rounded-full bg-[var(--color-primary-500)]/18 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--color-primary-300)]">
+										{selectedStatusCount}
+									</span>
+								{/if}
+							</div>
+						</div>
+						<div class="flex flex-wrap gap-1.5 px-3.5 py-2.5">
 							{#each STATUS_FILTER_OPTIONS as statusOption}
 								{@const selected = isStatusSelected(statusOption.value)}
 								<button
@@ -832,29 +884,39 @@
 					</section>
 
 					<!-- Format (compact chips — no search box or scroll box needed) -->
-					<section class="px-3.5 py-3" aria-labelledby="format-filter-label">
-						<div class="mb-2 flex items-center justify-between gap-2">
-							<span id="format-filter-label" class="reader-section-title">Format</span>
-							<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{formats.length}</span>
-						</div>
-						{#if sortedFormats.length === 0}
-							<p class="text-xs text-[var(--color-surface-text-muted)]">{loading ? 'Loading formats…' : 'No formats found'}</p>
-						{:else}
-							<div class="flex flex-wrap gap-1.5">
-								{#each sortedFormats as format (format.name)}
-									{@const selected = isFormatSelected(format.name)}
-									<button
-										type="button"
-										onclick={() => onToggleFormat(format.name)}
-										aria-pressed={selected}
-										class="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] {formatChipClass(selected)}"
-									>
-										<span class="uppercase tracking-[0.06em]">{format.name}</span>
-										<span class="text-[11px] tabular-nums opacity-75">{format.book_count ?? 0}</span>
-									</button>
-								{/each}
+					<section aria-labelledby="format-filter-label">
+						<div class="filter-section-header is-open">
+							<div class="flex min-w-0 items-center gap-2">
+								{@render categoryIcon('format', selectedFormatCount > 0)}
+								<span id="format-filter-label" class="truncate">Format</span>
+								{#if selectedFormatCount > 0}
+									<span class="rounded-full bg-[var(--color-primary-500)]/18 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--color-primary-300)]">
+										{selectedFormatCount}
+									</span>
+								{/if}
 							</div>
-						{/if}
+							<span class="text-xs font-normal tabular-nums text-[var(--color-surface-text-muted)]">{formats.length}</span>
+						</div>
+						<div class="px-3.5 py-2.5">
+							{#if sortedFormats.length === 0}
+								<p class="text-xs text-[var(--color-surface-text-muted)]">{loading ? 'Loading formats…' : 'No formats found'}</p>
+							{:else}
+								<div class="flex flex-wrap gap-1.5">
+									{#each sortedFormats as format (format.name)}
+										{@const selected = isFormatSelected(format.name)}
+										<button
+											type="button"
+											onclick={() => onToggleFormat(format.name)}
+											aria-pressed={selected}
+											class="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-500)] {formatChipClass(selected)}"
+										>
+											<span class="uppercase tracking-[0.06em]">{format.name}</span>
+											<span class="text-[11px] tabular-nums opacity-75">{format.book_count ?? 0}</span>
+										</button>
+									{/each}
+								</div>
+							{/if}
+						</div>
 					</section>
 
 					<!-- Flat Single-Scroll Metadata Accordions -->
@@ -865,32 +927,34 @@
 						{@const rendered = visible.slice(0, limit)}
 						{@const selectedCount = selectedCountByCategory[cat.id]}
 						{@const hasQuery = searchQueries[cat.id].trim().length > 0}
+						{@const showSearch = cat.options.length > SEARCH_THRESHOLD || hasQuery}
 						<section aria-label={cat.label}>
 							<button
 								type="button"
 								onclick={() => toggleSection(cat.id)}
 								aria-expanded={isOpen}
-								class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--color-surface-base)]/60"
+								class="filter-section-header filter-section-header-btn group/header {isOpen ? 'is-open is-sticky' : ''}"
 							>
 								<div class="flex min-w-0 items-center gap-2">
-									<span class="reader-section-title">{cat.label}</span>
+									{@render categoryIcon(cat.id, selectedCount > 0)}
+									<span class="truncate">{cat.label}</span>
 									{#if selectedCount > 0}
-										<span class="rounded-full bg-[var(--color-primary-500)]/16 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--color-primary-300)]">
+										<span class="rounded-full bg-[var(--color-primary-500)]/18 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--color-primary-300)]">
 											{selectedCount}
 										</span>
 									{/if}
 								</div>
 								<div class="flex flex-shrink-0 items-center gap-2">
-									<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{cat.options.length.toLocaleString()}</span>
-									<svg class="h-3.5 w-3.5 text-[var(--color-surface-text-muted)] transition-transform {isOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+									<span class="text-xs font-normal tabular-nums text-[var(--color-surface-text-muted)]">{cat.options.length.toLocaleString()}</span>
+									<svg class="h-3.5 w-3.5 text-[var(--color-surface-text-muted)] transition-transform group-hover/header:text-[var(--color-surface-text)] {isOpen ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
 									</svg>
 								</div>
 							</button>
 
 							{#if isOpen}
-								{#if cat.options.length > SEARCH_THRESHOLD || hasQuery}
-									<div class="px-3.5 pb-2">
+								{#if showSearch}
+									<div class="px-3.5 py-2">
 										<input
 											type="search"
 											value={searchQueries[cat.id]}
@@ -902,11 +966,11 @@
 								{/if}
 
 								{#if cat.options.length === 0}
-									<p class="px-3.5 pb-3 text-xs text-[var(--color-surface-text-muted)]">{loading ? `Loading ${cat.label.toLowerCase()}…` : cat.emptyLabel}</p>
+									<p class="px-3.5 py-3 text-xs text-[var(--color-surface-text-muted)]">{loading ? `Loading ${cat.label.toLowerCase()}…` : cat.emptyLabel}</p>
 								{:else if visible.length === 0}
-									<p class="px-3.5 pb-3 text-xs text-[var(--color-surface-text-muted)]">{cat.noMatchLabel}</p>
+									<p class="px-3.5 py-3 text-xs text-[var(--color-surface-text-muted)]">{cat.noMatchLabel}</p>
 								{:else}
-									<ul class="reader-list border-t border-[var(--color-surface-border)]/45">
+									<ul class="reader-list {showSearch ? 'border-t border-[var(--color-surface-border)]/45' : ''}">
 										{#each rendered as option (`${cat.id}:${filterOptionValue(option)}`)}
 											{@render optionRow(cat, option)}
 										{/each}
@@ -979,6 +1043,46 @@
 			width: min(max(var(--filter-panel-width), 22.5rem), calc(100vw - 0.5rem));
 			max-width: calc(100vw - 0.5rem);
 		}
+	}
+
+	.filter-section-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		width: 100%;
+		padding: 9px 14px;
+		background: color-mix(in srgb, var(--color-surface-text) 5.5%, var(--color-surface-base));
+		color: var(--color-surface-text);
+		font-size: 13.5px;
+		font-weight: 600;
+		line-height: 1.25;
+		letter-spacing: 0.005em;
+		text-align: left;
+		transition: background-color 140ms ease;
+	}
+
+	.filter-section-header.is-open {
+		border-bottom: 1px solid color-mix(in srgb, var(--color-surface-border) 80%, transparent);
+	}
+
+	.filter-section-header.is-sticky {
+		position: sticky;
+		top: 0;
+		z-index: 10;
+	}
+
+	.filter-section-header-btn {
+		cursor: pointer;
+	}
+
+	.filter-section-header-btn:hover {
+		background: color-mix(in srgb, var(--color-surface-text) 9.5%, var(--color-surface-base));
+	}
+
+	.filter-section-header-btn:focus-visible {
+		outline: 2px solid var(--color-primary-500);
+		outline-offset: -2px;
 	}
 
 	.filter-option-btn {
