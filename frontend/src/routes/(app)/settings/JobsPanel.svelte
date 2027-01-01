@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import BulkMetadataReviewModal from '$lib/components/BulkMetadataReviewModal.svelte';
+	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
 	import JobListItem from '$lib/components/JobListItem.svelte';
 	import ScanJobControls from '$lib/components/ScanJobControls.svelte';
 	import { appActivity, notificationEventPreferences, notificationVisualIndicator } from '$lib/stores';
@@ -393,17 +394,16 @@
 					</div>
 				</div>
 				<div class="flex flex-wrap items-center gap-2">
-					<div class="inline-flex rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-1">
-						{#each [{ id: 'all', label: 'All' }, { id: 'jobs', label: 'Jobs' }, { id: 'events', label: 'Events' }] as option}
-							<button
-								type="button"
-								onclick={() => activityScope = option.id as ActivityScope}
-								class="rounded-md px-3 py-1.5 text-sm font-medium transition-colors {activityScope === option.id ? 'bg-[var(--color-primary-500)] text-white' : 'text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]'}"
-							>
-								{option.label}
-							</button>
-						{/each}
-					</div>
+					<ChoiceChips
+						label="Activity scope"
+						value={activityScope}
+						options={[
+							{ id: 'all', name: 'All' },
+							{ id: 'jobs', name: 'Jobs' },
+							{ id: 'events', name: 'Events' }
+						]}
+						onchange={(value) => (activityScope = value as ActivityScope)}
+					/>
 					<button
 						type="button"
 						onclick={() => loadActivity()}

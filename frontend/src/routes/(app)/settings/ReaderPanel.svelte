@@ -45,6 +45,38 @@
 		{ id: 'fit-width', name: 'Fit width' }
 	];
 
+	const fontFamilyChoices = fontFamilies.map((font) => ({
+		id: font.id,
+		name: font.name,
+		style: `font-family: ${font.family};`
+	}));
+
+	const fontWeightChoices = fontWeightOptions.map((option) => ({
+		id: String(option.value),
+		name: option.label,
+		style: `font-weight: ${option.value};`
+	}));
+
+	const skipIntervalChoices = skipIntervalOptions.map((option) => ({
+		id: String(option.value),
+		name: option.label
+	}));
+
+	const cbxBackgroundPresets = [
+		{ color: '#000000', label: 'Black' },
+		{ color: '#1a1d24', label: 'Charcoal' },
+		{ color: '#e5e7eb', label: 'Light' },
+		{ color: '#e8dec8', label: 'Sepia' }
+	] as const;
+
+	const speedAccentPresets = [
+		{ color: '#ef4444', label: 'Red' },
+		{ color: '#f97316', label: 'Orange' },
+		{ color: '#eab308', label: 'Amber' },
+		{ color: '#22c55e', label: 'Green' },
+		{ color: '#38bdf8', label: 'Sky' }
+	] as const;
+
 	let activeSection = $state<ReaderSectionId>('general');
 	let autoSaved = $state(false);
 	let autoSavedTimer: number | null = null;
@@ -331,166 +363,234 @@
 					<div class="settings-field-grid">
 						<div class="min-w-0">
 							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Font Family</div>
-							<div class="flex flex-wrap gap-2">
-								{#each fontFamilies as font}
-									<button
-										type="button"
-										onclick={() => updateEpubSetting('fontFamily', font.id)}
-										class="rounded-lg border-2 px-3 py-1.5 text-sm text-[var(--color-surface-text)] transition-all {$readerSettings.epub.fontFamily === font.id ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] hover:border-[var(--color-surface-500)]'}"
-										style="font-family: {font.family}"
-									>
-										{font.name}
-									</button>
-								{/each}
-							</div>
+							<ChoiceChips
+								label="eBook font family"
+								value={$readerSettings.epub.fontFamily}
+								options={fontFamilyChoices}
+								onchange={(value) => updateEpubSetting('fontFamily', value)}
+							/>
 						</div>
 
 						<div class="min-w-0">
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Font Thickness</div>
-							<div class="flex flex-wrap gap-2">
-								{#each fontWeightOptions as option}
-									<button
-										type="button"
-										onclick={() => updateEpubSetting('fontWeight', option.value)}
-										class="rounded-lg border-2 px-3 py-1.5 text-sm text-[var(--color-surface-text)] transition-all {$readerSettings.epub.fontWeight === option.value ? 'border-[var(--color-primary-500)] bg-[var(--color-primary-500)]/10' : 'border-[var(--color-surface-border)] hover:border-[var(--color-surface-500)]'}"
-										style="font-weight: {option.value};"
-									>
-										{option.label}
-									</button>
-								{/each}
-							</div>
+							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Font Weight</div>
+							<ChoiceChips
+								label="eBook font weight"
+								columns={2}
+								value={String($readerSettings.epub.fontWeight)}
+								options={fontWeightChoices}
+								onchange={(value) => updateEpubSetting('fontWeight', Number(value))}
+							/>
 						</div>
 
 						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Font Size</div>
-							<div class="flex items-center space-x-2">
+							<div class="mb-2 flex items-center justify-between gap-2">
+								<label for="settings-epub-font-size" class="text-sm font-medium text-[var(--color-surface-text)]">Font Size</label>
+								<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.epub.fontSize}px</span>
+							</div>
+							<div class="reader-range-row">
 								<button
 									type="button"
 									onclick={() => updateEpubSetting('fontSize', Math.max(10, $readerSettings.epub.fontSize - 1))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
+									class="reader-step-btn"
+									aria-label="Decrease font size"
 								>−</button>
-								<span class="w-12 text-center tabular-nums text-[var(--color-surface-text)]">{$readerSettings.epub.fontSize}px</span>
+								<input
+									id="settings-epub-font-size"
+									type="range"
+									min="10"
+									max="32"
+									value={$readerSettings.epub.fontSize}
+									oninput={(e) => updateEpubSetting('fontSize', parseInt(e.currentTarget.value))}
+									class="reader-range-input"
+								/>
 								<button
 									type="button"
 									onclick={() => updateEpubSetting('fontSize', Math.min(32, $readerSettings.epub.fontSize + 1))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
+									class="reader-step-btn"
+									aria-label="Increase font size"
 								>+</button>
 							</div>
 						</div>
 
 						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Line Height</div>
-							<div class="flex items-center space-x-2">
+							<div class="mb-2 flex items-center justify-between gap-2">
+								<label for="settings-epub-line-height" class="text-sm font-medium text-[var(--color-surface-text)]">Line Height</label>
+								<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.epub.lineHeight.toFixed(1)}</span>
+							</div>
+							<div class="reader-range-row">
 								<button
 									type="button"
 									onclick={() => updateEpubSetting('lineHeight', Math.max(1.0, Number(($readerSettings.epub.lineHeight - 0.1).toFixed(1))))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
+									class="reader-step-btn"
+									aria-label="Decrease line height"
 								>−</button>
-								<span class="w-12 text-center tabular-nums text-[var(--color-surface-text)]">{$readerSettings.epub.lineHeight.toFixed(1)}</span>
+								<input
+									id="settings-epub-line-height"
+									type="range"
+									min="1.0"
+									max="2.2"
+									step="0.1"
+									value={$readerSettings.epub.lineHeight}
+									oninput={(e) => updateEpubSetting('lineHeight', parseFloat(e.currentTarget.value))}
+									class="reader-range-input"
+								/>
 								<button
 									type="button"
-									onclick={() => updateEpubSetting('lineHeight', Math.min(3.0, Number(($readerSettings.epub.lineHeight + 0.1).toFixed(1))))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
+									onclick={() => updateEpubSetting('lineHeight', Math.min(2.2, Number(($readerSettings.epub.lineHeight + 0.1).toFixed(1))))}
+									class="reader-step-btn"
+									aria-label="Increase line height"
 								>+</button>
 							</div>
 						</div>
 
 						<div>
 							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Text Alignment</div>
-							<div class="inline-flex flex-wrap gap-1">
-								<button
-									type="button"
-									onclick={() => updateEpubSetting('justify', false)}
-									aria-pressed={$readerSettings.epub.justify === false}
-									class="settings-choice"
-								>
-									Left
-								</button>
-								<button
-									type="button"
-									onclick={() => updateEpubSetting('justify', true)}
-									aria-pressed={$readerSettings.epub.justify === true}
-									class="settings-choice"
-								>
-									Justified
-								</button>
-							</div>
+							<ChoiceChips
+								label="eBook text alignment"
+								columns={2}
+								value={$readerSettings.epub.justify ? 'justified' : 'left'}
+								options={[{ id: 'left', name: 'Left' }, { id: 'justified', name: 'Justified' }]}
+								onchange={(value) => updateEpubSetting('justify', value === 'justified')}
+							/>
 						</div>
 
-						<label for="hyphenate" class="settings-toggle-row self-end">
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">Enable Hyphenation</span>
-							<input type="checkbox" id="hyphenate" checked={$readerSettings.epub.hyphenate} onchange={(e) => updateEpubSetting('hyphenate', e.currentTarget.checked)} class="settings-switch" />
-						</label>
+						<div>
+							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Publisher Layout</div>
+							<ChoiceChips
+								label="eBook publisher layout"
+								columns={2}
+								value={$readerSettings.epub.originalLayout ? 'original' : 'custom'}
+								options={[{ id: 'custom', name: 'Custom' }, { id: 'original', name: 'Original' }]}
+								onchange={(value) => updateEpubSetting('originalLayout', value === 'original')}
+							/>
+						</div>
 					</div>
 				</div>
 
-				<!-- Page Layout -->
-				<div class="pt-5">
-					<h3 class="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Page Layout & Controls</h3>
+				<!-- Display & Layout -->
+				<div class="py-5">
+					<h3 class="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Display &amp; Layout</h3>
 					<div class="settings-field-grid">
 						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Flow</div>
-							<div class="inline-flex flex-wrap gap-1">
+							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Reading Mode</div>
+							<ChoiceChips
+								label="eBook reading mode"
+								columns={2}
+								value={$readerSettings.epub.continuousMode ? 'scrolled' : 'paged'}
+								options={[{ id: 'paged', name: 'Paged' }, { id: 'scrolled', name: 'Scrolled' }]}
+								onchange={(value) => {
+									const scrolled = value === 'scrolled';
+									readerSettings.updateEpub({
+										continuousMode: scrolled,
+										flow: scrolled ? 'scrolled' : 'paginated'
+									});
+									markAutoSaved();
+								}}
+							/>
+						</div>
+
+						<div>
+							<div class="mb-2 flex items-center justify-between gap-2">
+								<label for="settings-epub-max-width" class="text-sm font-medium text-[var(--color-surface-text)]">Max Width</label>
+								<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.epub.continuousMaxWidth}px</span>
+							</div>
+							<div class="reader-range-row">
 								<button
 									type="button"
-									onclick={() => updateEpubSetting('flow', 'paginated')}
-									aria-pressed={$readerSettings.epub.flow === 'paginated'}
-									class="settings-choice"
-								>
-									Paginated
-								</button>
+									onclick={() => updateEpubSetting('continuousMaxWidth', Math.max(200, $readerSettings.epub.continuousMaxWidth - 40))}
+									class="reader-step-btn"
+									aria-label="Decrease max width"
+								>−</button>
+								<input
+									id="settings-epub-max-width"
+									type="range"
+									min="200"
+									max="1600"
+									step="40"
+									value={$readerSettings.epub.continuousMaxWidth}
+									oninput={(e) => updateEpubSetting('continuousMaxWidth', parseInt(e.currentTarget.value))}
+									class="reader-range-input"
+								/>
 								<button
 									type="button"
-									onclick={() => updateEpubSetting('flow', 'scrolled')}
-									aria-pressed={$readerSettings.epub.flow === 'scrolled'}
-									class="settings-choice"
-								>
-									Scrolled
-								</button>
+									onclick={() => updateEpubSetting('continuousMaxWidth', Math.min(1600, $readerSettings.epub.continuousMaxWidth + 40))}
+									class="reader-step-btn"
+									aria-label="Increase max width"
+								>+</button>
 							</div>
 						</div>
 
 						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Column Gap: {$readerSettings.epub.gap}%</div>
+							<div class="mb-2 flex items-center justify-between gap-2">
+								<label for="settings-epub-brightness" class="text-sm font-medium text-[var(--color-surface-text)]">Brightness</label>
+								<div class="flex items-center gap-2">
+									{#if $readerSettings.epub.brightness !== 100}
+										<button type="button" class="reader-section-action" onclick={() => updateEpubSetting('brightness', 100)}>Reset</button>
+									{/if}
+									<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.epub.brightness}%</span>
+								</div>
+							</div>
 							<input
+								id="settings-epub-brightness"
 								type="range"
-								min="0"
-								max="20"
-								value={$readerSettings.epub.gap}
-								oninput={(e) => updateEpubSetting('gap', parseInt(e.currentTarget.value))}
-								class="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
-							/>
-						</div>
-
-						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Max Width: {$readerSettings.epub.maxInlineSize}px</div>
-							<input
-								type="range"
-								min="400"
-								max="1200"
-								step="20"
-								value={$readerSettings.epub.maxInlineSize}
-								oninput={(e) => updateEpubSetting('maxInlineSize', parseInt(e.currentTarget.value))}
-								class="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
-							/>
-						</div>
-
-						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Max Height: {$readerSettings.epub.maxBlockSize}px</div>
-							<input
-								type="range"
-								min="400"
-								max="2000"
-								step="40"
-								value={$readerSettings.epub.maxBlockSize}
-								oninput={(e) => updateEpubSetting('maxBlockSize', parseInt(e.currentTarget.value))}
-								class="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
+								min="50"
+								max="150"
+								value={$readerSettings.epub.brightness}
+								oninput={(e) => updateEpubSetting('brightness', parseInt(e.currentTarget.value))}
+								class="reader-range-input w-full"
 							/>
 						</div>
 					</div>
-					<label for="epub-auto-hide-controls" class="mt-4 settings-toggle-row">
+
+					<div class="mt-4 space-y-3 border-t border-[var(--color-surface-border)] pt-4">
+						<label for="settings-epub-show-images" class="settings-toggle-row">
+							<span class="text-sm font-medium text-[var(--color-surface-text)]">Show Images</span>
+							<input type="checkbox" id="settings-epub-show-images" checked={$readerSettings.epub.showImages !== false} onchange={(e) => updateEpubSetting('showImages', e.currentTarget.checked)} class="settings-switch" />
+						</label>
+						{#if $readerSettings.epub.showImages !== false}
+							<div class="settings-field-grid border-l-2 border-[var(--color-surface-border)] pl-4">
+								<div>
+									<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Image Size</div>
+									<ChoiceChips
+										label="eBook image size"
+										columns={3}
+										value={$readerSettings.epub.imageSize || 'fit-width'}
+										options={[
+											{ id: 'fit-width', name: 'Width' },
+											{ id: 'fit-page', name: 'Page' },
+											{ id: 'actual-size', name: 'Actual' }
+										]}
+										onchange={(value) => updateEpubSetting('imageSize', value)}
+									/>
+								</div>
+								<div>
+									<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Image Filter</div>
+									<ChoiceChips
+										label="eBook image filter"
+										columns={2}
+										value={$readerSettings.epub.imageGrayscale ? 'grayscale' : 'color'}
+										options={[{ id: 'color', name: 'Color' }, { id: 'grayscale', name: 'Grayscale' }]}
+										onchange={(value) => updateEpubSetting('imageGrayscale', value === 'grayscale')}
+									/>
+								</div>
+							</div>
+						{/if}
+					</div>
+				</div>
+
+				<!-- Controls -->
+				<div class="divide-y divide-[var(--color-surface-border)] pt-2">
+					<label for="hyphenate" class="flex items-center justify-between gap-4 py-3">
+						<span class="text-sm font-medium text-[var(--color-surface-text)]">Enable Hyphenation</span>
+						<input type="checkbox" id="hyphenate" checked={$readerSettings.epub.hyphenate} onchange={(e) => updateEpubSetting('hyphenate', e.currentTarget.checked)} class="settings-switch" />
+					</label>
+					<label for="epub-auto-hide-controls" class="flex items-center justify-between gap-4 py-3">
 						<span class="text-sm font-medium text-[var(--color-surface-text)]">Auto-hide Controls</span>
 						<input type="checkbox" id="epub-auto-hide-controls" checked={$readerSettings.epub.autoHideControls} onchange={(e) => updateEpubSetting('autoHideControls', e.currentTarget.checked)} class="settings-switch" />
+					</label>
+					<label for="epub-standard-fullscreen" class="flex items-center justify-between gap-4 pt-3">
+						<span class="text-sm font-medium text-[var(--color-surface-text)]">Use Browser Fullscreen</span>
+						<input type="checkbox" id="epub-standard-fullscreen" checked={$readerSettings.epub.useStandardFullscreen} onchange={(e) => updateEpubSetting('useStandardFullscreen', e.currentTarget.checked)} class="settings-switch" />
 					</label>
 				</div>
 			</div>
@@ -590,63 +690,106 @@
 
 						<div>
 							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Background Color</div>
-							<div class="flex items-center space-x-2">
+							<div class="flex flex-wrap items-center gap-2">
+								{#each cbxBackgroundPresets as preset}
+									<button
+										type="button"
+										onclick={() => updateCbxSetting('backgroundColor', preset.color)}
+										title={preset.label}
+										aria-label={`${preset.label} background`}
+										class="flex h-8 w-8 items-center justify-center rounded-lg border p-0.5 transition-colors {$readerSettings.cbx.backgroundColor.toLowerCase() === preset.color ? 'border-[var(--color-primary-500)] ring-2 ring-[var(--color-primary-500)]/30' : 'border-[var(--color-surface-border)] hover:border-[var(--color-primary-400)]'}"
+									>
+										<span class="h-full w-full rounded-[5px] border border-white/15" style="background-color: {preset.color};"></span>
+									</button>
+								{/each}
 								<input
 									type="color"
 									value={$readerSettings.cbx.backgroundColor}
 									oninput={(e) => updateCbxSetting('backgroundColor', e.currentTarget.value)}
-									class="h-10 w-10 cursor-pointer rounded"
+									aria-label="Pick comic background color"
+									class="h-8 w-8 cursor-pointer rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-0.5"
 								/>
-								<span class="font-mono text-sm text-[var(--color-surface-text)]">{$readerSettings.cbx.backgroundColor}</span>
+								<input
+									type="text"
+									value={$readerSettings.cbx.backgroundColor}
+									oninput={(e) => updateCbxSetting('backgroundColor', e.currentTarget.value)}
+									aria-label="Comic background hex color"
+									class="w-28 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1.5 font-mono text-xs text-[var(--color-surface-text)] focus:border-[var(--color-primary-500)] focus:outline-none"
+								/>
 							</div>
 						</div>
 
 						{#if $readerSettings.cbx.scrollMode === 'long-strip' || $readerSettings.cbx.scrollMode === 'infinite'}
 							<div>
-								<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">
-									Strip Max Width: {$readerSettings.cbx.stripMaxWidthPercent}%
+								<div class="mb-2 flex items-center justify-between gap-2">
+									<label for="settings-cbx-strip-width" class="text-sm font-medium text-[var(--color-surface-text)]">Strip Max Width</label>
+									<div class="flex items-center gap-2">
+										{#if $readerSettings.cbx.stripMaxWidthPercent !== 100}
+											<button type="button" class="reader-section-action" onclick={() => updateCbxSetting('stripMaxWidthPercent', 100)}>Reset</button>
+										{/if}
+										<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.cbx.stripMaxWidthPercent}%</span>
+									</div>
 								</div>
 								<input
+									id="settings-cbx-strip-width"
 									type="range"
 									min="50"
-									max="100"
+									max="150"
 									value={$readerSettings.cbx.stripMaxWidthPercent}
 									oninput={(e) => updateCbxSetting('stripMaxWidthPercent', parseInt(e.currentTarget.value))}
-									class="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
+									class="reader-range-input w-full"
 								/>
-								<div class="mt-1 flex justify-between text-xs text-[var(--color-surface-text-muted)]">
-									<span>50%</span>
-									<span>100%</span>
-								</div>
 							</div>
 						{/if}
 					</div>
 				</div>
 
 				<div class="py-5">
-					<h3 class="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Image Adjustments</h3>
+					<div class="mb-4 flex items-center justify-between gap-2">
+						<h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Image Adjustments</h3>
+						{#if $readerSettings.cbx.vibrance !== 100 || $readerSettings.cbx.saturation !== 100 || $readerSettings.cbx.grayscale || $readerSettings.cbx.invertColors}
+							<button
+								type="button"
+								class="reader-section-action"
+								onclick={() => {
+									readerSettings.updateCbx({ vibrance: 100, saturation: 100, grayscale: false, invertColors: false });
+									markAutoSaved();
+								}}
+							>
+								Reset
+							</button>
+						{/if}
+					</div>
 					<div class="settings-field-grid">
 						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Brightness: {$readerSettings.cbx.vibrance}%</div>
+							<div class="mb-2 flex items-center justify-between gap-2">
+								<label for="settings-cbx-brightness" class="text-sm font-medium text-[var(--color-surface-text)]">Brightness</label>
+								<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.cbx.vibrance}%</span>
+							</div>
 							<input
+								id="settings-cbx-brightness"
 								type="range"
 								min="0"
 								max="200"
 								value={$readerSettings.cbx.vibrance}
 								oninput={(e) => updateCbxSetting('vibrance', parseInt(e.currentTarget.value))}
-								class="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
+								class="reader-range-input w-full"
 							/>
 						</div>
 
 						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Saturation: {$readerSettings.cbx.saturation}%</div>
+							<div class="mb-2 flex items-center justify-between gap-2">
+								<label for="settings-cbx-saturation" class="text-sm font-medium text-[var(--color-surface-text)]">Saturation</label>
+								<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.cbx.saturation}%</span>
+							</div>
 							<input
+								id="settings-cbx-saturation"
 								type="range"
 								min="0"
 								max="200"
 								value={$readerSettings.cbx.saturation}
 								oninput={(e) => updateCbxSetting('saturation', parseInt(e.currentTarget.value))}
-								class="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
+								class="reader-range-input w-full"
 							/>
 						</div>
 					</div>
@@ -697,37 +840,102 @@
 					<h3 class="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Reading Pace</h3>
 					<div class="settings-field-grid">
 						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Words Per Minute</div>
-							<div class="flex items-center space-x-2">
+							<div class="mb-2 flex items-center justify-between gap-2">
+								<label for="settings-speed-wpm" class="text-sm font-medium text-[var(--color-surface-text)]">Words Per Minute</label>
+								<span class="font-mono text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.speedReader.wpm} WPM</span>
+							</div>
+							<div class="reader-range-row">
 								<button
 									type="button"
-									onclick={() => updateSpeedReaderSetting('wpm', Math.max(100, $readerSettings.speedReader.wpm - 25))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
+									onclick={() => updateSpeedReaderSetting('wpm', Math.max(100, $readerSettings.speedReader.wpm - 10))}
+									class="reader-step-btn"
+									aria-label="Decrease speed"
 								>−</button>
-								<span class="w-16 text-center font-mono text-[var(--color-surface-text)]">{$readerSettings.speedReader.wpm}</span>
+								<input
+									id="settings-speed-wpm"
+									type="range"
+									min="100"
+									max="1000"
+									step="10"
+									value={$readerSettings.speedReader.wpm}
+									oninput={(e) => updateSpeedReaderSetting('wpm', parseInt(e.currentTarget.value))}
+									class="reader-range-input"
+								/>
 								<button
 									type="button"
-									onclick={() => updateSpeedReaderSetting('wpm', Math.min(1200, $readerSettings.speedReader.wpm + 25))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
+									onclick={() => updateSpeedReaderSetting('wpm', Math.min(1000, $readerSettings.speedReader.wpm + 10))}
+									class="reader-step-btn"
+									aria-label="Increase speed"
 								>+</button>
 							</div>
 						</div>
 
 						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Sentence Pause</div>
-							<div class="flex items-center space-x-2">
+							<div class="mb-2 flex items-center justify-between gap-2">
+								<label for="settings-speed-word-size" class="text-sm font-medium text-[var(--color-surface-text)]">Word Size</label>
+								<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.speedReader.wordSize}px</span>
+							</div>
+							<div class="reader-range-row">
 								<button
 									type="button"
-									onclick={() => updateSpeedReaderSetting('sentencePause', Math.max(100, $readerSettings.speedReader.sentencePause - 50))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
+									onclick={() => updateSpeedReaderSetting('wordSize', Math.max(24, $readerSettings.speedReader.wordSize - 4))}
+									class="reader-step-btn"
+									aria-label="Decrease word size"
 								>−</button>
-								<span class="w-16 text-center tabular-nums text-[var(--color-surface-text)]">{$readerSettings.speedReader.sentencePause}ms</span>
+								<input
+									id="settings-speed-word-size"
+									type="range"
+									min="24"
+									max="144"
+									step="4"
+									value={$readerSettings.speedReader.wordSize}
+									oninput={(e) => updateSpeedReaderSetting('wordSize', parseInt(e.currentTarget.value))}
+									class="reader-range-input"
+								/>
 								<button
 									type="button"
-									onclick={() => updateSpeedReaderSetting('sentencePause', Math.min(500, $readerSettings.speedReader.sentencePause + 50))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
+									onclick={() => updateSpeedReaderSetting('wordSize', Math.min(144, $readerSettings.speedReader.wordSize + 4))}
+									class="reader-step-btn"
+									aria-label="Increase word size"
 								>+</button>
 							</div>
+						</div>
+					</div>
+
+					<div class="mt-4 divide-y divide-[var(--color-surface-border)] border-t border-[var(--color-surface-border)]">
+						<label for="settings-speed-word-count" class="flex items-center justify-between gap-4 py-3">
+							<span>
+								<span class="block text-sm font-medium text-[var(--color-surface-text)]">Show Word Count</span>
+								<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Show current and total words beside the progress bar.</span>
+							</span>
+							<input type="checkbox" id="settings-speed-word-count" checked={$readerSettings.speedReader.showWordCount} onchange={(e) => updateSpeedReaderSetting('showWordCount', e.currentTarget.checked)} class="settings-switch" />
+						</label>
+						<div class="pt-3">
+							<label for="settings-speed-auto-pause" class="flex items-center justify-between gap-4">
+								<span>
+									<span class="block text-sm font-medium text-[var(--color-surface-text)]">Auto Sentence Pause</span>
+									<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Calculate pause duration automatically from WPM.</span>
+								</span>
+								<input type="checkbox" id="settings-speed-auto-pause" checked={$readerSettings.speedReader.autoSentencePause} onchange={(e) => updateSpeedReaderSetting('autoSentencePause', e.currentTarget.checked)} class="settings-switch" />
+							</label>
+							{#if !$readerSettings.speedReader.autoSentencePause}
+								<div class="mt-3 max-w-md border-l-2 border-[var(--color-surface-border)] pl-4">
+									<div class="mb-2 flex items-center justify-between gap-2">
+										<label for="settings-speed-sentence-pause" class="text-sm font-medium text-[var(--color-surface-text)]">Sentence Pause</label>
+										<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.speedReader.sentencePause}ms</span>
+									</div>
+									<input
+										id="settings-speed-sentence-pause"
+										type="range"
+										min="50"
+										max="1000"
+										step="50"
+										value={$readerSettings.speedReader.sentencePause}
+										oninput={(e) => updateSpeedReaderSetting('sentencePause', parseInt(e.currentTarget.value))}
+										class="reader-range-input w-full"
+									/>
+								</div>
+							{/if}
 						</div>
 					</div>
 				</div>
@@ -735,94 +943,180 @@
 				<div class="py-5">
 					<h3 class="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Typography</h3>
 					<div class="settings-field-grid">
-						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Word Size</div>
-							<div class="flex items-center space-x-2">
-								<button
-									type="button"
-									onclick={() => updateSpeedReaderSetting('wordSize', Math.max(24, $readerSettings.speedReader.wordSize - 4))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
-								>−</button>
-								<span class="w-12 text-center tabular-nums text-[var(--color-surface-text)]">{$readerSettings.speedReader.wordSize}px</span>
-								<button
-									type="button"
-									onclick={() => updateSpeedReaderSetting('wordSize', Math.min(72, $readerSettings.speedReader.wordSize + 4))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
-								>+</button>
-							</div>
+						<div class="min-w-0">
+							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Font Family</div>
+							<ChoiceChips
+								label="Speed reader font family"
+								value={$readerSettings.speedReader.fontFamily}
+								options={fontFamilyChoices}
+								onchange={(value) => updateSpeedReaderSetting('fontFamily', value)}
+							/>
+						</div>
+
+						<div class="min-w-0">
+							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Font Thickness</div>
+							<ChoiceChips
+								label="Speed reader font thickness"
+								columns={2}
+								value={String($readerSettings.speedReader.fontWeight)}
+								options={fontWeightChoices}
+								onchange={(value) => updateSpeedReaderSetting('fontWeight', Number(value))}
+							/>
 						</div>
 
 						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Font Thickness</div>
-							<select
-								value={$readerSettings.speedReader.fontWeight}
-								onchange={(e) => updateSpeedReaderSetting('fontWeight', parseInt(e.currentTarget.value))}
-								class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-							>
-								{#each fontWeightOptions as option}
-									<option value={option.value}>{option.label}</option>
-								{/each}
-							</select>
+							<div class="mb-2 flex items-center justify-between gap-2">
+								<label for="settings-speed-letter-spacing" class="text-sm font-medium text-[var(--color-surface-text)]">Letter Spacing</label>
+								<div class="flex items-center gap-2">
+									{#if $readerSettings.speedReader.letterSpacing !== 0}
+										<button type="button" class="reader-section-action" onclick={() => updateSpeedReaderSetting('letterSpacing', 0)}>Reset</button>
+									{/if}
+									<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.speedReader.letterSpacing}px</span>
+								</div>
+							</div>
+							<input
+								id="settings-speed-letter-spacing"
+								type="range"
+								min="-2"
+								max="10"
+								step="0.5"
+								value={$readerSettings.speedReader.letterSpacing}
+								oninput={(e) => updateSpeedReaderSetting('letterSpacing', parseFloat(e.currentTarget.value))}
+								class="reader-range-input w-full"
+							/>
 						</div>
 					</div>
 				</div>
 
-				<div class="pt-5">
-					<h3 class="mb-4 text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Focus Cues</h3>
-					<div class="settings-field-grid">
-						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Focal Point</div>
-							<div class="flex items-center space-x-2">
-								<button
-									type="button"
-									onclick={() => updateSpeedReaderSetting('focalPoint', Math.max(0.2, Number(($readerSettings.speedReader.focalPoint - 0.02).toFixed(2))))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
-								>−</button>
-								<span class="w-12 text-center tabular-nums text-[var(--color-surface-text)]">{($readerSettings.speedReader.focalPoint * 100).toFixed(0)}%</span>
-								<button
-									type="button"
-									onclick={() => updateSpeedReaderSetting('focalPoint', Math.min(0.6, Number(($readerSettings.speedReader.focalPoint + 0.02).toFixed(2))))}
-									class="flex h-8 w-8 items-center justify-center rounded border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] text-[var(--color-surface-text)] hover:bg-[var(--color-surface-overlay)]"
-								>+</button>
-							</div>
-						</div>
+				<div class="space-y-4 pt-5">
+					<h3 class="text-xs font-semibold uppercase tracking-wider text-[var(--color-surface-text-muted)]">Focus Cues</h3>
 
-						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Focus Indicator</div>
-							<select
-								value={$readerSettings.speedReader.focusIndicator}
-								onchange={(e) => updateSpeedReaderSetting('focusIndicator', e.currentTarget.value)}
-								class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]"
-							>
-								<option value="off">Off</option>
-								<option value="lines">Lines</option>
-								<option value="arrows">Arrows</option>
-							</select>
-						</div>
-
-						<div>
-							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Accent Color</div>
-							<div class="flex items-center space-x-3">
+					<div>
+						<label for="settings-speed-center-word" class="flex items-center justify-between gap-4">
+							<span>
+								<span class="block text-sm font-medium text-[var(--color-surface-text)]">Center Word</span>
+								<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Center the entire word instead of aligning to the focal character.</span>
+							</span>
+							<input type="checkbox" id="settings-speed-center-word" checked={$readerSettings.speedReader.centerWord} onchange={(e) => updateSpeedReaderSetting('centerWord', e.currentTarget.checked)} class="settings-switch" />
+						</label>
+						{#if !$readerSettings.speedReader.centerWord}
+							<div class="mt-3 max-w-md border-l-2 border-[var(--color-surface-border)] pl-4">
+								<div class="mb-2 flex items-center justify-between gap-2">
+									<label for="settings-speed-focal-point" class="text-sm font-medium text-[var(--color-surface-text)]">Focal Point</label>
+									<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{($readerSettings.speedReader.focalPoint * 100).toFixed(0)}%</span>
+								</div>
 								<input
-									type="color"
-									value={$readerSettings.speedReader.accentColor}
-									onchange={(e) => updateSpeedReaderSetting('accentColor', e.currentTarget.value)}
-									class="h-10 w-10 cursor-pointer rounded"
+									id="settings-speed-focal-point"
+									type="range"
+									min="20"
+									max="80"
+									value={$readerSettings.speedReader.focalPoint * 100}
+									oninput={(e) => updateSpeedReaderSetting('focalPoint', parseInt(e.currentTarget.value) / 100)}
+									class="reader-range-input w-full"
 								/>
-								<span class="font-mono text-sm text-[var(--color-surface-text)]">{$readerSettings.speedReader.accentColor}</span>
 							</div>
-						</div>
+						{/if}
+					</div>
 
-						<label for="accent-enabled" class="settings-toggle-row">
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">Enable Accent Character</span>
+					<div class="border-t border-[var(--color-surface-border)] pt-4">
+						<label for="accent-enabled" class="flex items-center justify-between gap-4">
+							<span>
+								<span class="block text-sm font-medium text-[var(--color-surface-text)]">Highlight Focal Character</span>
+								<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Tint the anchor letter in each word.</span>
+							</span>
 							<input type="checkbox" id="accent-enabled" checked={$readerSettings.speedReader.accentEnabled} onchange={(e) => updateSpeedReaderSetting('accentEnabled', e.currentTarget.checked)} class="settings-switch" />
 						</label>
-
-						<label for="horizontal-bars" class="settings-toggle-row">
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">Show Horizontal Focus Lines</span>
-							<input type="checkbox" id="horizontal-bars" checked={$readerSettings.speedReader.horizontalBars} onchange={(e) => updateSpeedReaderSetting('horizontalBars', e.currentTarget.checked)} class="settings-switch" />
-						</label>
+						{#if $readerSettings.speedReader.accentEnabled}
+							<div class="mt-3 border-l-2 border-[var(--color-surface-border)] pl-4">
+								<div class="mb-2 text-xs font-medium text-[var(--color-surface-text-muted)]">Accent Color</div>
+								<div class="flex flex-wrap items-center gap-2">
+									{#each speedAccentPresets as preset}
+										<button
+											type="button"
+											onclick={() => updateSpeedReaderSetting('accentColor', preset.color)}
+											title={preset.label}
+											aria-label={`${preset.label} accent color`}
+											class="flex h-8 w-8 items-center justify-center rounded-lg border p-0.5 transition-colors {$readerSettings.speedReader.accentColor.toLowerCase() === preset.color ? 'border-[var(--color-primary-500)] ring-2 ring-[var(--color-primary-500)]/30' : 'border-[var(--color-surface-border)] hover:border-[var(--color-primary-400)]'}"
+										>
+											<span class="h-full w-full rounded-[5px]" style="background-color: {preset.color};"></span>
+										</button>
+									{/each}
+									<input
+										type="color"
+										value={$readerSettings.speedReader.accentColor}
+										oninput={(e) => updateSpeedReaderSetting('accentColor', e.currentTarget.value)}
+										aria-label="Pick focal accent color"
+										class="h-8 w-8 cursor-pointer rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] p-0.5"
+									/>
+									<input
+										type="text"
+										value={$readerSettings.speedReader.accentColor}
+										oninput={(e) => updateSpeedReaderSetting('accentColor', e.currentTarget.value)}
+										aria-label="Focal accent hex color"
+										class="w-28 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-2.5 py-1.5 font-mono text-xs text-[var(--color-surface-text)] focus:border-[var(--color-primary-500)] focus:outline-none"
+									/>
+								</div>
+							</div>
+						{/if}
 					</div>
+
+					<div class="border-t border-[var(--color-surface-border)] pt-4">
+						<div class="max-w-md">
+							<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Focus Indicator</div>
+							<ChoiceChips
+								label="Focus indicator"
+								columns={3}
+								value={$readerSettings.speedReader.focusIndicator}
+								options={[
+									{ id: 'off', name: 'Off' },
+									{ id: 'lines', name: 'Lines' },
+									{ id: 'arrows', name: 'Arrows' }
+								]}
+								onchange={(value) => updateSpeedReaderSetting('focusIndicator', value)}
+							/>
+						</div>
+						{#if $readerSettings.speedReader.focusIndicator !== 'off'}
+							<div class="settings-field-grid mt-3 border-l-2 border-[var(--color-surface-border)] pl-4">
+								<div>
+									<div class="mb-2 flex items-center justify-between gap-2">
+										<label for="settings-speed-focus-distance" class="text-sm font-medium text-[var(--color-surface-text)]">Focus Distance</label>
+										<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.speedReader.focusIndicatorDistance}px</span>
+									</div>
+									<input
+										id="settings-speed-focus-distance"
+										type="range"
+										min="5"
+										max="200"
+										step="5"
+										value={$readerSettings.speedReader.focusIndicatorDistance}
+										oninput={(e) => updateSpeedReaderSetting('focusIndicatorDistance', parseInt(e.currentTarget.value))}
+										class="reader-range-input w-full"
+									/>
+								</div>
+								<div>
+									<div class="mb-2 flex items-center justify-between gap-2">
+										<label for="settings-speed-indicator-length" class="text-sm font-medium text-[var(--color-surface-text)]">Indicator Length</label>
+										<span class="text-sm tabular-nums text-[var(--color-surface-text-muted)]">{$readerSettings.speedReader.focusIndicatorLength}px</span>
+									</div>
+									<input
+										id="settings-speed-indicator-length"
+										type="range"
+										min="2"
+										max="80"
+										step="2"
+										value={$readerSettings.speedReader.focusIndicatorLength}
+										oninput={(e) => updateSpeedReaderSetting('focusIndicatorLength', parseInt(e.currentTarget.value))}
+										class="reader-range-input w-full"
+									/>
+								</div>
+							</div>
+						{/if}
+					</div>
+
+					<label for="horizontal-bars" class="flex items-center justify-between gap-4 border-t border-[var(--color-surface-border)] pt-4">
+						<span class="text-sm font-medium text-[var(--color-surface-text)]">Show Horizontal Focus Lines</span>
+						<input type="checkbox" id="horizontal-bars" checked={$readerSettings.speedReader.horizontalBars} onchange={(e) => updateSpeedReaderSetting('horizontalBars', e.currentTarget.checked)} class="settings-switch" />
+					</label>
 				</div>
 			</div>
 		</div>
@@ -872,16 +1166,24 @@
 
 					<div>
 						<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Skip Backward</div>
-						<select value={String($readerSettings.audio.skipBackward)} onchange={(e) => updateAudioSetting('skipBackward', Number(e.currentTarget.value))} class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]">
-							{#each skipIntervalOptions as option}<option value={option.value}>{option.label}</option>{/each}
-						</select>
+						<ChoiceChips
+							label="Skip backward interval"
+							columns={4}
+							value={String($readerSettings.audio.skipBackward)}
+							options={skipIntervalChoices}
+							onchange={(value) => updateAudioSetting('skipBackward', Number(value))}
+						/>
 					</div>
 
 					<div>
 						<div class="mb-2 block text-sm font-medium text-[var(--color-surface-text)]">Skip Forward</div>
-						<select value={String($readerSettings.audio.skipForward)} onchange={(e) => updateAudioSetting('skipForward', Number(e.currentTarget.value))} class="w-full rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-2 text-[var(--color-surface-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary-500)]">
-							{#each skipIntervalOptions as option}<option value={option.value}>{option.label}</option>{/each}
-						</select>
+						<ChoiceChips
+							label="Skip forward interval"
+							columns={4}
+							value={String($readerSettings.audio.skipForward)}
+							options={skipIntervalChoices}
+							onchange={(value) => updateAudioSetting('skipForward', Number(value))}
+						/>
 					</div>
 				</div>
 

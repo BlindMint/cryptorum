@@ -55,6 +55,13 @@
 		name: f.name,
 		style: `font-family: ${f.family};`
 	}));
+	const speedAccentPresets = [
+		{ color: '#ef4444', label: 'Red' },
+		{ color: '#f97316', label: 'Orange' },
+		{ color: '#eab308', label: 'Amber' },
+		{ color: '#22c55e', label: 'Green' },
+		{ color: '#38bdf8', label: 'Sky' }
+	] as const;
 	let controlsTimeout: ReturnType<typeof setTimeout> | null = null;
 	let containerEl: HTMLDivElement;
 	let settingsPanelRef: HTMLElement | null = $state(null);
@@ -1530,6 +1537,20 @@
 								<div class="reader-section-header">
 									<label class="reader-section-title" for="speed-accent-hex">Accent Color</label>
 								</div>
+								<div class="speed-preset-row">
+									{#each speedAccentPresets as preset}
+										<button
+											type="button"
+											class="speed-preset-btn"
+											class:active={settings.accentColor.toLowerCase() === preset.color}
+											title={preset.label}
+											aria-label={`${preset.label} accent color`}
+											onclick={() => updateSetting('accentColor', preset.color)}
+										>
+											<span class="speed-preset-dot" style="background-color: {preset.color};"></span>
+										</button>
+									{/each}
+								</div>
 								<div class="speed-color-row">
 									<input
 										type="color"
@@ -1762,6 +1783,41 @@
 
 	.speed-guide-switch {
 		margin-top: 10px;
+	}
+
+	.speed-preset-row {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.speed-preset-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 28px;
+		height: 28px;
+		padding: 3px;
+		border: 1.5px solid var(--color-surface-border);
+		border-radius: 7px;
+		background: transparent;
+		cursor: pointer;
+		transition: border-color 140ms ease;
+	}
+
+	.speed-preset-btn:hover {
+		border-color: var(--color-primary-400);
+	}
+
+	.speed-preset-btn.active {
+		border-color: var(--color-primary-500);
+		box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary-500) 28%, transparent);
+	}
+
+	.speed-preset-dot {
+		width: 100%;
+		height: 100%;
+		border-radius: 4px;
 	}
 
 	.speed-color-row {

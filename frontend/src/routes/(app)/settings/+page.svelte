@@ -899,43 +899,45 @@
 										/>
 									</label>
 								</div>
-								<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-									<div>
-										<div class="mb-2 text-sm font-medium text-[var(--color-surface-text)]">Aspect Ratio Threshold</div>
-										<div class="flex items-center gap-3">
-											<input
-												type="range"
-												min="1.25"
-												max="5"
-												step="0.05"
-												value={bookCoverSettings.aspect_ratio_threshold}
-												oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
-												class="h-2 flex-1 cursor-pointer appearance-none rounded-lg bg-[var(--color-surface-700)]"
-											/>
-											<input
-												type="number"
-												min="1.25"
-												max="5"
-												step="0.05"
-												value={bookCoverSettings.aspect_ratio_threshold}
-												oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
-												class="w-24 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-1.5 font-mono text-sm text-[var(--color-surface-text)]"
-											/>
+								{#if bookCoverSettings.vertical_cropping || bookCoverSettings.horizontal_cropping}
+									<div class="grid grid-cols-1 gap-4 border-l-2 border-[var(--color-surface-border)] pl-4 md:grid-cols-2">
+										<div>
+											<div class="mb-2 text-sm font-medium text-[var(--color-surface-text)]">Aspect Ratio Threshold</div>
+											<div class="flex items-center gap-3">
+												<input
+													type="range"
+													min="1.25"
+													max="5"
+													step="0.05"
+													value={bookCoverSettings.aspect_ratio_threshold}
+													oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
+													class="reader-range-input flex-1"
+												/>
+												<input
+													type="number"
+													min="1.25"
+													max="5"
+													step="0.05"
+													value={bookCoverSettings.aspect_ratio_threshold}
+													oninput={(e) => updateBookCoverSetting('aspect_ratio_threshold', parseFloat(e.currentTarget.value))}
+													class="w-24 rounded-lg border border-[var(--color-surface-border)] bg-[var(--color-surface-base)] px-3 py-1.5 font-mono text-sm text-[var(--color-surface-text)]"
+												/>
+											</div>
 										</div>
+										<label class="settings-toggle-row settings-toggle-row-description">
+											<span>
+												<span class="block text-sm font-medium text-[var(--color-surface-text)]">Smart Cropping</span>
+												<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Skip uniform margins when cropping</span>
+											</span>
+											<input
+												type="checkbox"
+												checked={bookCoverSettings.smart_cropping}
+												onchange={(e) => updateBookCoverSetting('smart_cropping', e.currentTarget.checked)}
+												class="settings-switch"
+											/>
+										</label>
 									</div>
-									<label class="settings-toggle-row settings-toggle-row-description">
-										<span>
-											<span class="block text-sm font-medium text-[var(--color-surface-text)]">Smart Cropping</span>
-											<span class="mt-0.5 block text-xs text-[var(--color-surface-text-muted)]">Skip uniform margins when cropping</span>
-										</span>
-										<input
-											type="checkbox"
-											checked={bookCoverSettings.smart_cropping}
-											onchange={(e) => updateBookCoverSetting('smart_cropping', e.currentTarget.checked)}
-											class="settings-switch"
-										/>
-									</label>
-								</div>
+								{/if}
 							</div>
 						{/if}
 					</div>
