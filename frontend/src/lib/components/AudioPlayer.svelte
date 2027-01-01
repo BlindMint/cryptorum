@@ -7,6 +7,7 @@
 	import { bulkActionBarHeight } from '$lib/stores/bulkActionBar';
 	import { readerBottomBarHeight } from '$lib/stores/readerBottomBar';
 	import { getCoverThumbUrl } from '$lib/utils/covers';
+	import { formatProgressLabel } from '$lib/utils/cover-progress';
 
 	let { readerMode = false } = $props<{ readerMode?: boolean }>();
 	let speedButtonElement = $state<HTMLButtonElement>();
@@ -252,7 +253,7 @@
 			>
 				<svg class="music-note h-5 w-5 text-[var(--color-primary-400)]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h5V3h-7Z"/></svg>
 				<span class="text-[9px] font-bold uppercase tracking-wide text-[var(--color-surface-text-muted)] [writing-mode:vertical-rl]">Audio</span>
-				<span class="text-[10px] font-semibold">{Math.round(progressPercent)}%</span>
+				<span class="text-[10px] font-semibold tabular-nums">{formatProgressLabel(progressPercent)}</span>
 			</button>
 		{:else}
 			<div class="audio-player-bottom fixed left-1/2 z-[10000] flex w-[min(94vw,42rem)] -translate-x-1/2 items-center gap-2 rounded-xl border border-[var(--color-surface-border)] bg-[var(--color-surface-overlay)] p-2 shadow-2xl backdrop-blur sm:gap-3" style:bottom={`calc(0.75rem + ${bottomBarHeight}px)`}>
@@ -277,7 +278,7 @@
 						>
 							<div class="minimized-audio-progress-fill" style:width={`${progressPercent}%`}></div>
 						</div>
-						<span class="w-8 flex-none text-right text-[10px] font-semibold tabular-nums text-[var(--color-primary-300)] sm:text-xs">{Math.round(progressPercent)}%</span>
+						<span class="w-11 flex-none text-right text-[10px] font-semibold tabular-nums text-[var(--color-primary-300)] sm:text-xs">{formatProgressLabel(progressPercent)}</span>
 					</div>
 				</div>
 				<button type="button" class="rounded-md p-2 text-[var(--color-surface-text-muted)] hover:text-[var(--color-surface-text)]" aria-label="Expand player" onclick={() => audioPlayer.expand()}>

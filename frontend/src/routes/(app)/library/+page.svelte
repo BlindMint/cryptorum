@@ -6,7 +6,7 @@
 	import { confirmBulkAction } from '$lib/utils/bulk-confirm';
 	import { createDebouncedSearchInput } from '$lib/utils/debounced-search-input';
 	import { getCoverThumbUrl, getLibraryCoverThumbSize } from '$lib/utils/covers';
-	import { bookHasCoverProgress, bookHasCoverProgressChip } from '$lib/utils/cover-progress';
+	import { bookHasCoverProgress, bookHasCoverProgressChip, formatProgressLabel } from '$lib/utils/cover-progress';
 	import { getBookReaderHref } from '$lib/utils/book-formats';
 	import { DEFAULT_GRID_SCALE, getResponsiveGridLayout, getResponsiveGridStyle, GRID_SCALE_STEP, MAX_GRID_SCALE, MIN_GRID_SCALE } from '$lib/utils/responsive-grid';
 	import {
@@ -1943,7 +1943,7 @@
 										<div class="w-full bg-[var(--color-surface-700)] rounded-full h-1.5 mb-1">
 											<div class="bg-[var(--color-primary-500)] h-1.5 rounded-full transition-all duration-300" style="width: {book.percent}%"></div>
 										</div>
-										<p class="text-xs text-[var(--color-surface-text-muted)]">{Math.round(book.percent)}% complete</p>
+										<p class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{formatProgressLabel(book.percent)} complete</p>
 									{:else if book.status === 'finished'}
 										<p class="text-xs text-[var(--color-primary-500)]">Finished</p>
 									{/if}

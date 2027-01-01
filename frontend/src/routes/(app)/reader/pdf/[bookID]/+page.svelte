@@ -15,6 +15,7 @@
 	import type { PdfReaderSetting, PdfViewMode } from '$lib/stores/readerSettings';
 	import { normalizeBookFormat } from '$lib/utils/book-formats';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
+	import { formatProgressLabel } from '$lib/utils/cover-progress';
 	import { toggleReaderFullscreen } from '$lib/utils/fullscreen';
 	import EmbedPDFViewer from '$lib/components/EmbedPDFViewer.svelte';
 	import { shouldAdoptDocumentPageCount } from '$lib/components/embedpdf/restore';
@@ -108,7 +109,7 @@
 	);
 	const progressPreviewLabel = $derived(
 		progressPreviewPage !== null && numPages > 0
-			? `Page ${progressPreviewPage} / ${numPages} • ${Math.round(numPages > 1 ? ((progressPreviewPage - 1) / (numPages - 1)) * 100 : 100)}%`
+			? `Page ${progressPreviewPage} / ${numPages} • ${formatProgressLabel(numPages > 1 ? ((progressPreviewPage - 1) / (numPages - 1)) * 100 : 100)}`
 			: ''
 	);
 	const progressPreviewDetail = $derived(

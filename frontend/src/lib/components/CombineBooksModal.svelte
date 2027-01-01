@@ -8,6 +8,7 @@
 		type CombineBookSummary
 	} from '$lib/utils/combine-books';
 	import { getCoverThumbUrl } from '$lib/utils/covers';
+	import { formatProgressLabel } from '$lib/utils/cover-progress';
 
 	interface Props {
 		bookIds: number[];
@@ -88,7 +89,7 @@
 
 	function progressLabel(book: CombineBookSummary): string {
 		if (book.status === 'reading' || (book.percent || 0) > 0) {
-			return `${Math.round(book.percent || 0)}% ${isAudio ? 'played' : 'read'}`;
+			return `${formatProgressLabel(book.percent)} ${isAudio ? 'played' : 'read'}`;
 		}
 		if (book.status === 'finished') return 'Finished';
 		return isAudio ? 'Unplayed' : 'Unread';

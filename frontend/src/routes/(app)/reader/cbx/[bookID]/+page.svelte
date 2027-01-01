@@ -23,6 +23,7 @@
 	import ChoiceChips from '$lib/components/ChoiceChips.svelte';
 	import ReaderProgressTrack from '$lib/components/ReaderProgressTrack.svelte';
 	import { normalizeBookFormat } from '$lib/utils/book-formats';
+	import { formatProgressLabel } from '$lib/utils/cover-progress';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
 	import { toggleReaderFullscreen } from '$lib/utils/fullscreen';
 	import {
@@ -313,7 +314,7 @@
 	);
 	const progressPreviewLabel = $derived(
 		progressPreviewPage !== null && numPages > 0
-			? `Page ${progressPreviewPage} / ${numPages} • ${Math.round(numPages > 1 ? ((progressPreviewPage - 1) / (numPages - 1)) * 100 : 0)}%`
+			? `Page ${progressPreviewPage} / ${numPages} • ${formatProgressLabel(numPages > 1 ? ((progressPreviewPage - 1) / (numPages - 1)) * 100 : 0)}`
 			: ''
 	);
 	let lastWheelNavigationAt = 0;

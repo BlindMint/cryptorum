@@ -2,6 +2,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import BookCoverFrame from '$lib/components/BookCoverFrame.svelte';
 	import { getCoverThumbUrl } from '$lib/utils/covers';
+	import { formatProgressLabel } from '$lib/utils/cover-progress';
 
 	const PAGE_SIZE = 30;
 
@@ -313,7 +314,7 @@
 													<div class="h-1.5 flex-1 rounded-full bg-[var(--color-surface-base)]">
 														<div class="h-1.5 rounded-full bg-[var(--color-primary-500)]" style="width: {Math.min(100, item.percent)}%"></div>
 													</div>
-													<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{Math.round(item.percent)}%</span>
+													<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{formatProgressLabel(item.percent)}</span>
 												</div>
 											{/if}
 										</div>

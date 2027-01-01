@@ -10,6 +10,7 @@
 	import ThemedSelect from '$lib/components/ThemedSelect.svelte';
 	import { appActivity, getFormatColor } from '$lib/stores';
 	import { getBookReaderHref, getReaderRouteKind } from '$lib/utils/book-formats';
+	import { formatProgressLabel } from '$lib/utils/cover-progress';
 	import { getInlineMetadataEditUrl, startMetadataEditSession } from '$lib/utils/metadata-edit-session';
 	import { folderHref, parentFolder, folderEntryKey, selectedBookIds, coveringLibraries, formatFolderSize, type FolderRoot, type FolderLibrary, type FolderEntry, type FolderPage } from '$lib/utils/folders';
 
@@ -227,7 +228,7 @@
 							</div></div></td>
 							<td class="hidden max-w-48 p-3 align-top md:table-cell"><p class="break-words text-[var(--color-surface-text)]">{entry.catalog?.title || '—'}</p>{#if entry.catalog}<p class="mt-1 text-xs text-[var(--color-surface-text-muted)]">{entry.catalog.library_name}</p>{/if}</td>
 							<td class="hidden whitespace-nowrap p-3 align-top text-xs text-[var(--color-surface-text-muted)] sm:table-cell">{entry.kind === 'file' && !entry.unavailable ? formatFolderSize(entry.size) : '—'}<p class="mt-1">{entry.modified_at ? new Date(entry.modified_at * 1000).toLocaleDateString() : ''}</p></td>
-							<td class="p-3 align-top"><div class="flex flex-wrap items-center gap-2">{#if entry.kind === 'file'}<span class="text-xs text-[var(--color-surface-text-muted)]">{status(entry)}{entry.catalog?.status === 'reading' ? ` · ${Math.round(entry.catalog.percent)}%` : ''}</span>{/if}
+							<td class="p-3 align-top"><div class="flex flex-wrap items-center gap-2">{#if entry.kind === 'file'}<span class="text-xs tabular-nums text-[var(--color-surface-text-muted)]">{status(entry)}{entry.catalog?.status === 'reading' ? ` · ${formatProgressLabel(entry.catalog.percent)}` : ''}</span>{/if}
 								{#if canOpen(entry)}<a href={reader(entry)} class="accent-action rounded px-2 py-1 text-xs" aria-label={`Open ${entry.name}`}>Open</a>{/if}
 								{#if entry.catalog && !entry.unavailable}<button type="button" class="secondary rounded px-2 py-1 text-xs" aria-label={`Edit metadata for ${entry.name}`} onclick={() => edit([entry.catalog!.book_id])}>Edit</button>{/if}
 								{#if scope === 'all' || recursive}<a href={folderHref(entry.root_id, parentFolder(entry.path), view)} class="text-xs text-[var(--color-primary-400)] hover:underline" aria-label={`Reveal folder for ${entry.name}`}>Reveal folder</a>{/if}

@@ -12,7 +12,7 @@
 
 	let { href, percent, title = null, format = null, disabled = false }: Props = $props();
 
-	let rounded = $derived(formatCoverProgressPercent(percent));
+	let formatted = $derived(formatCoverProgressPercent(percent));
 	let ariaLabel = $derived(getProgressChipAriaLabel(title, percent, format));
 </script>
 
@@ -21,7 +21,7 @@
 		class="cover-progress-chip cover-progress-chip--disabled cover-badge-outline"
 		aria-hidden="true"
 	>
-		{rounded}%
+		{formatted}%
 	</span>
 {:else}
 	<a
@@ -30,7 +30,7 @@
 		aria-label={ariaLabel}
 		onclick={(event) => event.stopPropagation()}
 	>
-		{rounded}%
+		{formatted}%
 	</a>
 {/if}
 
@@ -51,6 +51,7 @@
 		color: #f8fafc;
 		font-size: 10px;
 		font-weight: 650;
+		font-variant-numeric: tabular-nums;
 		line-height: 1;
 		letter-spacing: 0.01em;
 		backdrop-filter: blur(6px);

@@ -1,12 +1,38 @@
 import { describe, expect, it } from 'vitest';
-import { bookHasCoverProgress, bookHasCoverProgressChip, formatCoverProgressPercent, getProgressChipAriaLabel } from './cover-progress';
+import {
+	bookHasCoverProgress,
+	bookHasCoverProgressChip,
+	formatCoverProgressPercent,
+	formatProgressLabel,
+	formatProgressPercent,
+	getProgressChipAriaLabel
+} from './cover-progress';
 
 describe('cover progress chips', () => {
-	it.each([0, 0.1, 1, 33.333])('lets started books resume at %s percent without inventing progress', percent => {
+	it.each([
+		[0, '0'],
+		[0.04, '0'],
+		[0.1, '0.1'],
+		[1, '1.0'],
+		[10, '10.0'],
+		[33.333, '33.3'],
+		[99.94, '99.9'],
+		[99.96, '100'],
+		[100, '100']
+	])('formats progress %s as %s%%', (percent, expected) => {
 		const book = { opened: true, status: 'reading', percent };
 		expect(bookHasCoverProgressChip(book)).toBe(true);
-		expect(formatCoverProgressPercent(percent)).toBe(Math.round(percent));
-		expect(getProgressChipAriaLabel('Comic', percent, 'cbz')).toBe(`Continue reading Comic, ${Math.round(percent)}%`);
+		expect(formatProgressPercent(percent)).toBe(expected);
+		expect(formatProgressLabel(percent)).toBe(`${expected}%`);
+		expect(formatCoverProgressPercent(percent)).toBe(expected);
+		expect(getProgressChipAriaLabel('Comic', percent, 'cbz')).toBe(`Continue reading Comic, ${expected}%`);
+	});
+	it('clamps out-of-range and invalid percentages', () => {
+		expect(formatProgressPercent(-12)).toBe('0');
+		expect(formatProgressPercent(145)).toBe('100');
+		expect(formatProgressPercent(null)).toBe('0');
+		expect(formatProgressPercent(undefined)).toBe('0');
+		expect(formatProgressPercent(Number.NaN)).toBe('0');
 	});
 	it('does not show a zero progress chip for unopened or reset books', () => {
 		expect(bookHasCoverProgressChip({ opened: false, status: 'unread', percent: 0 })).toBe(false);

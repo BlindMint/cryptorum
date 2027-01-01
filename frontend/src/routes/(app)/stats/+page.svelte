@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { browser } from '$app/environment';
+	import { formatProgressLabel } from '$lib/utils/cover-progress';
 
 	type StatsSection = 'library' | 'reading' | 'discover';
 
@@ -506,7 +507,7 @@
 	}
 
 	function formatPercent(value: number): string {
-		return `${Math.round(value || 0)}%`;
+		return formatProgressLabel(value);
 	}
 
 	function formatMinutes(value: number): string {

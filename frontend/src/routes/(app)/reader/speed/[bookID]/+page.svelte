@@ -14,6 +14,7 @@
 	import { trackReaderBottomBar, readerBottomBarHeight } from '$lib/stores/readerBottomBar';
 	import { normalizeBookFormat } from '$lib/utils/book-formats';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
+	import { formatProgressLabel } from '$lib/utils/cover-progress';
 	import { toggleReaderFullscreen } from '$lib/utils/fullscreen';
 	import {
 		isSentenceEnding,
@@ -839,7 +840,7 @@
 	}
 
 	function formatProgress(): string {
-		return `${Math.round(progressPercent())}%`;
+		return formatProgressLabel(progressPercent());
 	}
 
 	function formatWordProgress(): string {
@@ -1352,7 +1353,7 @@
 					<span>Start</span>
 					<span class="font-mono" style="color: color-mix(in srgb, {readerTheme.text} 80%, transparent);">
 						Word {wordPickerPending + 1} / {words.length}
-						({Math.round((wordPickerPending / Math.max(1, words.length - 1)) * 100)}%)
+						({formatProgressLabel((wordPickerPending / Math.max(1, words.length - 1)) * 100)})
 					</span>
 					<span>End</span>
 				</div>

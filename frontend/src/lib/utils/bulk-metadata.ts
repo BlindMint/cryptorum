@@ -1,4 +1,6 @@
 export const bulkFields = ['authors', 'publisher', 'language', 'series', 'series_number', 'status', 'rating', 'tags'] as const;
+import { formatProgressLabel } from '$lib/utils/cover-progress';
+
 export type BulkField = typeof bulkFields[number];
 export type BulkMode = 'keep' | 'add' | 'remove' | 'replace' | 'clear' | 'set' | 'fill-missing' | 'sequence' | 'modify';
 export interface BulkDraft { mode: BulkMode; text: string; values: string[]; rating: number; clear?: boolean; removeText?: string; }
@@ -74,7 +76,7 @@ export function bulkDraftError(drafts: BulkDrafts, start: number, increment: num
 	return '';
 }
 export function displayBulkValue(field: BulkField, state: BulkState): string {
-	if (field === 'status') return `${({ unread: 'Unread', reading: 'Currently Reading', finished: 'Already Read' })[state.status] || state.status} · ${Math.round(state.percent)}%`;
+	if (field === 'status') return `${({ unread: 'Unread', reading: 'Currently Reading', finished: 'Already Read' })[state.status] || state.status} · ${formatProgressLabel(state.percent)}`;
 	if (field === 'rating') return state.rating ? `${state.rating / 2} stars` : 'Not rated';
 	if (field === 'series_number') return state.series_number_display || (state.series_number ? String(state.series_number) : 'Not set');
 	const value = state[field];

@@ -29,7 +29,7 @@
 		stagePendingCoverFile,
 		stagePendingCoverReset
 	} from '$lib/utils/cover-upload';
-	import { bookHasCoverProgress, bookHasCoverProgressChip } from '$lib/utils/cover-progress';
+	import { bookHasCoverProgress, bookHasCoverProgressChip, formatProgressLabel } from '$lib/utils/cover-progress';
 	import {
 		getBookDetailContextUrl,
 		getInlineMetadataEditUrl,
@@ -1523,7 +1523,7 @@
 						<div class="mt-4">
 							<div class="flex items-center justify-between mb-2">
 								<span class="text-sm text-[var(--color-surface-text-muted)]">{isAudioItem ? 'Listening Progress' : 'Progress'}</span>
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">{Math.round(book.percent || 0)}%</span>
+							<span class="text-sm font-medium tabular-nums text-[var(--color-surface-text)]">{formatProgressLabel(book.percent)}</span>
 						</div>
 						<div class="w-full h-2 bg-[var(--color-surface-700)] rounded-full overflow-hidden">
 							<div
@@ -1536,7 +1536,7 @@
 					<div class="mt-3">
 						<div class="flex items-center justify-between mb-2">
 							<span class="text-sm text-[var(--color-surface-text-muted)]">Speed Reader</span>
-							<span class="text-sm font-medium text-[var(--color-surface-text)]">{Math.round(book.speed_reader_percent || 0)}%</span>
+							<span class="text-sm font-medium tabular-nums text-[var(--color-surface-text)]">{formatProgressLabel(book.speed_reader_percent)}</span>
 						</div>
 						<div class="w-full h-2 bg-[var(--color-surface-700)] rounded-full overflow-hidden">
 							<div

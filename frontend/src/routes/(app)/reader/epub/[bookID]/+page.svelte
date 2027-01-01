@@ -18,6 +18,7 @@
 	import { getPreferredTextFormat, getReaderRouteKind, normalizeBookFormat } from '$lib/utils/book-formats';
 	import { classifyContinuousLink, findContinuousAnchorTarget } from '$lib/utils/continuous-links';
 	import { getReaderDisplayTitle } from '$lib/utils/reader-title';
+	import { formatProgressLabel } from '$lib/utils/cover-progress';
 	import { toggleReaderFullscreen } from '$lib/utils/fullscreen';
 	import {
 		ReadingProgressController,
@@ -193,8 +194,8 @@
 	const progressPreviewLabel = $derived(
 		progressPreviewPercent !== null
 			? progressPreviewSection !== null && epubToc.length > 1
-				? `Section ${progressPreviewSection} / ${epubToc.length} • ${Math.round(progressPreviewPercent)}%`
-				: `${Math.round(progressPreviewPercent)}%`
+				? `Section ${progressPreviewSection} / ${epubToc.length} • ${formatProgressLabel(progressPreviewPercent)}`
+				: formatProgressLabel(progressPreviewPercent)
 			: ''
 	);
 	const PROGRESS_SAVE_DEBOUNCE_MS = 750;
@@ -1018,7 +1019,7 @@
 					bookmarks = bookmarks.filter((entry) => entry.id !== existing.id);
 				}
 			} else {
-				const pctLabel = `${Math.round(currentProgress)}%`;
+				const pctLabel = formatProgressLabel(currentProgress);
 				const label = currentChapter ? `${currentChapter} (${pctLabel})` : `Location ${pctLabel}`;
 				const res = await fetch(`/api/books/${book.id}/bookmarks`, {
 					method: 'POST',
@@ -2212,7 +2213,7 @@
 			<ReaderPageStepper
 				currentPage={Math.round(progress)}
 				totalPages={100}
-				labelOverride={`${Math.max(0, Math.min(100, Math.round(progress)))}%`}
+				labelOverride={formatProgressLabel(progress)}
 				disabled={!readerReady}
 				canPrev={canStepPrev}
 				canNext={canStepNext}
