@@ -439,3 +439,126 @@ func containsString(values []string, target string) bool {
 	}
 	return false
 }
+
+func TestParseFastJSONStringArrayEquivalence(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		wantFast  bool
+		wantError bool
+	}{
+		{name: "empty string", raw: "", wantFast: true},
+		{name: "empty array", raw: "[]", wantFast: true},
+		{name: "single ascii", raw: `["Dan Abnett"]`, wantFast: true},
+		{name: "multiple with commas", raw: `["History, Military", "Sci-Fi", "Warhammer 40,000"]`, wantFast: true},
+		{name: "unicode", raw: `["真的老狼 Zhen De Lao Lang", "©2004 Bruce R. Cordell"]`, wantFast: true},
+		{name: "escaped quote falls back", raw: `["He said \"Hi\"", "Plain"]`, wantFast: false},
+		{name: "unicode escape falls back", raw: `["Caf\u00e9"]`, wantFast: false},
+		{name: "trailing comma rejected", raw: `["A",]`, wantFast: false, wantError: true},
+		{name: "malformed json rejected", raw: `["unterminated`, wantFast: false, wantError: true},
+		{name: "non-string array rejected", raw: `[1, 2, 3]`, wantFast: false, wantError: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, usedFast := parseFastJSONStringArray(tc.raw)
+			if usedFast != tc.wantFast {
+				t.Fatalf("parseFastJSONStringArray(%q) usedFast = %v, want %v", tc.raw, usedFast, tc.wantFast)
+			}
+
+			got, err := parseMetadataStringArray(tc.raw)
+			if tc.wantError {
+				if err == nil {
+					t.Fatalf("parseMetadataStringArray(%q) expected error, got %#v", tc.raw, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseMetadataStringArray(%q) unexpected error: %v", tc.raw, err)
+			}
+
+			if tc.raw == "" {
+				if len(got) != 0 {
+					t.Fatalf("got %#v, want empty", got)
+				}
+				return
+			}
+			var want []string
+			if err := json.Unmarshal([]byte(tc.raw), &want); err != nil {
+				t.Fatalf("json.Unmarshal(%q): %v", tc.raw, err)
+			}
+			if len(got) != len(want) {
+				t.Fatalf("len(got) = %d (%#v), len(want) = %d (%#v)", len(got), got, len(want), want)
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("got[%d] = %q, want %q", i, got[i], want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestFilterOptionsCacheETagAndInvalidation(t *testing.T) {
+	setupFilterOptionsTestDB(t)
+
+	doReq := func(path, ifNoneMatch string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if ifNoneMatch != "" {
+			req.Header.Set("If-None-Match", ifNoneMatch)
+		}
+		getFilterOptionsHandler(rec, req.WithContext(authContextWithUser(req.Context(), &AppUser{ID: 1, IsAdmin: true})))
+		return rec
+	}
+
+	first := doReq("/api/filter-options?library_id=1", "")
+	if first.Code != http.StatusOK {
+		t.Fatalf("first status = %d, want 200", first.Code)
+	}
+	etag := first.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected non-empty ETag header")
+	}
+
+	// Repeat request with matching ETag returns 304 Not Modified directly from cache.
+	notModified := doReq("/api/filter-options?library_id=1", etag)
+	if notModified.Code != http.StatusNotModified {
+		t.Fatalf("conditional status = %d, want 304", notModified.Code)
+	}
+
+	// Mutate book metadata and bump revision (as metadata/scan handlers do).
+	mustExec(t, `UPDATE book_metadata SET authors = '["Renamed Author"]' WHERE book_id = 1`)
+	bumpFilterOptionsRevision()
+
+	refreshed := doReq("/api/filter-options?library_id=1", etag)
+	if refreshed.Code != http.StatusOK {
+		t.Fatalf("post-mutation status = %d, want 200", refreshed.Code)
+	}
+	newEtag := refreshed.Header().Get("ETag")
+	if newEtag == "" || newEtag == etag {
+		t.Fatalf("expected new ETag after invalidation, old=%q new=%q", etag, newEtag)
+	}
+	var payload map[string][]metadataOption
+	if err := json.NewDecoder(refreshed.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode refreshed payload: %v", err)
+	}
+	if !containsString(optionNames(payload["authors"]), "Renamed Author") {
+		t.Fatalf("expected Renamed Author after invalidation, got %#v", optionNames(payload["authors"]))
+	}
+
+	// Status-filtered requests bypass cache so reading progress updates reflect immediately.
+	statusBefore := doReq("/api/filter-options?library_id=1&status=reading", "")
+	if statusBefore.Header().Get("ETag") != "" {
+		t.Fatalf("expected status-filtered request to bypass ETag cache, got %q", statusBefore.Header().Get("ETag"))
+	}
+	mustExec(t, `UPDATE reading_progress SET status = 'reading' WHERE book_id = 3`)
+	statusAfter := doReq("/api/filter-options?library_id=1&status=reading", "")
+	var statusPayload map[string][]metadataOption
+	if err := json.NewDecoder(statusAfter.Body).Decode(&statusPayload); err != nil {
+		t.Fatalf("decode status payload: %v", err)
+	}
+	if !containsString(optionNames(statusPayload["authors"]), "Garden Writer") {
+		t.Fatalf("expected live reading status update without cache bump, got %#v", optionNames(statusPayload["authors"]))
+	}
+}

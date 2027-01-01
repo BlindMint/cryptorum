@@ -458,7 +458,11 @@ func applyBulkMetadataUpdate(bookID int64, ownerUserID int64, req bulkMetadataRe
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	bumpFilterOptionsRevision()
+	return nil
 }
 
 type sqlExecer interface {

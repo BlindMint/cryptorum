@@ -28,6 +28,12 @@
 	import DeleteBooksModal from '$lib/components/DeleteBooksModal.svelte';
 	import BulkAddToQueueButton from '$lib/components/BulkAddToQueueButton.svelte';
 	import { trackBulkActionBar } from '$lib/stores/bulkActionBar';
+	import {
+		fetchCachedFilterOptions,
+		getCachedFilterOptions,
+		invalidateFilterOptionsCache as invalidateSharedFilterOptionsCache,
+		prefetchFilterOptions
+	} from '$lib/stores/filterOptionsCache';
 	import { combineSelectionError } from '$lib/utils/combine-books';
 	import { selectionMayContainAudio } from '$lib/utils/bulk-audio-selection';
 
@@ -61,8 +67,6 @@
 		let filterOptionsSeq = 0;
 		let loadedFilterOptionsUrl = '';
 		let filterOptionsLoading = $state(false);
-		const FILTER_OPTIONS_CACHE_TTL_MS = 30000;
-		const filterOptionsCache = new Map<string, { fetchedAt: number; data: any }>();
 		let showSettingsMenu = $state(false);
 		let formatOnCover = $state(true);
 		let progressChipOnCover = $state(true);
@@ -503,7 +507,7 @@
 	}
 
 	function invalidateFilterOptionsCache() {
-		filterOptionsCache.clear();
+		invalidateSharedFilterOptionsCache();
 		loadedFilterOptionsUrl = '';
 	}
 
@@ -511,25 +515,22 @@
 		const url = buildFilterOptionsUrl();
 		if (!force && url === loadedFilterOptionsUrl) return;
 
-		if (!force) {
-			const cached = filterOptionsCache.get(url);
-			if (cached && Date.now() - cached.fetchedAt < FILTER_OPTIONS_CACHE_TTL_MS) {
-				applyFilterOptionsData(cached.data);
-				loadedFilterOptionsUrl = url;
-				return;
-			}
+		// Show cached options immediately so opening Filters or navigating back has 0ms flicker.
+		const cached = getCachedFilterOptions(url);
+		if (cached) {
+			applyFilterOptionsData(cached);
 		}
 
 		const seq = ++filterOptionsSeq;
 		filterOptionsController?.abort();
 		filterOptionsController = new AbortController();
-		filterOptionsLoading = true;
+		filterOptionsLoading = !cached;
 		try {
-			const res = await fetch(url, { signal: filterOptionsController.signal });
-			if (seq !== filterOptionsSeq || !res.ok) return;
-			const data = await res.json();
-			if (seq !== filterOptionsSeq) return;
-			filterOptionsCache.set(url, { fetchedAt: Date.now(), data });
+			const data = await fetchCachedFilterOptions(url, {
+				force,
+				signal: filterOptionsController.signal
+			});
+			if (seq !== filterOptionsSeq || !data) return;
 			applyFilterOptionsData(data);
 			loadedFilterOptionsUrl = url;
 		} catch (e) {
@@ -1717,6 +1718,8 @@
 
 					<button
 						onclick={() => showFilterPanel = !showFilterPanel}
+						onmouseenter={() => prefetchFilterOptions(buildFilterOptionsUrl())}
+						onfocus={() => prefetchFilterOptions(buildFilterOptionsUrl())}
 						aria-expanded={showFilterPanel}
 						class="toolbar-action relative col-start-4 row-start-1 inline-flex h-10 items-center rounded-lg border font-medium transition-colors {compactToolbar ? 'w-10 justify-center px-0' : 'px-3 sm:px-4'}"
 					>

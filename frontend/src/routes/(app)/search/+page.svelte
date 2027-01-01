@@ -27,6 +27,12 @@
 	import { combineSelectionError } from '$lib/utils/combine-books';
 	import BulkAddToQueueButton from '$lib/components/BulkAddToQueueButton.svelte';
 	import { trackBulkActionBar } from '$lib/stores/bulkActionBar';
+	import {
+		fetchCachedFilterOptions,
+		getCachedFilterOptions,
+		invalidateFilterOptionsCache,
+		prefetchFilterOptions
+	} from '$lib/stores/filterOptionsCache';
 	import { selectionMayContainAudio } from '$lib/utils/bulk-audio-selection';
 
 	type FilterMode = 'AND' | 'OR' | 'NOT';
@@ -270,7 +276,9 @@
 		} else {
 			libraryName = '';
 		}
-		void fetchFilterOptions();
+		if (showFilterPanel) {
+			void fetchFilterOptions();
+		}
 
 		if (appliedQuery) {
 			search(true);
@@ -288,7 +296,9 @@
 		gridScale.init();
 		showFormatOnCover.init();
 		showProgressChipOnCover.init();
-		void fetchFilterOptions();
+		if (showFilterPanel) {
+			void fetchFilterOptions();
+		}
 		const filterPanelBackdropMedia = window.matchMedia('(max-width: 1023px)');
 		const updateFilterPanelBackdrop = (event: MediaQueryListEvent | MediaQueryList) => {
 			filterPanelBackdrop = event.matches;
@@ -340,6 +350,7 @@
 
 	onDestroy(() => {
 		searchFetchController?.abort();
+		filterOptionsController?.abort();
 		searchInput.cancel();
 		if (observer) {
 			observer.disconnect();
@@ -511,19 +522,55 @@
 		return `${results.length} ${resultWord} found`;
 	}
 
-	async function fetchFilterOptions() {
+	let filterOptionsLoading = $state(false);
+	let loadedFilterOptionsUrl = '';
+	let filterOptionsController: AbortController | null = null;
+	let filterOptionsSeq = 0;
+
+	$effect(() => {
+		if (showFilterPanel) {
+			void fetchFilterOptions();
+		}
+	});
+
+	async function fetchFilterOptions(force = false) {
+		const url = buildFilterOptionsUrl();
+		if (!force && url === loadedFilterOptionsUrl) return;
+
+		const cached = getCachedFilterOptions(url);
+		if (cached) {
+			availableAuthors = cached.authors;
+			availableSeries = cached.series;
+			availableTags = cached.tags;
+			availableFormats = cached.formats;
+			availablePublishers = cached.publishers;
+			availableLanguages = cached.languages;
+		}
+
+		const seq = ++filterOptionsSeq;
+		filterOptionsController?.abort();
+		filterOptionsController = new AbortController();
+		filterOptionsLoading = !cached;
 		try {
-			const res = await fetch(buildFilterOptionsUrl());
-			if (!res.ok) return;
-			const data = await res.json();
-			availableAuthors = data.authors ?? [];
-			availableSeries = data.series ?? [];
-			availableTags = data.tags ?? [];
-			availableFormats = data.formats ?? [];
-			availablePublishers = data.publishers ?? [];
-			availableLanguages = data.languages ?? [];
+			const data = await fetchCachedFilterOptions(url, {
+				force,
+				signal: filterOptionsController.signal
+			});
+			if (seq !== filterOptionsSeq || !data) return;
+			availableAuthors = data.authors;
+			availableSeries = data.series;
+			availableTags = data.tags;
+			availableFormats = data.formats;
+			availablePublishers = data.publishers;
+			availableLanguages = data.languages;
+			loadedFilterOptionsUrl = url;
 		} catch (error) {
+			if (error instanceof DOMException && error.name === 'AbortError') return;
 			console.error('Failed to fetch filter options:', error);
+		} finally {
+			if (seq === filterOptionsSeq) {
+				filterOptionsLoading = false;
+			}
 		}
 	}
 
@@ -989,6 +1036,7 @@
 		isPublisherSelected={isPublisherSelected}
 		isLanguageSelected={isLanguageSelected}
 		isStatusSelected={isStatusSelected}
+		loading={filterOptionsLoading}
 		open={showFilterPanel}
 		showBackdrop={filterPanelBackdrop}
 	/>
@@ -1196,6 +1244,8 @@
 
 					<button
 						onclick={() => showFilterPanel = !showFilterPanel}
+						onmouseenter={() => prefetchFilterOptions(buildFilterOptionsUrl())}
+						onfocus={() => prefetchFilterOptions(buildFilterOptionsUrl())}
 						aria-expanded={showFilterPanel}
 						class="toolbar-action relative col-start-5 row-start-1 inline-flex h-10 w-10 items-center justify-center rounded-lg border transition-colors"
 						aria-label="Toggle filters"
@@ -1576,6 +1626,8 @@
 		bookIds={combineBookIds}
 		onClose={() => { showCombineModal = false; combineBookIds = []; }}
 		onCombined={(primaryBookId) => {
+			invalidateFilterOptionsCache();
+			loadedFilterOptionsUrl = '';
 			showCombineModal = false;
 			combineBookIds = [];
 			deselectAll();
@@ -1589,7 +1641,12 @@
 		bookIds={bulkMetadataEditBookIds}
 		selectionCount={bulkMetadataEditBookIds.length}
 		onClose={() => { showBulkMetadataEdit = false; bulkMetadataEditBookIds = []; }}
-		onSaved={() => search(true)}
+		onSaved={() => {
+			invalidateFilterOptionsCache();
+			loadedFilterOptionsUrl = '';
+			void search(true);
+			if (showFilterPanel) void fetchFilterOptions(true);
+		}}
 	/>
 {/if}
 
@@ -1599,7 +1656,12 @@
 		bookIds={bulkMetadataLookupBookIds}
 		initialJob={metadataLookupJob}
 		onClose={() => { showBulkMetadataReview = false; bulkMetadataLookupBookIds = []; metadataLookupJob = null; }}
-		onApplied={async () => search(true)}
+		onApplied={async () => {
+			invalidateFilterOptionsCache();
+			loadedFilterOptionsUrl = '';
+			await search(true);
+			if (showFilterPanel) await fetchFilterOptions(true);
+		}}
 	/>
 {/if}
 

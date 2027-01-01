@@ -52,8 +52,8 @@ func normalizeMetadataTagList(values []string) []string {
 }
 
 func parseMetadataJSONList(raw string) []string {
-	var values []string
-	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+	values, err := parseMetadataStringArray(raw)
+	if err != nil {
 		return nil
 	}
 	return values

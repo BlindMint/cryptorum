@@ -529,6 +529,7 @@ func applyMetadataCandidateToBookWithOptions(
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	bumpFilterOptionsRevision()
 
 	if includeCover && candidate.CoverURL != "" {
 		if err := downloadCover(bookID, candidate.CoverURL, overrideLocked, actorUserID); err != nil {

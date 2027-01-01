@@ -183,6 +183,7 @@ func combineBooks(primaryID int64, secondaryIDs []int64) (int, []string, error) 
 	if err := tx.Commit(); err != nil {
 		return 0, nil, err
 	}
+	bumpFilterOptionsRevision()
 	return fileCount, coverPaths, nil
 }
 

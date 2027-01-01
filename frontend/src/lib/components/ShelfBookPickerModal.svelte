@@ -1,6 +1,7 @@
 <script lang="ts">
 	import BookCoverFrame from '$lib/components/BookCoverFrame.svelte';
 	import { getFormatColor } from '$lib/stores';
+	import { fetchCachedFilterOptions } from '$lib/stores/filterOptionsCache';
 
 	interface Shelf {
 		id: number;
@@ -152,13 +153,12 @@
 
 	async function fetchFilterOptions() {
 		try {
-			const res = await fetch(buildFilterOptionsUrl(), { cache: 'no-store' });
-			if (!res.ok) return;
-			const data = await res.json();
+			const data = await fetchCachedFilterOptions(buildFilterOptionsUrl());
+			if (!data) return;
 			filterOptions = {
-				authors: Array.isArray(data.authors) ? data.authors : [],
-				series: Array.isArray(data.series) ? data.series : [],
-				tags: Array.isArray(data.tags) ? data.tags : []
+				authors: data.authors,
+				series: data.series,
+				tags: data.tags
 			};
 		} catch (e) {
 			console.error('Failed to fetch filter options:', e);

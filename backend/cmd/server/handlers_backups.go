@@ -291,6 +291,7 @@ func RestoreBackupHandler(w http.ResponseWriter, r *http.Request) {
 
 func rebindDatabaseRuntime(newDB *db.DB, restartWatcher bool) {
 	appDB = newDB
+	bumpFilterOptionsRevision()
 	appScanner = scanner.NewWithWorkers(
 		appDB.DB,
 		appConfig.Server.DataPath,

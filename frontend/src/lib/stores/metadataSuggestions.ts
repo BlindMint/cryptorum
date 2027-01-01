@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { fetchCachedFilterOptions, invalidateFilterOptionsCache } from '$lib/stores/filterOptionsCache';
 
 export type MetadataSuggestionField = 'authors' | 'series' | 'publishers' | 'languages' | 'genres' | 'tags';
 
@@ -95,10 +96,9 @@ export async function loadMetadataSuggestions(force = false): Promise<void> {
 	if (loaded && !force) return;
 	if (loadingPromise && !force) return loadingPromise;
 
-	loadingPromise = fetch('/api/filter-options', { credentials: 'same-origin' })
-		.then(async (res) => {
-			if (!res.ok) return;
-			const data = await res.json();
+	loadingPromise = fetchCachedFilterOptions('/api/filter-options', { force })
+		.then((data) => {
+			if (!data) return;
 			replaceMetadataSuggestions({
 				authors: extractSuggestionNames(data.authors),
 				series: extractSuggestionNames(data.series),
@@ -120,5 +120,6 @@ export async function loadMetadataSuggestions(force = false): Promise<void> {
 }
 
 export function refreshMetadataSuggestions(): Promise<void> {
+	invalidateFilterOptionsCache();
 	return loadMetadataSuggestions(true);
 }

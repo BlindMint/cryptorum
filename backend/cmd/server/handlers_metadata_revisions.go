@@ -206,6 +206,7 @@ func RestoreBookMetadataRevisionHandler(w http.ResponseWriter, r *http.Request) 
 		errorResponse(w, http.StatusInternalServerError, "Failed to commit metadata restore")
 		return
 	}
+	bumpFilterOptionsRevision()
 
 	book, err := fetchBookDetail(bookID, currentUser)
 	if err != nil {

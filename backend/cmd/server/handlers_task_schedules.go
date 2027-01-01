@@ -287,6 +287,9 @@ func queueMetadataRefreshJob(trigger string) (*AdminJob, error) {
 	go func() {
 		_, _ = appDB.Exec(`UPDATE metadata_job SET started_at=? WHERE id=?`, time.Now().Unix(), id)
 		count, err := appScanner.RefreshMissingMetadata(100)
+		if count > 0 {
+			bumpFilterOptionsRevision()
+		}
 		status := "completed"
 		var failure any
 		failed := 0

@@ -1615,6 +1615,7 @@ func updateBookHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to commit metadata update")
 		return
 	}
+	bumpFilterOptionsRevision()
 
 	updatedBook, err := fetchBookDetail(bookIDInt, current)
 	if err != nil {
@@ -1760,6 +1761,7 @@ func deleteBookHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to commit book deletion")
 		return
 	}
+	bumpFilterOptionsRevision()
 
 	// Remove cover file if present and no longer referenced (best effort)
 	if coverPath != "" {
@@ -1831,6 +1833,7 @@ func bulkDeleteBooksHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to commit book deletions")
 		return
 	}
+	bumpFilterOptionsRevision()
 
 	for _, coverPath := range coverPaths {
 		_ = os.Remove(coverPath)
@@ -1905,6 +1908,7 @@ func bulkDeleteByFilterHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to commit book deletions")
 		return
 	}
+	bumpFilterOptionsRevision()
 
 	for _, coverPath := range coverPaths {
 		_ = os.Remove(coverPath)
@@ -2950,6 +2954,7 @@ func processLibraryScanJob(jobID, libraryID int64, libraryName string, paths []s
 		return resultPayload
 	}
 	var lastProgress scanner.ScanProgress
+	lastRevisionChangeCount := 0
 	updateProgress := func(progress scanner.ScanProgress) {
 		lastProgress = progress
 		recordScanItem(progress)
@@ -2958,6 +2963,11 @@ func processLibraryScanJob(jobID, libraryID int64, libraryName string, paths []s
 			return
 		}
 		lastJobUpdate = time.Now()
+		changeCount := progress.ImportedBooks + progress.ChangedFiles + progress.RelinkedFiles + progress.MissingFiles
+		if changeCount != lastRevisionChangeCount {
+			lastRevisionChangeCount = changeCount
+			bumpFilterOptionsRevision()
+		}
 		resultPayload := buildResultPayload(progress, false)
 		_, _ = appDB.Exec(`
 			UPDATE metadata_job
@@ -2988,6 +2998,7 @@ func processLibraryScanJob(jobID, libraryID int64, libraryName string, paths []s
 		return false
 	}
 	imported, err := appScanner.ScanLibraryWithOptions(libraryID, paths, updateProgress, shouldStop, scanner.ScanOptions{JobID: jobID, Reconcile: !options.Partial})
+	bumpFilterOptionsRevision()
 	// A stop may occur inside the progress throttle interval. Persist the final
 	// counters before recording its state, even when the last file was not final.
 	lastJobUpdate = time.Time{}
@@ -3276,6 +3287,7 @@ func updateLibraryHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to commit transaction")
 		return
 	}
+	bumpFilterOptionsRevision()
 
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -3481,6 +3493,7 @@ func deleteLibraryHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to commit transaction")
 		return
 	}
+	bumpFilterOptionsRevision()
 
 	for _, coverPath := range coverPaths {
 		_ = os.Remove(coverPath)
@@ -3920,11 +3933,6 @@ func getFormatMetadataOptions(current *AppUser) ([]metadataOption, error) {
 	return sortedMetadataOptions(counts), rows.Err()
 }
 
-func buildScopedBookIDSubquery(r *http.Request, current *AppUser) (string, []interface{}) {
-	listQuery := buildBookListQuery(r, current)
-	return "SELECT DISTINCT b.id " + listQuery.baseQuery, listQuery.args
-}
-
 type scopedMetadataOptionSet struct {
 	authors    []metadataOption
 	series     []metadataOption
@@ -3934,17 +3942,15 @@ type scopedMetadataOptionSet struct {
 	languages  []metadataOption
 }
 
-func getScopedMetadataOptions(ctx context.Context, scopedBookIDsSQL string, scopedArgs []interface{}) (*scopedMetadataOptionSet, error) {
-	rows, err := appDB.QueryContext(ctx, fmt.Sprintf(`
+func getScopedMetadataOptions(ctx context.Context, listQuery bookListQuery) (*scopedMetadataOptionSet, error) {
+	rows, err := appDB.QueryContext(ctx, `
 		SELECT COALESCE(bm.authors, ''),
 		       COALESCE(bm.series, ''),
 		       COALESCE(bm.genres, ''),
 		       COALESCE(bm.tags, ''),
 		       COALESCE(bm.publisher, ''),
 		       COALESCE(bm.language, '')
-		FROM book_metadata bm
-		JOIN (%s) scoped_books ON scoped_books.id = bm.book_id
-	`, scopedBookIDsSQL), scopedArgs...)
+	`+listQuery.baseQuery, listQuery.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -3964,8 +3970,7 @@ func getScopedMetadataOptions(ctx context.Context, scopedBookIDsSQL string, scop
 		}
 
 		if authorsJSON != "" && authorsJSON != "[]" {
-			var values []string
-			if err := json.Unmarshal([]byte(authorsJSON), &values); err == nil {
+			if values, err := parseMetadataStringArray(authorsJSON); err == nil {
 				seenAuthors := make(map[string]bool, len(values))
 				for _, value := range values {
 					addAuthorMetadataOption(authorCounts, seenAuthors, value, 1)
@@ -3984,6 +3989,14 @@ func getScopedMetadataOptions(ctx context.Context, scopedBookIDsSQL string, scop
 			parsedGenres = parseMetadataJSONList(genresJSON)
 			seenGenres := make(map[string]bool, len(parsedGenres))
 			for _, value := range parsedGenres {
+				if strings.IndexByte(value, '.') < 0 {
+					trimmed := strings.TrimSpace(value)
+					if trimmed != "" && !seenGenres[trimmed] {
+						seenGenres[trimmed] = true
+						genreCounts[trimmed]++
+					}
+					continue
+				}
 				parts := strings.Split(value, ".")
 				for i := range parts {
 					prefix := strings.TrimSpace(strings.Join(parts[:i+1], "."))
@@ -4004,6 +4017,14 @@ func getScopedMetadataOptions(ctx context.Context, scopedBookIDsSQL string, scop
 			merged := mergeMetadataTagLists(parsedTags, parsedGenres)
 			seenTags := make(map[string]bool, len(merged))
 			for _, value := range merged {
+				if strings.IndexByte(value, '.') < 0 {
+					trimmed := strings.TrimSpace(value)
+					if trimmed != "" && !seenTags[trimmed] {
+						seenTags[trimmed] = true
+						tagCounts[trimmed]++
+					}
+					continue
+				}
 				parts := strings.Split(value, ".")
 				for i := range parts {
 					prefix := strings.TrimSpace(strings.Join(parts[:i+1], "."))
@@ -4038,14 +4059,49 @@ func getScopedMetadataOptions(ctx context.Context, scopedBookIDsSQL string, scop
 	}, nil
 }
 
-func getFormatMetadataOptionsForScope(ctx context.Context, scopedBookIDsSQL string, scopedArgs []interface{}) ([]metadataOption, error) {
-	rows, err := appDB.QueryContext(ctx, `
-		SELECT LOWER(bf.format), COUNT(DISTINCT bf.book_id) as book_count
-		FROM book_file bf
-		JOIN (`+scopedBookIDsSQL+`) scoped_books ON scoped_books.id = bf.book_id
-		WHERE bf.missing_at IS NULL AND bf.format IS NOT NULL AND bf.format != ''
-		GROUP BY LOWER(bf.format)
-	`, scopedArgs...)
+func getFormatMetadataOptionsForScope(ctx context.Context, r *http.Request, current *AppUser, listQuery bookListQuery) ([]metadataOption, error) {
+	var (
+		query string
+		args  []interface{}
+	)
+	if isSimpleLibraryOrAllFilterScope(r) {
+		conditions := []string{
+			"bf.missing_at IS NULL",
+			"bf.format IS NOT NULL",
+			"bf.format != ''",
+			bookCatalogAudioVisibilitySQL,
+		}
+		if libraryID := strings.TrimSpace(r.URL.Query().Get("library_id")); libraryID != "" {
+			conditions = append(conditions, "b.library_id = ?")
+			args = append(args, libraryID)
+		}
+		if current != nil && !userCanAccessAllData(current) {
+			conditions = append(conditions, "l.owner_user_id = ?")
+			args = append(args, current.ID)
+		}
+		if r.URL.Query().Get("discovery") == "true" {
+			conditions = append(conditions, "COALESCE(l.exclude_from_suggestions, 0) = 0")
+		}
+		query = `
+			SELECT LOWER(bf.format), COUNT(DISTINCT bf.book_id) as book_count
+			FROM book_file bf
+			JOIN book b ON b.id = bf.book_id
+			LEFT JOIN library l ON l.id = b.library_id
+			WHERE ` + strings.Join(conditions, " AND ") + `
+			GROUP BY LOWER(bf.format)
+		`
+	} else {
+		query = `
+			SELECT LOWER(bf.format), COUNT(DISTINCT bf.book_id) as book_count
+			FROM book_file bf
+			JOIN (SELECT b.id ` + listQuery.baseQuery + `) scoped_books ON scoped_books.id = bf.book_id
+			WHERE bf.missing_at IS NULL AND bf.format IS NOT NULL AND bf.format != ''
+			GROUP BY LOWER(bf.format)
+		`
+		args = listQuery.args
+	}
+
+	rows, err := appDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -4067,11 +4123,34 @@ func getFormatMetadataOptionsForScope(ctx context.Context, scopedBookIDsSQL stri
 	return sortedMetadataOptions(counts), rows.Err()
 }
 
+func writeCachedFilterOptionsResponse(w http.ResponseWriter, r *http.Request, entry cachedFilterOptionsEntry) {
+	w.Header().Set("ETag", entry.etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	if strings.TrimSpace(r.Header.Get("If-None-Match")) == entry.etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(entry.payload)
+}
+
 func getFilterOptionsHandler(w http.ResponseWriter, r *http.Request) {
 	current := getUserFromContext(r.Context())
-	scopedBookIDsSQL, scopedArgs := buildScopedBookIDSubquery(r, current)
+	cacheable := canCacheFilterOptionsRequest(r)
+	cacheKey := ""
+	revBefore := currentFilterOptionsRevision()
+	if cacheable {
+		cacheKey = filterOptionsCacheKey(r, current)
+		if cached, ok := globalFilterOptionsCache.get(appDB, cacheKey); ok {
+			writeCachedFilterOptionsResponse(w, r, cached)
+			return
+		}
+	}
 
-	metaOptions, err := getScopedMetadataOptions(r.Context(), scopedBookIDsSQL, scopedArgs)
+	listQuery := buildBookListQuery(r, current)
+
+	metaOptions, err := getScopedMetadataOptions(r.Context(), listQuery)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -4079,7 +4158,7 @@ func getFilterOptionsHandler(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, http.StatusInternalServerError, "Failed to fetch filter options")
 		return
 	}
-	formats, err := getFormatMetadataOptionsForScope(r.Context(), scopedBookIDsSQL, scopedArgs)
+	formats, err := getFormatMetadataOptionsForScope(r.Context(), r, current, listQuery)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -4088,7 +4167,7 @@ func getFilterOptionsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jsonResponse(w, http.StatusOK, map[string][]metadataOption{
+	response := map[string][]metadataOption{
 		"authors":    metaOptions.authors,
 		"series":     metaOptions.series,
 		"genres":     metaOptions.genres,
@@ -4096,7 +4175,21 @@ func getFilterOptionsHandler(w http.ResponseWriter, r *http.Request) {
 		"formats":    formats,
 		"publishers": metaOptions.publishers,
 		"languages":  metaOptions.languages,
-	})
+	}
+
+	if !cacheable {
+		w.Header().Set("Cache-Control", "private, no-store")
+		jsonResponse(w, http.StatusOK, response)
+		return
+	}
+
+	payload, err := json.Marshal(response)
+	if err != nil {
+		errorResponse(w, http.StatusInternalServerError, "Failed to encode filter options")
+		return
+	}
+	entry := globalFilterOptionsCache.set(appDB, revBefore, cacheKey, payload)
+	writeCachedFilterOptionsResponse(w, r, entry)
 }
 
 // Authors and Series handlers
